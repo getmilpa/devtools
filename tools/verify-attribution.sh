@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Apache-2.0 · (c) Rodrigo Vicente - TeamX Agency
 # Verifica las cuatro invariantes de atribución en cada paquete getmilpa-*.
 #
 # Por qué existe: Apache-2.0 §4(d) obliga a arrastrar el NOTICE si existe, pero no obliga a crearlo.

@@ -25,8 +25,12 @@ namespace Milpa\DevTools\Support;
  */
 final class SourcePath
 {
-    /** Top-level directories that are a house's STATE, not its source. */
-    private const STATE_DIRS = ['var', 'storage'];
+    /**
+     * Top-level directories that are a house's local STATE or tool/VCS state, not its source.
+     * `.git/` is withheld because a checkout or credential helper can persist a token in `.git/config`
+     * that `SecretRedaction` does not know (greenhouse 2026-12-06 security audit, D-2).
+     */
+    private const STATE_DIRS = ['var', 'storage', '.git', '.comal', '.claude', '.codex'];
 
     /**
      * The roots, under a house's `var/`, of a COPY of that house (greenhouse decisions/0618, D20). A trial, an

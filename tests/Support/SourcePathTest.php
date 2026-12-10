@@ -68,14 +68,20 @@ final class SourcePathTest extends TestCase
         yield 'the session store'                  => ['var/passkey/sessions.json', true];
         yield 'the confirm tokens'                 => ['storage/confirm-tokens.json', true];
         yield 'a log under var'                    => ['var/coa-tui.log', true];
+        yield 'git config with checkout token'     => ['.git/config', true];
+        yield 'local comal state'                  => ['.comal/sessions/log.jsonl', true];
+        yield 'local claude settings'              => ['.claude/settings.local.json', true];
+        yield 'local codex config'                 => ['.codex/config.toml', true];
         yield 'the real house source'              => ['src/Http/IdentityChain.php', false];
         yield 'the real house config'              => ['config/app.php', false];
         yield 'the real house tests'               => ['tests/SomeTest.php', false];
+        yield 'a public key under .milpa'          => ['.milpa/keys/descent-certifier.pub.json', false];
         // D20: a trial copy is a house of its own — its source is source, its own state is state.
         yield 'a trial copy source'                => ['var/trials/w1/copy/src/Sample.php', false];
         yield 'a trial copy test'                  => ['var/trials/w1/copy/tests/SampleTest.php', false];
         yield 'a trial copy own var'               => ['var/trials/w1/copy/var/passkey/sessions.json', true];
         yield 'a trial copy own storage'           => ['var/trials/w1/copy/storage/confirm-tokens.json', true];
+        yield 'a trial copy own git config'        => ['var/trials/w1/copy/.git/config', true];
         yield 'an exercise copy source'            => ['var/exercises/e1/copy/src/Sample.php', false];
         yield 'a boot candidate source'            => ['var/boot-candidates/b1/src/Sample.php', false];
         yield 'a boot candidate own var'           => ['var/boot-candidates/b1/var/passkey/sessions.json', true];

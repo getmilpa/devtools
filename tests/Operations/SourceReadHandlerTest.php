@@ -477,6 +477,36 @@ final class SourceReadHandlerTest extends TestCase
         self::assertFalse($result['truncated']);
     }
 
+    /**
+     * `.git/` and local agent/tool state directories are never source: a checkout or credential helper
+     * can leave a token in `.git/config`, which `SecretRedaction` does not know (greenhouse 2026-12-06 audit, D-2).
+     * Positive controls (`src/` and `.milpa/keys/*.pub.json`) remain readable.
+     */
+    public function testGitAndLocalToolStateDirectoriesAreRefusedWhilePublicKeysStayReadable(): void
+    {
+        $withheld = [
+            '.git/config' => "AUTHORIZATION: basic token-canary\n",
+            '.comal/sessions/run.jsonl' => "comal-canary\n",
+            '.claude/settings.local.json' => "claude-canary\n",
+            '.codex/config.toml' => "codex-canary\n",
+        ];
+        foreach ($withheld as $rel => $content) {
+            $full = $this->root . '/' . $rel;
+            @mkdir(\dirname($full), 0o775, true);
+            file_put_contents($full, $content);
+
+            $result = $this->handler()->handle(['path' => $rel]);
+            self::assertFalse($result['ok'], "source:read must refuse {$rel}");
+            self::assertStringNotContainsString('canary', (string) ($result['error'] ?? ''));
+        }
+
+        // Positive controls: real source and public keys under .milpa/ remain readable.
+        @mkdir($this->root . '/.milpa/keys', 0o775, true);
+        file_put_contents($this->root . '/.milpa/keys/certifier.pub.json', "{\"kty\":\"OKP\"}\n");
+        self::assertTrue($this->handler()->handle(['path' => 'src/Sample.php'])['ok']);
+        self::assertTrue($this->handler()->handle(['path' => '.milpa/keys/certifier.pub.json'])['ok']);
+    }
+
     private function handler(): SourceReadHandler
     {
         return new SourceReadHandler(new RootResolver($this->root));

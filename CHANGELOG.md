@@ -1,6 +1,14 @@
 # Changelog
 
 
+## [0.44.5](https://github.com/getmilpa/devtools/compare/v0.44.4...v0.44.5) (2026-12-10)
+
+
+### Bug Fixes
+
+* **source:** withhold .git and local tool state directories from source readers ([87d9b72](https://github.com/getmilpa/devtools/commit/87d9b7222db6616e003c5e6184d75e499df6d4b0))
+* **source:** withhold .git and local tool state directories from source readers ([ae546a9](https://github.com/getmilpa/devtools/commit/ae546a96ad94c40a4b86855da37ce521ce0682b0))
+
 ## [0.44.4](https://github.com/getmilpa/devtools/compare/v0.44.3...v0.44.4) (2026-11-12)
 
 

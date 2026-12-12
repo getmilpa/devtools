@@ -109,6 +109,7 @@ final class TheAuthoringSkillTravelsWithMakeTest extends TestCase
         self::assertStringContainsString('RepositoryInterface::find($id)', $body);
         self::assertStringContainsString('Entity contract', $body);
         self::assertStringContainsString('Sibling operations', $body);
+        self::assertStringContainsString("['ok' => false, 'error' => '...']", $body);
     }
 
     public function testItDoesNotSendAResidentToAFlagNoToolTakes(): void

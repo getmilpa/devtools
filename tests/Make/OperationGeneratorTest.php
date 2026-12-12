@@ -527,6 +527,8 @@ final class OperationGeneratorTest extends TestCase
         self::assertStringContainsString($expectedContract, $guidance);
         self::assertStringContainsString($expectedSibling, $code);
         self::assertStringContainsString($expectedSibling, $guidance);
+        self::assertStringContainsString("return `['ok' => false, 'error' => '...']`", $code);
+        self::assertStringContainsString('return ok: false with an error message (never ok: true)', $guidance);
         self::assertStringNotContainsString('herramientas:prestar(', $code, 'an operation never lists itself as its own sibling');
         $this->assertPhpLints($code);
     }

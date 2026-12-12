@@ -60,7 +60,7 @@ final class EntityGenerator implements GeneratorInterface
      * How an operation reaches the repository: said beside the container's id, because `run()` has no container
      * to ask and a real resident wrote one against the interface (greenhouse evidence/1154).
      */
-    private const REACHED_BY_AN_OPERATION = ' An operation of this plugin does not ask the container for it: its run() receives it — make what=operation hands it.';
+    private const REACHED_BY_AN_OPERATION = ' An operation of this plugin does not ask the container for it: its run() receives it — make what=operation hands it. RepositoryInterface::find($id) indexes strictly by $this->id — keep every operation over this entity consistent on the same identifier key.';
 
     private StubLocator $stubs;
 

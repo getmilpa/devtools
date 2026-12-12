@@ -77,6 +77,7 @@ final class EntityGeneratorRuntimeTest extends TestCase
         $this->assertStringContainsString('public function id(): int|string|null', $code);
         $this->assertStringContainsString('public function toArray(): array', $code);
         $this->assertStringContainsString('public static function fromArray(array $row): static', $code);
+        $this->assertStringContainsString('RepositoryInterface::find($id)` looks up by `$this->id`', $code);
         $this->assertStringNotContainsString('ORM\\', $code);
         $this->assertStringNotContainsString('Doctrine', $code);
         $this->assertStringNotContainsString('UuidGenerator', $code);

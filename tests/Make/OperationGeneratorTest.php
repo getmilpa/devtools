@@ -495,6 +495,42 @@ final class OperationGeneratorTest extends TestCase
         (new OperationGenerator())->generate(new GenerationContext($this->plugin, 'PrestarHerramienta', ['flavor' => 'legacy'], $this->root));
     }
 
+    /**
+     * When the plugin has a runtime entity and sibling operations on disk, the scaffold and its guidance carry
+     * the exact entity constructor / canonical key contract and the sibling operations' input signatures — read
+     * strictly from source without autoloading (greenhouse evidence/1285).
+     */
+    public function testScaffoldAndGuidanceSurfaceEntityContractAndSiblingOperations(): void
+    {
+        $this->write((new EntityGenerator())->generate(new GenerationContext(
+            $this->plugin,
+            'Herramienta',
+            ['flavor' => 'runtime', 'fields' => 'codigo:string, nombre:string, disponible:bool'],
+            $this->root,
+        )));
+        $this->write($this->make('RegistrarHerramienta', [
+            'operation' => 'herramientas:registrar',
+            'fields' => 'codigo:string, nombre:string',
+        ]));
+
+        $result = $this->make('PrestarHerramienta', [
+            'operation' => 'herramientas:prestar',
+            'fields' => 'id:string, quien:string',
+        ]);
+        $code = $this->fileNamed($result->files, 'PrestarHerramienta.php')->contents;
+        $guidance = (string) $result->guidance;
+
+        $expectedContract = 'Entity contract: new Herramienta(int|string|null $id, string $codigo, string $nombre, bool $disponible). RepositoryInterface::find($id) indexes strictly by $id';
+        $expectedSibling = 'Sibling operations in this plugin: herramientas:registrar(string $codigo, string $nombre).';
+
+        self::assertStringContainsString($expectedContract, $code);
+        self::assertStringContainsString($expectedContract, $guidance);
+        self::assertStringContainsString($expectedSibling, $code);
+        self::assertStringContainsString($expectedSibling, $guidance);
+        self::assertStringNotContainsString('herramientas:prestar(', $code, 'an operation never lists itself as its own sibling');
+        $this->assertPhpLints($code);
+    }
+
     /** @param array<string, mixed> $options */
     private function make(string $name, array $options = []): GenerationResult
     {

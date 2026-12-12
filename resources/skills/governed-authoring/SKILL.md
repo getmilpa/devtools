@@ -11,7 +11,7 @@ requires: make, implement
 The authoring front of the D³ loop for code. `governed-discovery` framed the question; this is how you
 answer it *in code* without smuggling in the oldest lie — "it exists, therefore it works."
 
-**Announce:** "Running governed-authoring — I need to write code, so I'll scaffold, promote, and lead with the test."
+**Announce:** "Running governed-authoring — I need to write code, so I'll compose inside one trial, lead with the test, and promote once."
 
 ## When this fires
 
@@ -20,23 +20,36 @@ business rule, a whole plugin — and the tools you hold only *read*, *declare s
 capabilities*. The urge to say "I can't build that, my tools don't reach it" is exactly when this
 earns its minute: the surface **grows**, it is not fixed.
 
-## The two rules
+## The rules
 
 **1. Declare the test before you implement the body.** The authoring tools verify that a file is
 syntactically real, correctly named, and namespaced — and they say just as plainly that *behavior is
 unjudged when no test declares what the class must do*. A body with no test is structure, not evidence.
 
-**2. Nothing you author is in the house until its trial is promoted.** Every authoring call — `make`,
-`implement`, `edit`, registering a plugin — runs in a **trial**: a copy of the house. Its result says
-`ran_in_trial` and names a `workspace`. The house does not have that work until you call
-`sandbox:promote` with that workspace. So:
+**2. Compose a coherent slice inside ONE open trial, then promote it once.** Every authoring call — `make`,
+`implement`, `edit`, `plugins.register`, `test` — runs in a **trial**: a confined copy of the house. Its
+result says `ran_in_trial` and names a `workspace`. The house does not have that work until `sandbox:promote`
+lands that workspace. Instead of promoting one micro-file at a time:
 
-- **Promote a scaffold before you fill it.** `implement` and `edit` land only on a class the HOUSE has.
-  `make` → `sandbox:promote` → `implement` → `sandbox:promote`. Filling a class whose trial you did not
-  promote is refused: promote that trial, then send the call again.
-- **Promote one `make` before the next** when both touch the same plugin. A trial is a copy taken when
-  it started; a promotion over a file that moved since is refused.
-- **Discard a trial you will not use** (`sandbox:discard`) instead of leaving it pending.
+- **Open one composable trial with `workspace="new"`** on your first `make` call, then pass that returned
+  `workspace` id to every follow-up `plugins.register`, `make`, `implement`, `edit`, and `test` call for
+  the same plugin. Everything builds and runs PHPUnit together inside that single copy — zero intermediate
+  promotion pauses.
+- **Promote ONCE with `sandbox:promote`** when the whole requested set of operations and its behavioral test
+  are green inside the trial, so the human reviews one cohesive diff instead of a dozen fragments.
+- **If a call ran without `workspace`** (a standalone trial), promote it before building on it or discarding
+  it (`sandbox:discard`). Never leave broken trials pending.
+
+**3. One canonical identifier key across every operation of an entity.** `RepositoryInterface::find($id)`
+indexes strictly by `EntityInterface::id()` (`$this->id`). If the domain identifies items by a caller-supplied
+key (a code or number), store that key as `$id` (not `null`) OR query by the exact same field in every
+operation of the plugin — never let one verb save with auto-generated `$id` while a sibling verb searches by
+a different field. Check the `Entity contract:` and `Sibling operations:` lines in each generated operation
+scaffold before calling `implement`.
+
+**4. Finish the whole requested cycle before closing.** Never declare a partial slice "done" when requested
+operations are still missing: keep building inside the open trial until every requested verb is implemented
+and verified together by a behavioral test.
 
 ## The loop
 
@@ -78,29 +91,25 @@ unjudged when no test declares what the class must do*. A body with no test is s
    Enabling a capability, and writing in a plugin you were not granted, pause for a person. That pause
    is the safety, not an obstacle. Ask for it in one clear line; when it lands, continue.
 
-3. **Declare the evidence FIRST — `make what=test`.**
-   Before you write a line of the body, scaffold the test that says what the code must *do* — the
-   observable criterion, the falsifier. Promote it, then write it. **Scaffold an operation's judge once
-   the operation's own scaffold is in the house**: the judge then already holds what `run()` works
-   through — its entity's repository, in memory — and shows the call the house makes, so you write it
-   from what it gives you. A judge runs over the house as it is: if it calls other operations of the
-   plugin, land their bodies first — a scaffold answers `ok: false`, and no judge goes green over that.
-
-4. **Scaffold the structure — `make`, then promote.**
+3. **Scaffold the structure inside ONE composable trial — `make` with `workspace="new"`, then reuse `workspace`.**
    `make what=plugin|page|controller|entity|crud|resource|service|operation|tool|test` writes real,
    conformant, auto-wired structure: an operation is registered in its plugin, a route in its plugin's
-   routes. The skeleton is not the achievement; it is the honest starting shape. A scaffolded
-   operation's body answers `ok: false` until you write it — it never claims a result it did not produce.
+   routes. Start with `make what=plugin ... workspace="new"` (capture the returned `workspace` id), then pass
+   that same `workspace` id to `plugins.register`, `make what=entity`, every `make what=operation`, and
+   `make what=test`. Each scaffold is auto-wired into the plugin inside the trial copy, and every operation
+   scaffold shows the exact `Entity contract` and `Sibling operations` already present in the plugin. A
+   scaffolded operation's body answers `ok: false` until you write it — it never claims a result it did not
+   produce.
 
-5. **Write the body — `implement`, then promote.**
-   `implement` takes the COMPLETE file and lands it only after verifying syntax, `strict_types`, the
-   class name, and the namespace its location dictates. Start from the scaffold: keep its declaration,
-   write its body. Use `edit` for exact find-replace refinements.
+4. **Declare the evidence (`implement` the test) and fill every body (`implement` each operation) in that same `workspace`.**
+   `implement` verifies syntax, `strict_types`, class/namespace, PHPStan level 0, and runs the class's test
+   inside the trial. Write a behavioral test that exercises the FULL multi-operation cycle (create → read →
+   state transition → guard refusal → reverse transition) on the shared in-memory repository, and run `test`
+   with the same `workspace` until green.
 
-6. **Judge the behavior against the test you declared.**
-   `implement` verifies the file is real and says outright: *behavior unjudged*. So close that gap —
-   run the test from step 3; for an operation, call it and read what it answers. Only now may you say
-   what the code *does*, and only as far as the test proves it.
+5. **Promote ONCE (`sandbox:promote`) when the whole requested capability is tested and green.**
+   Call `sandbox:promote` with the trial's `workspace` so the human reads one cohesive diff and approves it
+   once. Only after promotion lands and the capability boots cleanly may you report what the house now does.
 
 ## The presence check (this is the whole test)
 
@@ -108,13 +117,14 @@ Read what you are about to call "done." If the only thing that changed is that f
 a scaffolded class, a filled body, a green build — and no test you declared says what they must do,
 **you have structure, not evidence.** And if a trial is still pending, **the house does not have it.**
 
-If this skill made you write the test before the body, promote a trial you were about to build on, or
-shrink "it works" to "it lands, behavior unjudged" — it worked. If it changed nothing, say so plainly.
+If this skill made you write the test before the body, keep a multi-step slice inside one trial before
+promoting it, or shrink "it works" to "it lands, behavior unjudged" — it worked. If it changed nothing, say
+so plainly.
 
 ## What this refuses
 
-- It never fills a scaffold whose trial it has not promoted, and never calls work done while its trial
-  is pending.
+- It never fills a scaffold outside its trial without promoting it first, and never calls work done while a
+  trial is pending.
 - It never reaches for a controller when what was asked for is something to work with — that is an
   operation.
 - It never hand-types the whole shape a governed op builds; it hand-authors only the domain criterion.

@@ -10,7 +10,7 @@ namespace {{namespace}};
  *
  * THE DECLARATION IS THE CONTRACT. Its name, what it does at worst and the authority it spends are read from the
  * attributes below; its input is this class's constructor; `run()` receives the services it works through.
- *
+{{entityContext}} *
  * A SCAFFOLD: the declaration is complete and the body is not. Until `run()` is filled it answers `ok: false`.
  */
 #[Operation(name: '{{operationName}}', description: '{{description}}')]

@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.45.2](https://github.com/getmilpa/devtools/compare/v0.45.1...v0.45.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* warn on duplicate entity identifier fields and register plugin after implement ([#170](https://github.com/getmilpa/devtools/issues/170)) ([e819c5c](https://github.com/getmilpa/devtools/commit/e819c5c9dbf630fc3ef0fd8a4c2472618a44171c))
+
 ## [0.45.1](https://github.com/getmilpa/devtools/compare/v0.45.0...v0.45.1) (2026-12-12)
 
 

@@ -170,8 +170,9 @@ final class OperationGenerator implements GeneratorInterface
             flavor: Flavor::Runtime,
             guidance: \sprintf(
                 'Operation «%s» is scaffolded: an agent calls it as %s, and it spends the scope «%s». %s%s%s '
-                . 'Its body is NOT written: run() answers ok: false until it is filled. Once this scaffold is visible '
-                . '(in the house or the same open trial workspace), write it with: implement plugin=%s class=%s',
+                . 'Its body is NOT written: run() answers ok: false until it is filled. When a precondition or domain '
+                . 'rule refuses the action, leave state unchanged and return ok: false with an error message (never ok: true). '
+                . 'Once this scaffold is visible (in the house or the same open trial workspace), write it with: implement plugin=%s class=%s',
                 $name,
                 self::toolName($name),
                 $scope,

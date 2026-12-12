@@ -10,6 +10,7 @@ namespace {{namespace}};
  *
  * THE DECLARATION IS THE CONTRACT. Its name, what it does at worst and the authority it spends are read from the
  * attributes below; its input is this class's constructor; `run()` receives the services it works through.
+ * When a precondition or domain rule refuses the action, leave state unchanged and return `['ok' => false, 'error' => '...']` — never return `ok: true` for a refused action.
 {{entityContext}} *
  * A SCAFFOLD: the declaration is complete and the body is not. Until `run()` is filled it answers `ok: false`.
  */

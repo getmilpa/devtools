@@ -42,14 +42,17 @@ lands that workspace. Instead of promoting one micro-file at a time:
 
 **3. One canonical identifier key across every operation of an entity.** `RepositoryInterface::find($id)`
 indexes strictly by `EntityInterface::id()` (`$this->id`). If the domain identifies items by a caller-supplied
-key (a code or number), store that key as `$id` (not `null`) OR query by the exact same field in every
-operation of the plugin — never let one verb save with auto-generated `$id` while a sibling verb searches by
-a different field. Check the `Entity contract:` and `Sibling operations:` lines in each generated operation
-scaffold before calling `implement`.
+key (a code or number), store that caller-supplied key as `$id` (not `null`) when saving so every sibling
+operation finds the row with `RepositoryInterface::find($id)` — never save with auto-generated `$id` while a
+sibling verb searches by a different field or expects the caller's number as `$id`. Check the
+`Entity contract:` and `Sibling operations:` lines in each generated operation scaffold before calling
+`implement`.
 
-**4. Finish the whole requested cycle before closing.** Never declare a partial slice "done" when requested
-operations are still missing: keep building inside the open trial until every requested verb is implemented
-and verified together by a behavioral test.
+**4. Refused actions MUST return `ok: false`, and the full requested cycle must finish before closing.**
+When a precondition, invalid state transition, or domain invariant rejects an action, leave persisted state
+unchanged and return `['ok' => false, 'error' => '...']` — NEVER return `['ok' => true, 'changed' => false]`.
+Never declare a partial slice "done" when requested operations are still missing: keep building inside the
+open trial until every requested verb is implemented and verified together by a behavioral test.
 
 ## The loop
 

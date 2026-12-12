@@ -99,13 +99,16 @@ final class TheAuthoringSkillTravelsWithMakeTest extends TestCase
         }
     }
 
-    public function testItSaysThatATrialIsPromotedBeforeWhatItScaffoldedIsFilled(): void
+    public function testItTeachesComposableTrialsCanonicalKeysAndPromotionBeforeClosure(): void
     {
         [, $body] = $this->parts();
 
         self::assertStringContainsString('ran_in_trial', $body);
-        self::assertStringContainsString('`make` → `sandbox:promote` → `implement` → `sandbox:promote`', $body);
-        self::assertStringContainsString('Promote one `make` before the next', $body);
+        self::assertStringContainsString('workspace="new"', $body);
+        self::assertStringContainsString('sandbox:promote', $body);
+        self::assertStringContainsString('RepositoryInterface::find($id)', $body);
+        self::assertStringContainsString('Entity contract', $body);
+        self::assertStringContainsString('Sibling operations', $body);
     }
 
     public function testItDoesNotSendAResidentToAFlagNoToolTakes(): void

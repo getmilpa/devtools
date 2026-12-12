@@ -6,6 +6,13 @@ namespace {{namespace}};
 
 use Milpa\Data\EntityInterface;
 {{uses}}
+/**
+ * Stored entity indexed strictly by {@see self::id()} (`$this->id`).
+ *
+ * `RepositoryInterface::find($id)` looks up by `$this->id`: when rows are identified by a
+ * caller-supplied key, pass that value as `$id` (not `null`) or keep every operation of this
+ * plugin consistent on the same identifier key.
+ */
 final readonly class {{class}} implements EntityInterface
 {
 {{publicWhen}}    public function __construct(

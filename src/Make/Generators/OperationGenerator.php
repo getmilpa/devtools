@@ -125,11 +125,22 @@ final class OperationGenerator implements GeneratorInterface
         $scope = self::domainOf($name) . ($reads ? ':read' : ':write');
         $description = self::describe($context);
 
+        $pluginDir = $context->root . '/' . $appDir . '/Plugins/' . $context->plugin;
+        $entityContract = $entity === null
+            ? null
+            : self::entityContractLine($pluginDir . '/Entities/' . $entity . '.php', $entity);
+        $siblings = self::siblingOperationsLine($pluginDir, $context->name);
+        $contextLines = array_values(array_filter([$entityContract, $siblings]));
+        $entityContextDoc = $contextLines === []
+            ? ''
+            : " *\n" . implode("\n", array_map(static fn (string $line): string => ' * ' . str_replace('*/', '* /', $line), $contextLines)) . "\n";
+
         $contents = $this->renderer->render($this->stubs->path('operation.runtime.php.stub'), [
             'namespace' => $namespace,
             'class' => $context->name,
             'uses' => self::uses($reads, $entityFqcn),
             'docDescription' => str_replace('*/', '* /', $description),
+            'entityContext' => $entityContextDoc,
             'description' => self::singleQuoted($description),
             'operationName' => $name,
             'effect' => $reads
@@ -158,9 +169,9 @@ final class OperationGenerator implements GeneratorInterface
             verifyTarget: $namespace . '\\' . $context->name,
             flavor: Flavor::Runtime,
             guidance: \sprintf(
-                'Operation «%s» is scaffolded: an agent calls it as %s, and it spends the scope «%s». %s%s '
-                . 'Its body is NOT written: run() answers ok: false until it is filled. Once this scaffold has landed '
-                . 'in the house, write it with: implement plugin=%s class=%s',
+                'Operation «%s» is scaffolded: an agent calls it as %s, and it spends the scope «%s». %s%s%s '
+                . 'Its body is NOT written: run() answers ok: false until it is filled. Once this scaffold is visible '
+                . '(in the house or the same open trial workspace), write it with: implement plugin=%s class=%s',
                 $name,
                 self::toolName($name),
                 $scope,
@@ -171,6 +182,7 @@ final class OperationGenerator implements GeneratorInterface
                         . ') and none was named — if it stores or reads rows, scaffold it with entity=<Entity>. ',
                     default => '',
                 },
+                $contextLines === [] ? '' : implode(' ', $contextLines) . ' ',
                 $wiring,
                 $context->plugin,
                 $context->name,
@@ -284,6 +296,64 @@ final class OperationGenerator implements GeneratorInterface
     private static function repositoryParameter(string $entity): string
     {
         return lcfirst($entity) . 's';
+    }
+
+    /**
+     * One-line constructor and key contract of the target entity, read from its source file without autoloading.
+     *
+     * Measured (greenhouse evidence/1285): three of five builds failed external domain checks because sibling
+     * operations disagreed on whether rows were looked up by auto-assigned `$id` or a separate domain field.
+     */
+    public static function entityContractLine(string $entityFile, string $entityName): ?string
+    {
+        if (!is_file($entityFile)) {
+            return null;
+        }
+        $source = (string) file_get_contents($entityFile);
+        if (preg_match('/function\s+__construct\s*\((.*?)\)\s*\{/s', $source, $match) !== 1) {
+            return null;
+        }
+        $params = preg_replace('/\s+/', ' ', trim($match[1])) ?? '';
+        $params = trim(str_replace(['public readonly ', 'public ', 'private readonly ', 'private '], '', $params), ", \t\n\r");
+        if ($params === '') {
+            return null;
+        }
+
+        return "Entity contract: new {$entityName}({$params}). RepositoryInterface::find(\$id) indexes strictly by \$id — keep one consistent identifier key across every operation.";
+    }
+
+    /**
+     * One-line summary of sibling operations already declared in the same plugin and their required input fields.
+     *
+     * Read from `Operations/*.php` without autoloading so every new verb sees the exact parameter names and
+     * types its siblings already accept.
+     */
+    public static function siblingOperationsLine(string $pluginDir, string $excludeClass): ?string
+    {
+        $entries = [];
+        $files = glob(rtrim($pluginDir, '/') . '/Operations/*.php') ?: [];
+        sort($files);
+        foreach ($files as $file) {
+            $class = basename($file, '.php');
+            if ($class === $excludeClass) {
+                continue;
+            }
+            $source = (string) file_get_contents($file);
+            if (preg_match("/#\\[Operation\\([^\\]]*name:\\s*'([^']+)'/", $source, $opMatch) !== 1) {
+                continue;
+            }
+            $params = '';
+            if (preg_match('/function\s+__construct\s*\((.*?)\)\s*\{/s', $source, $ctorMatch) === 1) {
+                $clean = preg_replace('/\s+/', ' ', trim($ctorMatch[1])) ?? '';
+                $params = trim(str_replace(['public readonly ', 'public ', 'private readonly ', 'private '], '', $clean), ", \t\n\r");
+            }
+            $entries[] = $opMatch[1] . '(' . $params . ')';
+        }
+        if ($entries === []) {
+            return null;
+        }
+
+        return 'Sibling operations in this plugin: ' . implode(', ', $entries) . '.';
     }
 
     /**

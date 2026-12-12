@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.45.1](https://github.com/getmilpa/devtools/compare/v0.45.0...v0.45.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* state canonical refusal return shape in operation scaffolds and skill ([#168](https://github.com/getmilpa/devtools/issues/168)) ([6a07b64](https://github.com/getmilpa/devtools/commit/6a07b64e587fb307cabf96ceb412ed794bda38b9))
+
 ## [0.45.0](https://github.com/getmilpa/devtools/compare/v0.44.5...v0.45.0) (2026-12-12)
 
 

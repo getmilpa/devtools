@@ -87,6 +87,25 @@ final class EntityGeneratorRuntimeTest extends TestCase
         $this->assertSame(Flavor::Runtime, $result->flavor);
         $this->assertSame('entity', $result->verifyKind);
         $this->assertSame('App\\Plugins\\BlogPlugin\\Entities\\Article', $result->verifyTarget);
+        $this->assertStringNotContainsString('WARNING:', $code);
+    }
+
+    public function testDuplicateKeyFieldSurfacesWarningInEntityDocblockAndGuidance(): void
+    {
+        $ctx = new GenerationContext(
+            plugin: 'CatalogPlugin',
+            name: 'Item',
+            options: ['flavor' => 'runtime', 'fields' => 'codigo:string, nombre:string'],
+            root: $this->root,
+        );
+
+        $result = (new EntityGenerator())->generate($ctx);
+        $code = $this->fileNamed($result->files, 'Item.php')->contents;
+
+        $this->assertStringContainsString('WARNING: Item already has built-in $id', $code);
+        $this->assertStringContainsString('pass $codigo as $id in new Item($codigo, ...) (NOT null)', $code);
+        $this->assertStringContainsString('WARNING: Item already has built-in $id', (string) $result->guidance);
+        $this->assertPhpLints($code);
     }
 
     public function testNoExistingPluginGeneratesABootingRepositoryPluginToo(): void

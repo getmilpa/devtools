@@ -525,6 +525,7 @@ final class OperationGeneratorTest extends TestCase
 
         self::assertStringContainsString($expectedContract, $code);
         self::assertStringContainsString($expectedContract, $guidance);
+        self::assertStringContainsString('Since Herramienta also declares $codigo beside $id, pass $codigo as $id in new Herramienta($codigo, ...) (NOT null)', $code);
         self::assertStringContainsString($expectedSibling, $code);
         self::assertStringContainsString($expectedSibling, $guidance);
         self::assertStringContainsString("return `['ok' => false, 'error' => '...']`", $code);

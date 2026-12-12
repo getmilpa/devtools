@@ -11,7 +11,7 @@ use Milpa\Data\EntityInterface;
  *
  * `RepositoryInterface::find($id)` looks up by `$this->id`: when rows are identified by a
  * caller-supplied key, pass that value as `$id` (not `null`) or keep every operation of this
- * plugin consistent on the same identifier key.
+ * plugin consistent on the same identifier key.{{keyWarning}}
  */
 final readonly class {{class}} implements EntityInterface
 {

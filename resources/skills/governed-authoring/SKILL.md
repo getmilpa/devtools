@@ -98,21 +98,21 @@ open trial until every requested verb is implemented and verified together by a 
    `make what=plugin|page|controller|entity|crud|resource|service|operation|tool|test` writes real,
    conformant, auto-wired structure: an operation is registered in its plugin, a route in its plugin's
    routes. Start with `make what=plugin ... workspace="new"` (capture the returned `workspace` id), then pass
-   that same `workspace` id to `plugins.register`, `make what=entity`, every `make what=operation`, and
-   `make what=test`. Each scaffold is auto-wired into the plugin inside the trial copy, and every operation
-   scaffold shows the exact `Entity contract` and `Sibling operations` already present in the plugin. A
-   scaffolded operation's body answers `ok: false` until you write it — it never claims a result it did not
-   produce.
+   that same `workspace` id to `make what=entity`, every `make what=operation`, and `make what=test`. Each
+   scaffold is auto-wired into the plugin inside the trial copy, and every operation scaffold shows the exact
+   `Entity contract` and `Sibling operations` already present in the plugin. A scaffolded operation's body
+   answers `ok: false` until you write it — it never claims a result it did not produce.
 
 4. **Declare the evidence (`implement` the test) and fill every body (`implement` each operation) in that same `workspace`.**
    `implement` verifies syntax, `strict_types`, class/namespace, PHPStan level 0, and runs the class's test
    inside the trial. Write a behavioral test that exercises the FULL multi-operation cycle (create → read →
-   state transition → guard refusal → reverse transition) on the shared in-memory repository, and run `test`
-   with the same `workspace` until green.
+   state transition → guard refusal → reverse transition) on the shared in-memory repository.
 
-5. **Promote ONCE (`sandbox:promote`) when the whole requested capability is tested and green.**
-   Call `sandbox:promote` with the trial's `workspace` so the human reads one cohesive diff and approves it
-   once. Only after promotion lands and the capability boots cleanly may you report what the house now does.
+5. **Register the plugin (`plugins.register`), run `test`, and promote ONCE (`sandbox:promote`).**
+   Once all operations are implemented inside the trial, call `plugins.register` with that same `workspace`,
+   run `test` with that same `workspace` until green, and call `sandbox:promote` ONCE so the human reviews one
+   cohesive diff and approves it once. Only after promotion lands and the capability boots cleanly may you
+   report what the house now does.
 
 ## The presence check (this is the whole test)
 

@@ -62,6 +62,11 @@ final class EntityGenerator implements GeneratorInterface
      */
     private const REACHED_BY_AN_OPERATION = ' An operation of this plugin does not ask the container for it: its run() receives it — make what=operation hands it. RepositoryInterface::find($id) indexes strictly by $this->id — keep every operation over this entity consistent on the same identifier key.';
 
+    /**
+     * Generic scalar field names that commonly duplicate the built-in `$id` key (greenhouse evidence/1287).
+     */
+    public const CANDIDATE_KEY_FIELDS = ['numero', 'number', 'num', 'codigo', 'code', 'clave', 'key', 'slug', 'sku', 'folio', 'ref', 'referencia', 'identificador', 'identifier'];
+
     private StubLocator $stubs;
 
     /**
@@ -251,6 +256,7 @@ final class EntityGenerator implements GeneratorInterface
             $fromArrayLines[] = "            \$row['{$field->name}'],";
         }
 
+        $keyWarning = self::duplicateKeyWarning($context->name, $fields);
         $contents = $this->renderer->render($this->stubs->path('entity.runtime.php.stub'), [
             'namespace' => $entityNamespace,
             'class' => $context->name,
@@ -259,6 +265,7 @@ final class EntityGenerator implements GeneratorInterface
             'toArrayEntries' => implode("\n", $toArrayLines),
             'fromArrayArgs' => implode("\n", $fromArrayLines),
             'publicWhen' => self::publicWhenDeclaration($context->option('public-when')),
+            'keyWarning' => $keyWarning === null ? '' : "\n *\n * {$keyWarning}",
         ]);
 
         $files = [new PlannedFile($entityPath, $contents)];
@@ -291,8 +298,33 @@ final class EntityGenerator implements GeneratorInterface
             verifyKind: 'entity',
             verifyTarget: $entityNamespace . '\\' . $context->name,
             flavor: Flavor::Runtime,
-            guidance: $guidance,
+            guidance: $keyWarning === null ? $guidance : $guidance . ' ' . $keyWarning,
         );
+    }
+
+    /**
+     * Warn when a runtime entity declares a caller-supplied key field alongside built-in `$id` (greenhouse evidence/1287).
+     *
+     * @param list<FieldSpec> $fields
+     */
+    public static function duplicateKeyWarning(string $entityName, array $fields): ?string
+    {
+        foreach ($fields as $field) {
+            if ($field->kind === 'scalar' && \in_array(strtolower($field->name), self::CANDIDATE_KEY_FIELDS, true)) {
+                return \sprintf(
+                    'WARNING: %s already has built-in $id (indexed by RepositoryInterface::find($id)) alongside $%s. '
+                    . 'When callers identify rows by $%s, pass $%s as $id in new %s($%s, ...) (NOT null) so every sibling operation finds rows directly with find($id).',
+                    $entityName,
+                    $field->name,
+                    $field->name,
+                    $field->name,
+                    $entityName,
+                    $field->name,
+                );
+            }
+        }
+
+        return null;
     }
 
     /**

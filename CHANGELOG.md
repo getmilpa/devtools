@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.45.0](https://github.com/getmilpa/devtools/compare/v0.44.5...v0.45.0) (2026-12-12)
+
+
+### Features
+
+* surface entity key contract, sibling operations, and composable trial workflow ([#166](https://github.com/getmilpa/devtools/issues/166)) ([0d2bc69](https://github.com/getmilpa/devtools/commit/0d2bc695809d8d1d70830a8dd8e7d62d3d95ae4d))
+
 ## [0.44.5](https://github.com/getmilpa/devtools/compare/v0.44.4...v0.44.5) (2026-12-10)
 
 

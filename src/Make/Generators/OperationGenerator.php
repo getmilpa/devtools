@@ -320,7 +320,17 @@ final class OperationGenerator implements GeneratorInterface
             return null;
         }
 
-        return "Entity contract: new {$entityName}({$params}). RepositoryInterface::find(\$id) indexes strictly by \$id — keep one consistent identifier key across every operation.";
+        $extra = '';
+        if (preg_match_all('/\$([A-Za-z_][A-Za-z0-9_]*)/', $params, $vars) > 0) {
+            foreach ($vars[1] as $var) {
+                if (\in_array(strtolower($var), EntityGenerator::CANDIDATE_KEY_FIELDS, true)) {
+                    $extra = " Since {$entityName} also declares \${$var} beside \$id, pass \${$var} as \$id in new {$entityName}(\${$var}, ...) (NOT null) when saving caller-identified rows.";
+                    break;
+                }
+            }
+        }
+
+        return "Entity contract: new {$entityName}({$params}). RepositoryInterface::find(\$id) indexes strictly by \$id — keep one consistent identifier key across every operation.{$extra}";
     }
 
     /**

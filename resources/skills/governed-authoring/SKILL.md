@@ -54,7 +54,9 @@ unchanged and return `['ok' => false, 'error' => '...']` — NEVER return `['ok'
 Make sure the entry/creation mutating operation creates a new record on an empty store rather than assuming
 rows were pre-seeded. When a read operation lists records matching a state or filter, return ONLY the
 matching rows in a single list key — never include non-matching rows with a status flag and never add a
-second unfiltered list key. Never declare a partial slice "done" when requested operations are still missing:
+second unfiltered list key. Your behavioral test for any filtered listing MUST explicitly verify BOTH sides:
+that a matching row appears AND that after transitioning it out of the matching state it is NO LONGER returned
+in that filtered listing. Never declare a partial slice "done" when requested operations are still missing:
 keep building inside the open trial until every requested verb is implemented and verified together by a
 behavioral test.
 
@@ -129,7 +131,8 @@ and promote ONCE.
 4. **Declare the evidence (`implement` the test) and fill every body (`implement` each operation) in that same `workspace`.**
    `implement` verifies syntax, `strict_types`, class/namespace, PHPStan level 6, and runs the class's test
    inside the trial. Write a behavioral test that exercises the FULL multi-operation cycle (create → read →
-   state transition → guard refusal → reverse transition) on the shared in-memory repository.
+   state transition → filtered listing excludes transitioned row → guard refusal → reverse transition → row
+   reappears) on the shared in-memory repository.
 
 5. **Register the plugin (`plugins.register`), run `test`, and promote ONCE (`sandbox:promote`).**
    Once all operations are implemented inside the trial, call `plugins.register` with that same `workspace`,

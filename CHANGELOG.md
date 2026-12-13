@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.45.3](https://github.com/getmilpa/devtools/compare/v0.45.2...v0.45.3) (2026-12-13)
+
+
+### Bug Fixes
+
+* **make:** clarify filtered listing, empty-store creation, and promote guidance ([#172](https://github.com/getmilpa/devtools/issues/172)) ([e6ad85b](https://github.com/getmilpa/devtools/commit/e6ad85b2361a5e893111962df794ef40f918c40d))
+
 ## [0.45.2](https://github.com/getmilpa/devtools/compare/v0.45.1...v0.45.2) (2026-12-12)
 
 

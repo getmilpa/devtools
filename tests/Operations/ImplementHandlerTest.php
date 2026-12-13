@@ -935,4 +935,71 @@ final class ImplementHandlerTest extends TestCase
         self::assertTrue($r['ok'], $r['error'] ?? '');
         self::assertSame(['ok', 'file', 'class', 'verified'], array_keys($r));
     }
+
+    /**
+     * When two files in the same plugin share a short name (e.g. Entities/Status.php and Enums/Status.php),
+     * a bare class name must fail closed listing both qualified names, while Enums\Status and the FQCN
+     * resolve and edit strictly the enum without touching the entity.
+     */
+    public function testSameShortNameAcrossSubdirsFailsClosedWhenBareAndResolvesWhenQualified(): void
+    {
+        $entitiesDir = $this->raiz . '/src/Plugins/Demo/Entities';
+        $enumsDir = $this->raiz . '/src/Plugins/Demo/Enums';
+        mkdir($entitiesDir, 0777, true);
+        mkdir($enumsDir, 0777, true);
+
+        $entityCode = "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\Demo\\Entities;\n\nfinal readonly class Item\n{\n}\n";
+        $enumCode = "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\Demo\\Enums;\n\nenum Item: string\n{\n    case Active = 'active';\n}\n";
+        file_put_contents($entitiesDir . '/Item.php', $entityCode);
+        file_put_contents($enumsDir . '/Item.php', $enumCode);
+
+        $bareImplement = $this->handler()->handle([
+            'plugin' => 'Demo',
+            'class' => 'Item',
+            'content' => $enumCode,
+        ]);
+        self::assertFalse($bareImplement['ok']);
+        self::assertStringContainsString('ambiguous', $bareImplement['error']);
+        self::assertStringContainsString('Entities\\Item', $bareImplement['error']);
+        self::assertStringContainsString('Enums\\Item', $bareImplement['error']);
+        self::assertSame($entityCode, file_get_contents($entitiesDir . '/Item.php'));
+
+        $bareEdit = $this->handler()->edit([
+            'plugin' => 'Demo',
+            'class' => 'Item',
+            'edits' => [['find' => "case Active = 'active';", 'replace' => "case Active = 'active';\n    case Closed = 'closed';"]],
+        ]);
+        self::assertFalse($bareEdit['ok']);
+        self::assertStringContainsString('ambiguous', $bareEdit['error']);
+        self::assertNull(ImplementHandler::scaffold($this->raiz, 'Demo', 'Item'));
+
+        $qualifiedEdit = $this->handler()->edit([
+            'plugin' => 'Demo',
+            'class' => 'Enums\\Item',
+            'edits' => [['find' => "case Active = 'active';", 'replace' => "case Active = 'active';\n    case Closed = 'closed';"]],
+        ]);
+        self::assertTrue($qualifiedEdit['ok'], $qualifiedEdit['error'] ?? '');
+        self::assertSame('src/Plugins/Demo/Enums/Item.php', $qualifiedEdit['file']);
+        self::assertSame('App\\Plugins\\Demo\\Enums\\Item', $qualifiedEdit['class']);
+        self::assertStringContainsString("case Closed = 'closed';", (string) file_get_contents($enumsDir . '/Item.php'));
+        self::assertSame($entityCode, file_get_contents($entitiesDir . '/Item.php'));
+
+        $fqcnImplement = $this->handler()->handle([
+            'plugin' => 'Demo',
+            'class' => 'App\\Plugins\\Demo\\Enums\\Item',
+            'content' => "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\Demo\\Enums;\n\nenum Item: string\n{\n    case Active = 'active';\n    case Closed = 'closed';\n    case Retired = 'retired';\n}\n",
+        ]);
+        self::assertTrue($fqcnImplement['ok'], $fqcnImplement['error'] ?? '');
+        self::assertSame('src/Plugins/Demo/Enums/Item.php', $fqcnImplement['file']);
+        self::assertSame('App\\Plugins\\Demo\\Enums\\Item', $fqcnImplement['class']);
+        self::assertSame($entityCode, file_get_contents($entitiesDir . '/Item.php'));
+
+        $slashRefused = $this->handler()->handle([
+            'plugin' => 'Demo',
+            'class' => 'Enums/Item',
+            'content' => $enumCode,
+        ]);
+        self::assertFalse($slashRefused['ok']);
+        self::assertStringContainsString('no paths', $slashRefused['error']);
+    }
 }

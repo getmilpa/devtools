@@ -106,6 +106,9 @@ final class ImplementHandler
     /** The modes of the parts door; absent means single-shot, today's behavior byte for byte. */
     private const MODES = ['start', 'append', 'amend', 'reset', 'finish'];
 
+    /** Bare PHP identifier or namespace-qualified class name (no slash or traversal). */
+    private const CLASS_NAME_PATTERN = '/^(?:\\\\?[A-Za-z_][A-Za-z0-9_]*)(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*$/';
+
     /**
      * @param string|null       $analyzer       the static-analysis command, or `null` to derive it from
      *                                          the app (`vendor/bin/phpstan`, when present). Tests
@@ -139,9 +142,9 @@ final class ImplementHandler
         $content = \is_string($input['content'] ?? null) ? $input['content'] : '';
         $mode = $input['mode'] ?? null;
 
-        // A bare PHP identifier or nothing: anything path-shaped is refused before touching disk.
-        if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $class) !== 1) {
-            return ['ok' => false, 'error' => "«{$class}» is not a class name — one bare identifier, no paths"];
+        // A bare PHP identifier or namespace-qualified class (e.g. <Subdir>\<Class>): anything path-shaped is refused before touching disk.
+        if (preg_match(self::CLASS_NAME_PATTERN, $class) !== 1) {
+            return ['ok' => false, 'error' => "«{$class}» is not a class name — use a bare identifier or namespace-qualified class (e.g. <Subdir>\\<Class>), no paths"];
         }
         if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $plugin) !== 1) {
             return ['ok' => false, 'error' => "«{$plugin}» is not a plugin directory name"];
@@ -207,7 +210,11 @@ final class ImplementHandler
             return ['ok' => false, 'error' => "this app has no plugin «{$plugin}» under src/Plugins"];
         }
 
-        $file = self::scaffold($root, $plugin, $class);
+        $resolved = self::resolveScaffold($root, $plugin, $class);
+        if ($resolved['ambiguous'] !== []) {
+            return ['ok' => false, 'error' => self::ambiguous($plugin, $class, $resolved['ambiguous'])];
+        }
+        $file = $resolved['file'];
         if ($file === null) {
             if (\in_array($mode, ['append', 'amend', 'reset', 'finish'], true)) {
                 return [
@@ -304,7 +311,7 @@ final class ImplementHandler
         // untouched scaffold and the staging is KEPT, so the caller can append a fix and finish again;
         // the red assembly never reaches a bootable file. Two doors, one landing gate.
         if ($mode === 'finish') {
-            $result = $this->land($root, $file, $plugin, $class, (string) file_get_contents($staging));
+            $result = $this->land($root, $file, $plugin, self::shortClassName($class), (string) file_get_contents($staging));
             if (($result['ok'] ?? false) === true) {
                 @unlink($staging);
             }
@@ -313,7 +320,7 @@ final class ImplementHandler
         }
 
         // Single-shot: the content lands directly (no staging) through the same gate, published atomically.
-        return $this->land($root, $file, $plugin, $class, $content);
+        return $this->land($root, $file, $plugin, self::shortClassName($class), $content);
     }
 
     /**
@@ -350,14 +357,18 @@ final class ImplementHandler
                     . self::MAX_INLINE_BYTES . '); split the edits into smaller calls'];
             }
         }
-        if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $class) !== 1 || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $plugin) !== 1) {
-            return ['ok' => false, 'error' => 'plugin and class are bare identifiers, no paths'];
+        if (preg_match(self::CLASS_NAME_PATTERN, $class) !== 1 || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $plugin) !== 1) {
+            return ['ok' => false, 'error' => 'plugin must be a bare identifier and class a bare or namespace-qualified identifier (e.g. <Subdir>\\<Class>), no paths'];
         }
         $root = rtrim($this->roots->resolve(), '/');
         // The same file `implement` would land on: a plugin's class, or its test. A judge is edited like
         // any class — an edit that could not see it sent the caller to `make`, which refuses a file that
         // exists (greenhouse evidence/1081 D2, decisions/0571).
-        $file = self::scaffold($root, $plugin, $class);
+        $resolved = self::resolveScaffold($root, $plugin, $class);
+        if ($resolved['ambiguous'] !== []) {
+            return ['ok' => false, 'error' => self::ambiguous($plugin, $class, $resolved['ambiguous'])];
+        }
+        $file = $resolved['file'];
         if ($file === null) {
             return ['ok' => false, 'error' => self::unscaffolded($plugin, $class, 'editing')];
         }
@@ -365,7 +376,7 @@ final class ImplementHandler
         if (!$edited['ok']) {
             return $edited;
         }
-        $landed = $this->land($root, $file, $plugin, $class, $edited['content']);
+        $landed = $this->land($root, $file, $plugin, self::shortClassName($class), $edited['content']);
         return ($landed['ok'] ?? false) === true ? [...$landed, 'edits_applied' => $edited['edits_applied']] : $landed;
     }
 
@@ -827,7 +838,8 @@ final class ImplementHandler
     }
 
     /**
-     * The file `implement` and `edit` land a class on, or `null` when no scaffold declares it.
+     * The file `implement` and `edit` land a class on, or `null` when no scaffold declares it
+     * (or when a bare short name is ambiguous across two files in the same plugin).
      *
      * The path is DERIVED, never received: the class is searched inside the plugin's own trees only — its
      * sources, then its tests. A judge is a class too, and the TDD flow depends on it landing through the
@@ -836,15 +848,49 @@ final class ImplementHandler
      */
     public static function scaffold(string $root, string $plugin, string $class): ?string
     {
-        $root = rtrim($root, '/');
-        foreach (['/src/Plugins/', '/tests/Plugins/'] as $tree) {
-            $file = is_dir($root . $tree . $plugin) ? self::fileFor($root . $tree . $plugin, $class) : null;
-            if ($file !== null) {
-                return $file;
-            }
+        return self::resolveScaffold($root, $plugin, $class)['file'];
+    }
+
+    /**
+     * Resolve `$class` (bare or namespace-qualified) strictly within the plugin's source and test trees.
+     *
+     * When a bare short name matches multiple files inside the same plugin (for example both
+     * `Entities/Cubo.php` and `Enums/Cubo.php`), resolution fails closed with the disambiguated names
+     * instead of silently overwriting the first file the filesystem iterator happens to return.
+     *
+     * @return array{file: ?string, ambiguous: list<string>}
+     */
+    public static function resolveScaffold(string $root, string $plugin, string $class): array
+    {
+        if (preg_match(self::CLASS_NAME_PATTERN, $class) !== 1 || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $plugin) !== 1) {
+            return ['file' => null, 'ambiguous' => []];
         }
 
-        return null;
+        $root = rtrim($root, '/');
+        $normalized = ltrim($class, '\\');
+        $short = self::shortClassName($normalized);
+        $qualified = str_contains($normalized, '\\');
+
+        $matches = [];
+        foreach (['/src/Plugins/', '/tests/Plugins/'] as $treePrefix) {
+            $tree = $root . $treePrefix . $plugin;
+            if (!is_dir($tree)) {
+                continue;
+            }
+            $matches = [...$matches, ...self::filesFor($root, $tree, $normalized, $short, $qualified)];
+        }
+
+        if (\count($matches) === 1) {
+            return ['file' => $matches[0]['path'], 'ambiguous' => []];
+        }
+        if (\count($matches) > 1) {
+            $choices = array_values(array_unique(array_map(static fn (array $m): string => $m['label'], $matches)));
+            sort($choices);
+
+            return ['file' => null, 'ambiguous' => $choices];
+        }
+
+        return ['file' => null, 'ambiguous' => []];
     }
 
     /** What a caller is told when nothing declares the class: `make` is the only door that creates one. */
@@ -853,19 +899,58 @@ final class ImplementHandler
         return "no scaffold declares class «{$class}» in plugin «{$plugin}» — {$act} is not creating; scaffold it first with `make`";
     }
 
-    /** The one file inside the plugin's tree whose basename is the class — or null. */
-    private static function fileFor(string $tree, string $class): ?string
+    /**
+     * What a caller is told when a bare class name matches two or more files in the same plugin.
+     *
+     * @param list<string> $choices
+     */
+    private static function ambiguous(string $plugin, string $class, array $choices): string
     {
+        return "class «{$class}» is ambiguous in plugin «{$plugin}» — pass a qualified name to pick one: "
+            . implode(', ', $choices);
+    }
+
+    /** Short identifier of a bare or namespace-qualified class name. */
+    private static function shortClassName(string $class): string
+    {
+        $trimmed = ltrim($class, '\\');
+        $pos = strrpos($trimmed, '\\');
+
+        return $pos === false ? $trimmed : substr($trimmed, $pos + 1);
+    }
+
+    /**
+     * Every file inside `$tree` matching `$normalized` (bare short name, relative namespace suffix, or FQCN).
+     *
+     * @return list<array{path: string, label: string}>
+     */
+    private static function filesFor(string $root, string $tree, string $normalized, string $short, bool $qualified): array
+    {
+        $found = [];
         $iterator = new \RecursiveIteratorIterator(
             new \RecursiveDirectoryIterator($tree, \FilesystemIterator::SKIP_DOTS),
         );
         foreach ($iterator as $entry) {
-            if ($entry instanceof \SplFileInfo && $entry->getFilename() === $class . '.php') {
-                return $entry->getPathname();
+            if (!$entry instanceof \SplFileInfo || $entry->getFilename() !== $short . '.php') {
+                continue;
+            }
+            $pathname = $entry->getPathname();
+            $relToTree = ltrim(substr($pathname, \strlen($tree)), '/');
+            $relClass = str_replace('/', '\\', substr($relToTree, 0, -4));
+            $relFromRoot = substr($pathname, \strlen($root) + 1);
+            $fqcn = ImplementationBody::namespaceFor($relFromRoot) . '\\' . $short;
+
+            if (!$qualified) {
+                $found[] = ['path' => $pathname, 'label' => $relClass];
+                continue;
+            }
+
+            if ($relClass === $normalized || $fqcn === $normalized || str_ends_with($fqcn, '\\' . $normalized)) {
+                $found[] = ['path' => $pathname, 'label' => $relClass];
             }
         }
 
-        return null;
+        return $found;
     }
 
 }

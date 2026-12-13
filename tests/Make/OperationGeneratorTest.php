@@ -127,7 +127,10 @@ final class OperationGeneratorTest extends TestCase
         self::assertFalse($operation->mutating);
         self::assertSame(['herramientas:read'], $operation->scopes);
         self::assertEquals(EffectProfile::readOnly(), $operation->effects);
-        self::assertStringNotContainsString('Mutates', $this->fileNamed($result->files, 'ListarHerramientas.php')->contents);
+        $contents = $this->fileNamed($result->files, 'ListarHerramientas.php')->contents;
+        self::assertStringNotContainsString('Mutates', $contents);
+        self::assertStringContainsString('return ONLY the matching rows in one list key', $contents);
+        self::assertStringContainsString('return ONLY the matching rows in one list key', (string) $result->guidance);
     }
 
     public function testWithoutANameItDerivesOneFromThePluginAndTheClassAndSaysIt(): void

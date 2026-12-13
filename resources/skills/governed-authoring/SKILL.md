@@ -48,11 +48,15 @@ sibling verb searches by a different field or expects the caller's number as `$i
 `Entity contract:` and `Sibling operations:` lines in each generated operation scaffold before calling
 `implement`.
 
-**4. Refused actions MUST return `ok: false`, and the full requested cycle must finish before closing.**
+**4. Refused actions MUST return `ok: false`, entry operations must work on an empty store, and filtered listings must return only matching rows.**
 When a precondition, invalid state transition, or domain invariant rejects an action, leave persisted state
 unchanged and return `['ok' => false, 'error' => '...']` — NEVER return `['ok' => true, 'changed' => false]`.
-Never declare a partial slice "done" when requested operations are still missing: keep building inside the
-open trial until every requested verb is implemented and verified together by a behavioral test.
+Make sure the entry/creation mutating operation creates a new record on an empty store rather than assuming
+rows were pre-seeded. When a read operation lists records matching a state or filter, return ONLY the
+matching rows in a single list key — never include non-matching rows with a status flag and never add a
+second unfiltered list key. Never declare a partial slice "done" when requested operations are still missing:
+keep building inside the open trial until every requested verb is implemented and verified together by a
+behavioral test.
 
 ## The loop
 
@@ -111,7 +115,8 @@ open trial until every requested verb is implemented and verified together by a 
 5. **Register the plugin (`plugins.register`), run `test`, and promote ONCE (`sandbox:promote`).**
    Once all operations are implemented inside the trial, call `plugins.register` with that same `workspace`,
    run `test` with that same `workspace` until green, and call `sandbox:promote` ONCE so the human reviews one
-   cohesive diff and approves it once. Only after promotion lands and the capability boots cleanly may you
+   cohesive diff and approves it once. Do not call `plugins.lock` after promoting — `plugins.register`, `test`,
+   and `sandbox:promote` are sufficient. Only after promotion lands and the capability boots cleanly may you
    report what the house now does.
 
 ## The presence check (this is the whole test)

@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.48.0](https://github.com/getmilpa/devtools/compare/v0.47.1...v0.48.0) (2026-12-13)
+
+
+### Features
+
+* lean ISP-clean standalone plugin stub and on-demand tool wiring ([#180](https://github.com/getmilpa/devtools/issues/180)) ([e387b1b](https://github.com/getmilpa/devtools/commit/e387b1b1f1ed8ea1fee5d71976e9143c9622143f))
+
 ## [0.47.1](https://github.com/getmilpa/devtools/compare/v0.47.0...v0.47.1) (2026-12-13)
 
 

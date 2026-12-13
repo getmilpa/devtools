@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.46.0](https://github.com/getmilpa/devtools/compare/v0.45.3...v0.46.0) (2026-12-13)
+
+
+### Features
+
+* raise authoring craftsmanship to PHPStan L6 with immutable entity withers and typed plugin tests ([#174](https://github.com/getmilpa/devtools/issues/174)) ([e47b521](https://github.com/getmilpa/devtools/commit/e47b5215d57c473e81162e5fe7c1fd9386f01ac7))
+
 ## [0.45.3](https://github.com/getmilpa/devtools/compare/v0.45.2...v0.45.3) (2026-12-13)
 
 

@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.47.1](https://github.com/getmilpa/devtools/compare/v0.47.0...v0.47.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* disambiguate same-name scaffolds across plugin subdirectories ([#178](https://github.com/getmilpa/devtools/issues/178)) ([d04812d](https://github.com/getmilpa/devtools/commit/d04812d8ca0133512c0cb039412b4c7a8de3f087))
+
 ## [0.47.0](https://github.com/getmilpa/devtools/compare/v0.46.0...v0.47.0) (2026-12-13)
 
 

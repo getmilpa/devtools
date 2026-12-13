@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.47.0](https://github.com/getmilpa/devtools/compare/v0.46.0...v0.47.0) (2026-12-13)
+
+
+### Features
+
+* adopt AbstractPlugin in runtime plugin stubs and add PHPStan L8 test guidance ([#176](https://github.com/getmilpa/devtools/issues/176)) ([df85a23](https://github.com/getmilpa/devtools/commit/df85a2399789cb947e4039d677f193a24bd7f62a))
+
 ## [0.46.0](https://github.com/getmilpa/devtools/compare/v0.45.3...v0.46.0) (2026-12-13)
 
 

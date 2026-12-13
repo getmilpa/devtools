@@ -327,8 +327,7 @@ final class OperationGeneratorTest extends TestCase
         });
         $plugin = $this->load($this->fileNamed($result->files, $this->plugin . '.php'));
         // The plugin `make entity` scaffolded boots a repository from the app's config; only operations() is asked here.
-        $instance = (new \ReflectionClass($plugin))->newInstanceWithoutConstructor();
-        (new \ReflectionProperty($plugin, 'container'))->setValue($instance, $container);
+        $instance = new $plugin($container);
         self::assertInstanceOf(CommandProvider::class, $instance);
 
         ($instance->operations()[0]->handler)([]);
@@ -414,7 +413,7 @@ final class OperationGeneratorTest extends TestCase
         self::assertTrue($plugin->merge);
 
         self::assertStringContainsString('RepositoryFactory::fromConfig', $plugin->contents, 'what the plugin already wired is still there');
-        self::assertStringContainsString('implements PluginInterface, \\Milpa\\Command\\CommandProvider', $plugin->contents);
+        self::assertStringContainsString('extends AbstractPlugin implements \\Milpa\\Command\\CommandProvider', $plugin->contents);
         $this->assertPhpLints($plugin->contents);
     }
 

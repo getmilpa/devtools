@@ -133,7 +133,8 @@ final class EntityGeneratorRuntimeTest extends TestCase
         $this->assertStringContainsString('use Milpa\\Data\\RepositoryFactory;', $code);
         $this->assertStringContainsString('use Milpa\\Runtime\\Config;', $code);
         $this->assertStringContainsString('use Milpa\\Runtime\\Support\\RootResolver;', $code);
-        $this->assertStringContainsString('implements PluginInterface', $code);
+        $this->assertStringContainsString('use Milpa\\Support\\AbstractPlugin;', $code);
+        $this->assertStringContainsString('extends AbstractPlugin', $code);
         $this->assertStringNotContainsString('RouteProviderInterface', $code);
         $this->assertStringContainsString("Article::class . 'Repository'", $code);
         // The config read follows the skeleton's HelloPlugin idiom: Config bag from the container,

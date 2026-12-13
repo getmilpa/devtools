@@ -5,11 +5,10 @@ declare(strict_types=1);
 namespace {{namespace}};
 
 use Milpa\Attributes\PluginMetadata;
-use Milpa\Interfaces\Di\DIContainerInterface;
-use Milpa\Interfaces\Plugin\PluginInterface;
 use Milpa\Interfaces\Tooling\ToolProviderInterface;
 use Milpa\Interfaces\Tooling\ToolRegistryInterface;
 use Milpa\Runtime\Http\RouteProviderInterface;
+use Milpa\Support\AbstractPlugin;
 
 #[PluginMetadata(
     version: '0.1.0',
@@ -18,35 +17,11 @@ use Milpa\Runtime\Http\RouteProviderInterface;
     name: '{{class}}',
     type: 'Service',
 {{metadataArgs}})]
-final class {{class}} implements PluginInterface, RouteProviderInterface, ToolProviderInterface
+final class {{class}} extends AbstractPlugin implements RouteProviderInterface, ToolProviderInterface
 {
-    public function __construct(private readonly DIContainerInterface $container)
-    {
-        // PluginInterface fixes the constructor to ($container) — kept as a promoted readonly
-        // property so boot()/registerTools() below can register into it / resolve collaborators
-        // from it as this plugin grows (a follow-up make:service/make:tool/make:controller/
-        // make:entity targeting this same plugin auto-wires at the // {coa:*} markers below).
-    }
-
     public function boot(): void
     {
         // {coa:services}
-    }
-
-    public function install(): void
-    {
-    }
-
-    public function uninstall(): void
-    {
-    }
-
-    public function enable(): void
-    {
-    }
-
-    public function disable(): void
-    {
     }
 
     /**

@@ -7,10 +7,9 @@ namespace {{namespace}};
 use {{entityNamespace}}\{{entityClass}};
 use Milpa\Attributes\PluginMetadata;
 use Milpa\Data\RepositoryFactory;
-use Milpa\Interfaces\Di\DIContainerInterface;
-use Milpa\Interfaces\Plugin\PluginInterface;
 use Milpa\Runtime\Config;
 use Milpa\Runtime\Support\RootResolver;
+use Milpa\Support\AbstractPlugin;
 
 #[PluginMetadata(
     version: '0.1.0',
@@ -19,14 +18,8 @@ use Milpa\Runtime\Support\RootResolver;
     name: '{{class}}',
     type: 'Service',
 )]
-final class {{class}} implements PluginInterface
+final class {{class}} extends AbstractPlugin
 {
-    public function __construct(private readonly DIContainerInterface $container)
-    {
-        // PluginInterface fixes the constructor to ($container) — kept as a promoted readonly
-        // property so boot() can register the {{entityClass}} repository into it below.
-    }
-
     public function boot(): void
     {
         // The backend is one config line: add a 'storage' block to config/app.php — driver
@@ -44,21 +37,5 @@ final class {{class}} implements PluginInterface
             RepositoryFactory::fromConfig($storage, {{entityClass}}::class),
         );
         // {coa:services}
-    }
-
-    public function install(): void
-    {
-    }
-
-    public function uninstall(): void
-    {
-    }
-
-    public function enable(): void
-    {
-    }
-
-    public function disable(): void
-    {
     }
 }

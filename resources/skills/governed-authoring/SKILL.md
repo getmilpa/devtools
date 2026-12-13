@@ -117,11 +117,14 @@ and promote ONCE.
 3. **Scaffold the structure inside ONE composable trial — `make` with `workspace="new"`, then reuse `workspace`.**
    `make what=plugin|page|controller|entity|crud|resource|service|operation|tool|test` writes real,
    conformant, auto-wired structure: an operation is registered in its plugin, a route in its plugin's
-   routes. Start with `make what=plugin ... workspace="new"` (capture the returned `workspace` id), then pass
-   that same `workspace` id to `make what=entity`, every `make what=operation`, and `make what=test`. Each
-   scaffold is auto-wired into the plugin inside the trial copy, and every operation scaffold shows the exact
-   `Entity contract` and `Sibling operations` already present in the plugin. A scaffolded operation's body
-   answers `ok: false` until you write it — it never claims a result it did not produce.
+   routes. For a domain plugin with stored rows, start directly with `make what=entity ... workspace="new"`
+   (which creates both the Entity and a lean `AbstractPlugin` wired to its repository with zero unused route
+   or legacy tool stubs), capture the returned `workspace` id, and pass that same `workspace` id to every
+   `make what=operation` and `make what=test`. (Use `make what=plugin` only when a plugin needs no entity
+   or needs custom HTTP routes/tools.) Each scaffold is auto-wired into the plugin inside the trial copy,
+   and every operation scaffold shows the exact `Entity contract` and `Sibling operations` already present
+   in the plugin. A scaffolded operation's body answers `ok: false` until you write it — it never claims
+   a result it did not produce.
 
 4. **Declare the evidence (`implement` the test) and fill every body (`implement` each operation) in that same `workspace`.**
    `implement` verifies syntax, `strict_types`, class/namespace, PHPStan level 6, and runs the class's test
@@ -130,10 +133,11 @@ and promote ONCE.
 
 5. **Register the plugin (`plugins.register`), run `test`, and promote ONCE (`sandbox:promote`).**
    Once all operations are implemented inside the trial, call `plugins.register` with that same `workspace`,
-   run `test` with that same `workspace` (and optional `path="tests/Plugins/<Plugin>"`) until green, and call
-   `sandbox:promote` ONCE so the human reviews one cohesive diff and approves it once. Do not call `plugins.lock`
-   after promoting — `plugins.register`, `test`, and `sandbox:promote` are sufficient. Only after promotion lands
-   and the capability boots cleanly may you report what the house now does.
+   run `test` with that same `workspace` (the runtime scopes it to `tests/Plugins/<Plugin>` automatically)
+   until green, and call `sandbox:promote` ONCE so the human reviews one cohesive diff and approves it once.
+   Do not call `plugins.lock` after promoting, and do not call `test` without `path` or `plugin` once the
+   trial workspace is promoted and closed — `plugins.register`, `test`, and `sandbox:promote` are sufficient.
+   Only after promotion lands and the capability boots cleanly may you report what the house now does.
 
 ## The presence check (this is the whole test)
 

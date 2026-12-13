@@ -256,7 +256,7 @@ final class {$judge} extends TestCase
         //
         //     \$answer = (new {$target}({$input}))->run({$hands});
         //
-{$optional}        // Assert on {$after}.
+{$optional}        // Assert on {$after}. Narrow nullable find() results with self::assertNotNull(\$row) before reading properties.
         //
         // Replace this with real behavior. It fails ON PURPOSE: a judge that judges nothing must
         // not green-light anything — until this is real, no body of {$target} lands past the gate.
@@ -333,6 +333,7 @@ final class {$judge} extends TestCase
     public function testDeclareWhatItMustDo(): void
     {
         // Replace this with real end-to-end behavior covering every operation of {$plugin}.
+        // Narrow nullable find() results with self::assertNotNull(\$row) before reading properties.
         // It fails ON PURPOSE: a judge that judges nothing must not green-light anything.
         self::fail('this judge does not judge anything yet — declare what {$target} must DO');
     }

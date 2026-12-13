@@ -130,7 +130,10 @@ final class OperationGenerator implements GeneratorInterface
             ? null
             : self::entityContractLine($pluginDir . '/Entities/' . $entity . '.php', $entity);
         $siblings = self::siblingOperationsLine($pluginDir, $context->name);
-        $contextLines = array_values(array_filter([$entityContract, $siblings]));
+        $readContract = $reads
+            ? 'Filtered listing contract: when listing rows matching a state or filter, return ONLY the matching rows in one list key — never include non-matching rows with a status flag and never add a parallel unfiltered list key.'
+            : null;
+        $contextLines = array_values(array_filter([$entityContract, $siblings, $readContract]));
         $entityContextDoc = $contextLines === []
             ? ''
             : " *\n" . implode("\n", array_map(static fn (string $line): string => ' * ' . str_replace('*/', '* /', $line), $contextLines)) . "\n";

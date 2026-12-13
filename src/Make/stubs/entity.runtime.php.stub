@@ -11,11 +11,13 @@ use Milpa\Data\EntityInterface;
  *
  * `RepositoryInterface::find($id)` looks up by `$this->id`: when rows are identified by a
  * caller-supplied key, pass that value as `$id` (not `null`) or keep every operation of this
- * plugin consistent on the same identifier key.{{keyWarning}}
+ * plugin consistent on the same identifier key. Keep state transitions and domain predicates on
+ * this entity (use the immutable `with*()` methods or add named domain methods instead of
+ * positional `new self(...)` clones in operations).{{keyWarning}}
  */
 final readonly class {{class}} implements EntityInterface
 {
-{{publicWhen}}    public function __construct(
+{{publicWhen}}{{ctorDoc}}    public function __construct(
 {{ctorParams}}
     ) {
     }
@@ -24,7 +26,7 @@ final readonly class {{class}} implements EntityInterface
     {
         return $this->id;
     }
-
+{{withMethods}}
     /** @return array<string,mixed> */
     public function toArray(): array
     {
@@ -36,6 +38,8 @@ final readonly class {{class}} implements EntityInterface
     /** @param array<string,mixed> $row */
     public static function fromArray(array $row): static
     {
+{{fromArrayPrelude}}
+
         return new self(
 {{fromArrayArgs}}
         );

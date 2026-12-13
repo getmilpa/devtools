@@ -252,6 +252,27 @@ final class TheJudgeOfAnOperationHoldsWhatItWorksThroughTest extends TestCase
         self::assertStringContainsString('No ListarCajas exists yet', (string) $result->guidance);
     }
 
+    /** A plugin-level judge (`<Plugin>Test`) holds typed in-memory repositories for the plugin's entities. */
+    public function testTheJudgeOfAPluginHoldsTypedInMemoryRepositoriesForItsEntities(): void
+    {
+        $this->house(entities: ['Caja', 'Estante']);
+
+        $result = $this->judge($this->plugin . 'Test');
+        $judge = $result->files[0]->contents;
+
+        self::assertSame("tests/Plugins/{$this->plugin}/{$this->plugin}Test.php", $result->files[0]->path);
+        self::assertStringContainsString("use App\\Plugins\\{$this->plugin}\\Entities\\Caja;", $judge);
+        self::assertStringContainsString("use App\\Plugins\\{$this->plugin}\\Entities\\Estante;", $judge);
+        self::assertStringContainsString('use Milpa\\Data\\InMemoryRepository;', $judge);
+        self::assertStringContainsString('use Milpa\\Data\\RepositoryInterface;', $judge);
+        self::assertStringContainsString('/** @var RepositoryInterface<Caja> */', $judge);
+        self::assertStringContainsString('/** @var RepositoryInterface<Estante> */', $judge);
+        self::assertStringContainsString('$this->cajas = new InMemoryRepository(Caja::class);', $judge);
+        self::assertStringContainsString('$this->estantes = new InMemoryRepository(Estante::class);', $judge);
+        self::assertStringContainsString('self::fail(', $judge);
+        self::assertStringContainsString('Caja, Estante', (string) $result->guidance);
+    }
+
     /**
      * A plugin with its entities and one operation over them, scaffolded by the real generators in the order a
      * resident scaffolds them.

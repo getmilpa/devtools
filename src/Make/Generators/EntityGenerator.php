@@ -209,8 +209,10 @@ final class EntityGenerator implements GeneratorInterface
         // line so an empty `--fields` DSL still renders a valid (if minimal) entity, with no
         // dangling blank line to reconcile (see StubRenderer's plain str_replace semantics).
         $ctorLines = ['        public int|string|null $id,'];
+        $ctorArrayDocs = [];
         $toArrayLines = ["            'id' => \$this->id,"];
-        $fromArrayLines = ["            \$row['id'] ?? null,"];
+        $fromArrayPrelude = ["        \$rawId = \$row['id'] ?? null;"];
+        $fromArrayLines = ['            id: is_int($rawId) || is_string($rawId) ? $rawId : null,'];
         $uses = [];
 
         foreach ($fields as $field) {
@@ -219,6 +221,8 @@ final class EntityGenerator implements GeneratorInterface
                     "field '{$field->name}' collides with the entity stub's built-in \${$field->name} — choose a different name",
                 );
             }
+
+            $rawVar = '$raw' . ucfirst($field->name);
 
             if ($field->kind === 'enum') {
                 $enum = (string) $field->target;
@@ -229,9 +233,12 @@ final class EntityGenerator implements GeneratorInterface
                 $toArrayLines[] = $field->nullable
                     ? "            '{$field->name}' => \$this->{$field->name}?->value,"
                     : "            '{$field->name}' => \$this->{$field->name}->value,";
+                $fromArrayPrelude[] = $field->nullable
+                    ? "        {$rawVar} = \$row['{$field->name}'] ?? null;"
+                    : "        {$rawVar} = \$row['{$field->name}'] ?? '';";
                 $fromArrayLines[] = $field->nullable
-                    ? "            \$row['{$field->name}'] !== null ? {$enum}::from(\$row['{$field->name}']) : null,"
-                    : "            {$enum}::from(\$row['{$field->name}']),";
+                    ? "            {$field->name}: is_string({$rawVar}) ? {$enum}::from({$rawVar}) : null,"
+                    : "            {$field->name}: {$enum}::from(is_string({$rawVar}) ? {$rawVar} : ''),";
 
                 continue;
             }
@@ -240,29 +247,46 @@ final class EntityGenerator implements GeneratorInterface
             $type = ($field->nullable ? '?' : '') . $phpType;
             $ctorLines[] = "        public {$type} \${$field->name},";
 
+            if ($phpType === 'array') {
+                $ctorArrayDocs[] = '     * @param array<mixed>' . ($field->nullable ? '|null' : '') . ' $' . $field->name;
+            }
+
             if ($phpType === 'DateTime') {
                 $uses[] = 'use DateTime;';
                 $toArrayLines[] = $field->nullable
                     ? "            '{$field->name}' => \$this->{$field->name}?->format(DATE_ATOM),"
                     : "            '{$field->name}' => \$this->{$field->name}->format(DATE_ATOM),";
+                $fromArrayPrelude[] = $field->nullable
+                    ? "        {$rawVar} = \$row['{$field->name}'] ?? null;"
+                    : "        {$rawVar} = \$row['{$field->name}'] ?? 'now';";
                 $fromArrayLines[] = $field->nullable
-                    ? "            \$row['{$field->name}'] !== null ? new DateTime(\$row['{$field->name}']) : null,"
-                    : "            new DateTime(\$row['{$field->name}']),";
+                    ? "            {$field->name}: is_string({$rawVar}) ? new DateTime({$rawVar}) : null,"
+                    : "            {$field->name}: new DateTime(is_string({$rawVar}) ? {$rawVar} : 'now'),";
 
                 continue;
             }
 
             $toArrayLines[] = "            '{$field->name}' => \$this->{$field->name},";
-            $fromArrayLines[] = "            \$row['{$field->name}'],";
+            [$preludeLine, $argLine] = $this->runtimeFromArrayScalar($field, $phpType, $rawVar);
+            $fromArrayPrelude[] = $preludeLine;
+            $fromArrayLines[] = $argLine;
         }
+
+        $ctorDoc = $ctorArrayDocs === []
+            ? ''
+            : "    /**\n" . implode("\n", $ctorArrayDocs) . "\n     */\n";
+        $withMethods = $this->runtimeWithMethods($fields);
 
         $keyWarning = self::duplicateKeyWarning($context->name, $fields);
         $contents = $this->renderer->render($this->stubs->path('entity.runtime.php.stub'), [
             'namespace' => $entityNamespace,
             'class' => $context->name,
             'uses' => $uses === [] ? '' : implode("\n", array_unique($uses)) . "\n",
+            'ctorDoc' => $ctorDoc,
             'ctorParams' => implode("\n", $ctorLines),
+            'withMethods' => $withMethods,
             'toArrayEntries' => implode("\n", $toArrayLines),
+            'fromArrayPrelude' => implode("\n", $fromArrayPrelude),
             'fromArrayArgs' => implode("\n", $fromArrayLines),
             'publicWhen' => self::publicWhenDeclaration($context->option('public-when')),
             'keyWarning' => $keyWarning === null ? '' : "\n *\n * {$keyWarning}",
@@ -300,6 +324,95 @@ final class EntityGenerator implements GeneratorInterface
             flavor: Flavor::Runtime,
             guidance: $keyWarning === null ? $guidance : $guidance . ' ' . $keyWarning,
         );
+    }
+
+    /**
+     * Type-narrowed, backward-compatible `fromArray()` prelude + named argument for a scalar or json field.
+     *
+     * Every `$row[...]` lookup uses `??` so rows persisted before a schema evolution load cleanly and
+     * every expression satisfies PHPStan Level 8 without unsafe mixed casts.
+     *
+     * @return array{0: string, 1: string}
+     */
+    private function runtimeFromArrayScalar(FieldSpec $field, string $phpType, string $rawVar): array
+    {
+        $name = $field->name;
+        if ($field->nullable) {
+            $prelude = "        {$rawVar} = \$row['{$name}'] ?? null;";
+            $expr = match ($phpType) {
+                'int' => "is_numeric({$rawVar}) ? (int) {$rawVar} : null",
+                'float' => "is_numeric({$rawVar}) ? (float) {$rawVar} : null",
+                'bool' => "{$rawVar} === null ? null : (bool) {$rawVar}",
+                'array' => "is_array({$rawVar}) ? {$rawVar} : null",
+                default => "is_scalar({$rawVar}) ? (string) {$rawVar} : null",
+            };
+
+            return [$prelude, "            {$name}: {$expr},"];
+        }
+
+        return match ($phpType) {
+            'int' => [
+                "        {$rawVar} = \$row['{$name}'] ?? 0;",
+                "            {$name}: is_numeric({$rawVar}) ? (int) {$rawVar} : 0,",
+            ],
+            'float' => [
+                "        {$rawVar} = \$row['{$name}'] ?? 0.0;",
+                "            {$name}: is_numeric({$rawVar}) ? (float) {$rawVar} : 0.0,",
+            ],
+            'bool' => [
+                "        {$rawVar} = \$row['{$name}'] ?? false;",
+                "            {$name}: (bool) {$rawVar},",
+            ],
+            'array' => [
+                "        {$rawVar} = \$row['{$name}'] ?? [];",
+                "            {$name}: is_array({$rawVar}) ? {$rawVar} : [],",
+            ],
+            default => [
+                "        {$rawVar} = \$row['{$name}'] ?? '';",
+                "            {$name}: is_scalar({$rawVar}) ? (string) {$rawVar} : '',",
+            ],
+        };
+    }
+
+    /**
+     * Immutable `with<Field>()` wither methods using PHP named arguments so operations never clone
+     * entities positionally (OCP-safe when new fields are added later).
+     *
+     * @param list<FieldSpec> $fields
+     */
+    private function runtimeWithMethods(array $fields): string
+    {
+        if ($fields === [] || \count($fields) > 8) {
+            return '';
+        }
+
+        $blocks = [];
+        foreach ($fields as $target) {
+            $studly = ucfirst($target->name);
+            $paramType = $target->kind === 'enum'
+                ? ($target->nullable ? '?' : '') . (string) $target->target
+                : ($target->nullable ? '?' : '') . $this->phpType($target);
+            $doc = $target->kind !== 'enum' && $this->phpType($target) === 'array'
+                ? "    /** @param array<mixed>" . ($target->nullable ? '|null' : '') . " \${$target->name} */\n"
+                : '';
+
+            $args = ['            id: $this->id,'];
+            foreach ($fields as $field) {
+                $args[] = $field->name === $target->name
+                    ? "            {$field->name}: \${$field->name},"
+                    : "            {$field->name}: \$this->{$field->name},";
+            }
+
+            $blocks[] = $doc
+                . "    public function with{$studly}({$paramType} \${$target->name}): self\n"
+                . "    {\n"
+                . "        return new self(\n"
+                . implode("\n", $args) . "\n"
+                . "        );\n"
+                . "    }\n";
+        }
+
+        return "\n" . implode("\n", $blocks);
     }
 
     /**

@@ -58,6 +58,22 @@ second unfiltered list key. Never declare a partial slice "done" when requested 
 keep building inside the open trial until every requested verb is implemented and verified together by a
 behavioral test.
 
+**5. Craft clean, SOLID, PHPStan Level 6-clean code (entities own state transitions).**
+Put state predicates and transitions on the Entity itself (or use its generated immutable `with*()` methods
+and PHP named arguments) instead of positional `new Entity($a, $b, ...)` clones inside operations — positional
+clones break every sibling operation when a new field is added later. Keep `@var RepositoryInterface<Entity>`
+typed in tests (use `make what=test plugin=<Plugin> name=<Plugin>` to get typed in-memory repositories
+scaffolded automatically). Never write redundant `instanceof` checks after `RepositoryInterface<Entity>::find()`
+or `all()`, because both already return typed entity instances.
+
+**6. Extending an existing plugin safely (Open/Closed Principle).**
+When asked to extend a plugin that already exists in the house, inspect its current Entity, Operations, and
+tests first, then open ONE composable `workspace="new"` trial. Add new verbs with `make what=operation` (which
+auto-wires `operations()`), preserve existing operation names, domain language, and contracts untouched whenever
+possible, give any new Entity fields safe defaults in `fromArray()` (`$row['field'] ?? <default>`) so previously
+persisted rows load cleanly, extend the behavioral test to verify BOTH existing and new behavior, run `test`,
+and promote ONCE.
+
 ## The loop
 
 0. **Choose the shape by WHO WILL USE IT — then let `make` build that shape whole.**
@@ -108,16 +124,16 @@ behavioral test.
    answers `ok: false` until you write it — it never claims a result it did not produce.
 
 4. **Declare the evidence (`implement` the test) and fill every body (`implement` each operation) in that same `workspace`.**
-   `implement` verifies syntax, `strict_types`, class/namespace, PHPStan level 0, and runs the class's test
+   `implement` verifies syntax, `strict_types`, class/namespace, PHPStan level 6, and runs the class's test
    inside the trial. Write a behavioral test that exercises the FULL multi-operation cycle (create → read →
    state transition → guard refusal → reverse transition) on the shared in-memory repository.
 
 5. **Register the plugin (`plugins.register`), run `test`, and promote ONCE (`sandbox:promote`).**
    Once all operations are implemented inside the trial, call `plugins.register` with that same `workspace`,
-   run `test` with that same `workspace` until green, and call `sandbox:promote` ONCE so the human reviews one
-   cohesive diff and approves it once. Do not call `plugins.lock` after promoting — `plugins.register`, `test`,
-   and `sandbox:promote` are sufficient. Only after promotion lands and the capability boots cleanly may you
-   report what the house now does.
+   run `test` with that same `workspace` (and optional `path="tests/Plugins/<Plugin>"`) until green, and call
+   `sandbox:promote` ONCE so the human reviews one cohesive diff and approves it once. Do not call `plugins.lock`
+   after promoting — `plugins.register`, `test`, and `sandbox:promote` are sufficient. Only after promotion lands
+   and the capability boots cleanly may you report what the house now does.
 
 ## The presence check (this is the whole test)
 

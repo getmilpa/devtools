@@ -400,4 +400,29 @@ final class TestHandlerTest extends TestCase
 
         self::assertTrue($r['ran'], (string) ($r['error'] ?? ''));
     }
+
+    public function testPluginOptionScopesToTestsPluginsDirectoryWhenPathIsOmitted(): void
+    {
+        mkdir($this->raiz . '/tests/Plugins/Demo', 0o777, true);
+        file_put_contents($this->raiz . '/tests/Plugins/Demo/DemoTest.php', '<?php');
+
+        $doble = $this->doble(['exit' => 0, 'output' => 'OK (2 tests, 4 assertions)']);
+        $r = (new TestHandler($this->roots(), $doble))->handle(['plugin' => 'Demo', 'filter' => 'DemoTest']);
+
+        self::assertTrue($r['ok'], (string) ($r['error'] ?? ''));
+        self::assertTrue($r['ran']);
+        self::assertNotNull($doble->comando);
+        self::assertContains(realpath($this->raiz . '/tests/Plugins/Demo'), $doble->comando);
+    }
+
+    public function testInvalidPluginOptionIsRefusedBeforeRunning(): void
+    {
+        $doble = $this->doble(['exit' => 0, 'output' => 'OK (1 test, 1 assertion)']);
+        $r = (new TestHandler($this->roots(), $doble))->handle(['plugin' => '../Escape']);
+
+        self::assertFalse($r['ok']);
+        self::assertFalse($r['ran']);
+        self::assertNull($doble->comando);
+        self::assertStringContainsString('valid plugin identifier', (string) $r['error']);
+    }
 }

@@ -464,13 +464,15 @@ final class EntityGeneratorRuntimeTest extends TestCase
         $this->assertStringContainsString('use App\\Plugins\\BlogPlugin\\Enums\\ArticleStatus;', $code);
         $this->assertStringContainsString('public ArticleStatus $status,', $code);
         $this->assertStringContainsString("'status' => \$this->status->value,", $code);
-        $this->assertStringContainsString("ArticleStatus::from(\$row['status']),", $code);
+        $this->assertStringContainsString("\$rawStatus = \$row['status'] ?? '';", $code);
+        $this->assertStringContainsString("status: ArticleStatus::from(is_string(\$rawStatus) ? \$rawStatus : ''),", $code);
 
         $this->assertStringContainsString('use DateTime;', $code);
         $this->assertStringContainsString('public ?DateTime $publishedAt,', $code);
         $this->assertStringContainsString("'publishedAt' => \$this->publishedAt?->format(DATE_ATOM),", $code);
+        $this->assertStringContainsString("\$rawPublishedAt = \$row['publishedAt'] ?? null;", $code);
         $this->assertStringContainsString(
-            "\$row['publishedAt'] !== null ? new DateTime(\$row['publishedAt']) : null,",
+            "publishedAt: is_string(\$rawPublishedAt) ? new DateTime(\$rawPublishedAt) : null,",
             $code,
         );
 
@@ -543,6 +545,21 @@ final class EntityGeneratorRuntimeTest extends TestCase
         $rehydrated = $fqcn::fromArray($row);
         $this->assertSame($row, $rehydrated->toArray());
         $this->assertNull($rehydrated->id());
+
+        // Immutable withers update one field via named arguments without positional cloning.
+        $published = $article->withPublished(true)->withViews(7);
+        $this->assertTrue($published->published);
+        $this->assertSame(7, $published->views);
+        $this->assertSame('Hello', $published->title);
+        $this->assertFalse($article->published, 'original entity stays immutable');
+
+        // Defensive fromArray() tolerates missing keys from older persisted rows (schema evolution).
+        $legacy = $fqcn::fromArray(['id' => 'legacy-1', 'title' => 'Old Row']);
+        $this->assertSame('legacy-1', $legacy->id());
+        $this->assertSame('Old Row', $legacy->title);
+        $this->assertSame(0, $legacy->views);
+        $this->assertFalse($legacy->published);
+        $this->assertSame([], $legacy->tags);
 
         // save() through a real FileRepository assigns an id and persists to disk.
         $dataFile = $this->root . '/var/articles.json';

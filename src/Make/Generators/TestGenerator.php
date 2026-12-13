@@ -18,6 +18,7 @@ use Milpa\DevTools\Make\GenerationContext;
 use Milpa\DevTools\Make\GenerationResult;
 use Milpa\DevTools\Make\GeneratorInterface;
 use Milpa\DevTools\Make\PlannedFile;
+use Milpa\DevTools\Support\ComposerAutoload;
 
 /**
  * Scaffold the behavioral judge of a class: `tests/Plugins/<Plugin>/<Class>Test.php`.
@@ -70,6 +71,16 @@ final class TestGenerator implements GeneratorInterface
                     . "another operation of this plugin, land that one's body first: a judge runs over the house as it "
                     . 'is, and a scaffold answers ok: false.',
             );
+        }
+
+        if ($target === $plugin) {
+            $pluginJudge = $this->judgeOfAPlugin($context, $plugin, $judge, $target);
+            if ($pluginJudge !== null) {
+                return new GenerationResult(
+                    files: [new PlannedFile($path, $pluginJudge['contents'])],
+                    guidance: $pluginJudge['guidance'],
+                );
+            }
         }
 
         $contents = <<<PHP
@@ -254,6 +265,86 @@ final class {$judge} extends TestCase
 }
 
 PHP;
+    }
+
+    /**
+     * Plugin-level behavioral judge when `make what=test plugin=<P> name=<P>Test` targets the plugin
+     * itself and entities already exist under `src/Plugins/<P>/Entities/`.
+     *
+     * Pre-wires typed `@var RepositoryInterface<Entity>` properties and `setUp()` in memory so
+     * multi-operation flow tests start PHPStan Level 6/8 clean instead of hand-writing untyped
+     * `RepositoryInterface` helpers (greenhouse decisions/0648).
+     *
+     * @return array{contents: string, guidance: string}|null
+     */
+    private function judgeOfAPlugin(GenerationContext $context, string $plugin, string $judge, string $target): ?array
+    {
+        [$appNamespace, $appDir] = ComposerAutoload::primaryNamespace($context->root) ?? ['App', 'src'];
+        $appDir = trim($appDir, '/');
+        $pluginDir = $context->root . '/' . $appDir . '/Plugins/' . $plugin;
+        $entities = OperationGenerator::entitiesIn($pluginDir);
+        if ($entities === []) {
+            return null;
+        }
+
+        $uses = [
+            'Milpa\\Data\\InMemoryRepository',
+            'Milpa\\Data\\RepositoryInterface',
+            'PHPUnit\\Framework\\TestCase',
+        ];
+        $props = [];
+        $setupLines = [];
+        foreach ($entities as $entity) {
+            $uses[] = "{$appNamespace}\\Plugins\\{$plugin}\\Entities\\{$entity}";
+            $prop = lcfirst($entity) . 's';
+            $props[] = "    /** @var RepositoryInterface<{$entity}> */\n    private RepositoryInterface \${$prop};";
+            $setupLines[] = "        \$this->{$prop} = new InMemoryRepository({$entity}::class);";
+        }
+        sort($uses);
+        $usesBlock = implode("\n", array_map(static fn (string $class): string => "use {$class};", $uses));
+        $propsBlock = implode("\n\n", $props);
+        $setupBlock = implode("\n", $setupLines);
+        $entityList = implode(', ', $entities);
+
+        $contents = <<<PHP
+<?php
+
+declare(strict_types=1);
+
+namespace App\\Tests\\Plugins\\{$plugin};
+
+{$usesBlock}
+
+/**
+ * The behavioral judge of {@see \\{$appNamespace}\\Plugins\\{$plugin}\\{$target}}.
+ *
+ * Exercises the plugin's operations end to end against typed in-memory repositories.
+ * Declare here what the plugin must DO — full lifecycle, state transitions, and guard refusals.
+ */
+final class {$judge} extends TestCase
+{
+{$propsBlock}
+
+    protected function setUp(): void
+    {
+{$setupBlock}
+    }
+
+    public function testDeclareWhatItMustDo(): void
+    {
+        // Replace this with real end-to-end behavior covering every operation of {$plugin}.
+        // It fails ON PURPOSE: a judge that judges nothing must not green-light anything.
+        self::fail('this judge does not judge anything yet — declare what {$target} must DO');
+    }
+}
+
+PHP;
+
+        return [
+            'contents' => $contents,
+            'guidance' => "This plugin judge (class {$judge}) already holds typed in-memory repositories for {$entityList}. "
+                . "Fill it with `implement` declaring the end-to-end behavior of {$plugin}'s operations.",
+        ];
     }
 
     /**

@@ -433,6 +433,7 @@ final class DevToolsOperations implements CommandProvider
                     'properties' => [
                         'filter' => ['type' => 'string', 'description' => 'Run only the tests whose name matches'],
                         'path' => ['type' => 'string', 'description' => 'Test file or directory, inside the app root'],
+                        'plugin' => ['type' => 'string', 'description' => 'Optional plugin name to scope tests to tests/Plugins/<Plugin> when path is omitted'],
                         'timeout' => ['type' => 'integer', 'description' => 'Seconds before it is stopped (default 300)'],
                     ],
                     'required' => [],

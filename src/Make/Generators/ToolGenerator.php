@@ -22,6 +22,7 @@ use Milpa\DevTools\Make\GeneratorInterface;
 use Milpa\DevTools\Make\MarkerInserter;
 use Milpa\DevTools\Make\Markers;
 use Milpa\DevTools\Make\PlannedFile;
+use Milpa\DevTools\Make\PluginSurgeon;
 use Milpa\DevTools\Make\StubLocator;
 use Milpa\DevTools\Make\StubRenderer;
 use Milpa\DevTools\Make\PluginRegistration;
@@ -77,6 +78,7 @@ final class ToolGenerator implements GeneratorInterface
         private readonly ConventionDetector $detector = new ConventionDetector(),
         private readonly MarkerInserter $markers = new MarkerInserter(),
         private readonly StubLocator $locator = new StubLocator(),
+        private readonly PluginSurgeon $surgeon = new PluginSurgeon(),
     ) {
         $this->stubs = $this->locator;
     }
@@ -226,6 +228,51 @@ final class ToolGenerator implements GeneratorInterface
                     . '} and // {' . Markers::TOOL_PROMPTS . '} markers found).';
 
                 return ['file' => new PlannedFile($pluginPath, $merged, merge: true), 'guidance' => $guidance];
+            }
+
+            // Structural fallback for lean plugins (e.g. standalone AbstractPlugin without eager tool stubs):
+            // graft ToolProviderInterface, registerTools(), and getPromptSections() on demand via PluginSurgeon.
+            if ($this->surgeon->diagnose($existing) === null) {
+                $ctorArgs = $this->constructorCallArgs($needs);
+                $scanLine = "(new \\Milpa\\ToolRuntime\\ToolScanner(\$registry))->scan(new \\{$toolFqcn}({$ctorArgs}));";
+                $promptLine = "'{$context->name} exposes the {$toolName} tool.',";
+
+                try {
+                    $merged = $this->surgeon->ensureImplements($existing, 'Milpa\\Interfaces\\Tooling\\ToolProviderInterface');
+                    if ($this->surgeon->hasMethod($merged, 'registerTools')) {
+                        $merged = $this->surgeon->insertIntoMethod($merged, 'registerTools', $scanLine);
+                    } else {
+                        $merged = $this->surgeon->appendMethod(
+                            $merged,
+                            "public function registerTools(\\Milpa\\Interfaces\\Tooling\\ToolRegistryInterface \$registry): void\n"
+                            . "{\n"
+                            . "    {$scanLine}\n"
+                            . "    // {" . Markers::TOOLS . "}\n"
+                            . '}',
+                        );
+                    }
+                    if ($this->surgeon->hasMethod($merged, 'getPromptSections')) {
+                        $merged = $this->surgeon->insertIntoReturnArray($merged, 'getPromptSections', $promptLine);
+                    } else {
+                        $merged = $this->surgeon->appendMethod(
+                            $merged,
+                            "/** @return list<string> */\n"
+                            . "public function getPromptSections(): array\n"
+                            . "{\n"
+                            . "    return [\n"
+                            . "        {$promptLine}\n"
+                            . "        // {" . Markers::TOOL_PROMPTS . "}\n"
+                            . "    ];\n"
+                            . '}',
+                        );
+                    }
+
+                    $guidance = "Auto-wired ToolProviderInterface into the existing plugin at {$pluginPath}.";
+
+                    return ['file' => new PlannedFile($pluginPath, $merged, merge: true), 'guidance' => $guidance];
+                } catch (\RuntimeException) {
+                    // Fail closed into manual guidance below when the existing class shape cannot be edited safely.
+                }
             }
 
             $ctorArgs = $this->constructorCallArgs($needs);

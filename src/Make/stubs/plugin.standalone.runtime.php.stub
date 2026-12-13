@@ -5,9 +5,6 @@ declare(strict_types=1);
 namespace {{namespace}};
 
 use Milpa\Attributes\PluginMetadata;
-use Milpa\Interfaces\Tooling\ToolProviderInterface;
-use Milpa\Interfaces\Tooling\ToolRegistryInterface;
-use Milpa\Runtime\Http\RouteProviderInterface;
 use Milpa\Support\AbstractPlugin;
 
 #[PluginMetadata(
@@ -17,39 +14,10 @@ use Milpa\Support\AbstractPlugin;
     name: '{{class}}',
     type: 'Service',
 {{metadataArgs}})]
-final class {{class}} extends AbstractPlugin implements RouteProviderInterface, ToolProviderInterface
+final class {{class}} extends AbstractPlugin
 {
     public function boot(): void
     {
         // {coa:services}
-    }
-
-    /**
-     * The routes this plugin publishes.
-     *
-     * Empty on a fresh plugin, and that is fine — what matters is the `// {coa:routes}` anchor: a
-     * follow-up `make:controller`/`make:crud` targeting this plugin grafts its routes here instead of
-     * printing them for you to paste by hand.
-     *
-     * @return list<\Milpa\Http\Routing\Route>
-     */
-    public function routes(): array
-    {
-        return [
-            // {coa:routes}
-        ];
-    }
-
-    public function registerTools(ToolRegistryInterface $registry): void
-    {
-        // {coa:tools}
-    }
-
-    /** @return list<string> */
-    public function getPromptSections(): array
-    {
-        return [
-            // {coa:tool-prompts}
-        ];
     }
 }

@@ -70,31 +70,23 @@ final class PluginGeneratorTest extends TestCase
         $this->assertStringContainsString('namespace App\\Plugins\\BoardPlugin;', $code);
         $this->assertStringContainsString('use Milpa\\Attributes\\PluginMetadata;', $code);
         $this->assertStringContainsString('use Milpa\\Support\\AbstractPlugin;', $code);
-        $this->assertStringContainsString('final class BoardPlugin extends AbstractPlugin implements RouteProviderInterface, ToolProviderInterface', $code);
-        $this->assertStringContainsString('ToolProviderInterface', $code);
-        $this->assertStringContainsString('RouteProviderInterface', $code);
+        $this->assertStringContainsString('final class BoardPlugin extends AbstractPlugin', $code);
+        $this->assertStringNotContainsString('ToolProviderInterface', $code);
+        $this->assertStringNotContainsString('RouteProviderInterface', $code);
         $this->assertStringContainsString("name: 'BoardPlugin',", $code);
         $this->assertStringContainsString('public function boot(): void', $code);
         $this->assertStringNotContainsString('public function install(): void', $code);
         $this->assertStringNotContainsString('public function uninstall(): void', $code);
         $this->assertStringNotContainsString('public function enable(): void', $code);
         $this->assertStringNotContainsString('public function disable(): void', $code);
-        $this->assertStringContainsString('public function registerTools(ToolRegistryInterface $registry): void', $code);
-        $this->assertStringContainsString('public function getPromptSections(): array', $code);
+        $this->assertStringNotContainsString('public function routes(): array', $code);
+        $this->assertStringNotContainsString('public function registerTools(', $code);
+        $this->assertStringNotContainsString('public function getPromptSections(', $code);
 
-        // F1: the wiring-marker anchors a follow-up make:service/make:tool auto-wires into (see
-        // MarkerInserterTest / ServiceGeneratorTest::testExistingMarkedPluginAutoWiresAtTheServicesMarker()).
+        // Lean ISP-clean plugin: only boot() + {coa:services} anchor; RouteProviderInterface,
+        // ToolProviderInterface, and CommandProvider are grafted on demand by ControllerGenerator,
+        // CrudGenerator, ToolGenerator, and OperationGenerator via PluginSurgeon.
         $this->assertStringContainsString('// {coa:services}', $code);
-        $this->assertStringContainsString('// {coa:tools}', $code);
-        $this->assertStringContainsString('// {coa:tool-prompts}', $code);
-
-        // And the ROUTES anchor, which this stub lacked at first. Without it a plugin made with
-        // `make:plugin` was not a valid auto-wire target, so the very next `make:crud` against it
-        // printed five Route literals for someone to paste by hand — the two most natural commands in
-        // a row, and the second one degraded. See the generator's docblock for the argument that kept
-        // it out and why it did not hold.
-        $this->assertStringContainsString('// {coa:routes}', $code);
-        $this->assertStringContainsString('public function routes(): array', $code);
 
         $this->assertPhpLints($code);
 
@@ -296,25 +288,8 @@ final class PluginGeneratorTest extends TestCase
         $plugin->disable();
         $plugin->uninstall();
 
-        // F1: the standalone stub ALSO genuinely implements ToolProviderInterface from the start
-        // (carrying the {coa:tools}/{coa:tool-prompts} markers a follow-up make:tool auto-wires
-        // into) — milpa/core (ToolProviderInterface's package) is a require-dev dependency of
-        // milpa/devtools, so — unlike RouteProviderInterface (milpa/runtime, not a dependency here,
-        // see the class docblock) — this is genuinely `require`-able and instantiable here, not just
-        // lint-checkable.
-        $this->assertTrue($reflection->implementsInterface('Milpa\\Interfaces\\Tooling\\ToolProviderInterface'));
-        $toolRegistry = new class () implements \Milpa\Interfaces\Tooling\ToolRegistryInterface {
-            public function register(
-                string $name,
-                string $description,
-                array $inputSchema,
-                callable $callback,
-                ?\Milpa\ValueObjects\Tooling\ToolOptions $options = null,
-            ): void {
-            }
-        };
-        $plugin->registerTools($toolRegistry);
-        $this->assertSame([], $plugin->getPromptSections(), 'no tool wired yet — the {coa:tool-prompts} marker is the only entry');
+        // Lean ISP-clean standalone plugin implements PluginInterface without empty route/tool stubs.
+        $this->assertFalse($reflection->implementsInterface('Milpa\\Interfaces\\Tooling\\ToolProviderInterface'));
 
         $this->addToAssertionCount(1);
     }

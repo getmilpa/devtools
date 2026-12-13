@@ -18,6 +18,7 @@ use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use Milpa\DevTools\Make\Flavor;
 use Milpa\DevTools\Make\GenerationContext;
+use Milpa\DevTools\Make\Generators\PluginGenerator;
 use Milpa\DevTools\Make\Generators\ToolGenerator;
 use Milpa\DevTools\Make\PlannedFile;
 
@@ -258,6 +259,41 @@ final class ToolGeneratorTest extends TestCase
         $result2 = (new ToolGenerator())->generate($ctx);
         $mergedAgain = $this->fileNamed($result2->files, 'BoardPlugin.php');
         $this->assertSame($code, $mergedAgain->contents, 're-running the same make:tool must not duplicate the wiring');
+    }
+
+    /**
+     * A lean standalone AbstractPlugin with no tool stubs gets ToolProviderInterface, registerTools(),
+     * and getPromptSections() grafted cleanly on demand when make:tool targets it.
+     */
+    public function testExistingLeanStandalonePluginGetsToolProviderInterfaceGraftedOnDemand(): void
+    {
+        $pluginResult = (new PluginGenerator())->generate(new GenerationContext(
+            plugin: 'BoardPlugin',
+            name: 'BoardPlugin',
+            options: ['flavor' => 'runtime'],
+            root: $this->root,
+        ));
+        $pluginFile = $this->fileNamed($pluginResult->files, 'BoardPlugin.php');
+        mkdir(\dirname($pluginFile->path), 0o775, true);
+        file_put_contents($pluginFile->path, $pluginFile->contents);
+
+        $result = (new ToolGenerator())->generate(new GenerationContext(
+            plugin: 'BoardPlugin',
+            name: 'CompleteTaskTool',
+            options: ['flavor' => 'runtime', 'description' => 'Mark a task done'],
+            root: $this->root,
+        ));
+
+        $this->assertCount(2, $result->files);
+        $mergedPlugin = $this->fileNamed($result->files, 'BoardPlugin.php');
+        $this->assertTrue($mergedPlugin->merge);
+        $code = $mergedPlugin->contents;
+        $this->assertStringContainsString('ToolProviderInterface', $code);
+        $this->assertStringContainsString('public function registerTools(', $code);
+        $this->assertStringContainsString('public function getPromptSections(): array', $code);
+        $this->assertStringContainsString('(new \\Milpa\\ToolRuntime\\ToolScanner($registry))->scan(new \\App\\Plugins\\BoardPlugin\\Tools\\CompleteTaskTool());', $code);
+        $this->assertStringContainsString("'CompleteTaskTool exposes the complete_task tool.',", $code);
+        $this->assertPhpLints($code);
     }
 
     /** A plugin that exists but carries neither marker keeps the pre-F1 guidance-only fallback. */

@@ -434,7 +434,7 @@ final class CrudGenerator implements GeneratorInterface
                         $this->surgeon->ensureImplements($merged, 'Milpa\\Runtime\\Http\\RouteProviderInterface'),
                         $this->surgeon->wrapMethod(
                             '/** @return list<\\Milpa\\Http\\Routing\\Route> */' . "\npublic function routes(): array",
-                            "return [\n" . (string) preg_replace('/^(?=.)/m', '    ', $routesSnippet) . "\n];",
+                            "return [\n" . (string) preg_replace('/^(?=.)/m', '    ', $routesSnippet) . "\n    // {" . Markers::ROUTES . "}\n];",
                         ),
                     );
                 }

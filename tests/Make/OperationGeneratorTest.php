@@ -414,7 +414,7 @@ final class OperationGeneratorTest extends TestCase
         self::assertTrue($plugin->merge);
 
         self::assertStringContainsString('RepositoryFactory::fromConfig', $plugin->contents, 'what the plugin already wired is still there');
-        self::assertStringContainsString('implements PluginInterface, \\Milpa\\Command\\CommandProvider', $plugin->contents);
+        self::assertStringContainsString('extends AbstractPlugin implements \\Milpa\\Command\\CommandProvider', $plugin->contents);
         $this->assertPhpLints($plugin->contents);
     }
 

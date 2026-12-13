@@ -69,17 +69,16 @@ final class PluginGeneratorTest extends TestCase
         $code = $plugin->contents;
         $this->assertStringContainsString('namespace App\\Plugins\\BoardPlugin;', $code);
         $this->assertStringContainsString('use Milpa\\Attributes\\PluginMetadata;', $code);
-        $this->assertStringContainsString('use Milpa\\Interfaces\\Di\\DIContainerInterface;', $code);
-        $this->assertStringContainsString('use Milpa\\Interfaces\\Plugin\\PluginInterface;', $code);
-        $this->assertStringContainsString('final class BoardPlugin implements PluginInterface', $code);
+        $this->assertStringContainsString('use Milpa\\Support\\AbstractPlugin;', $code);
+        $this->assertStringContainsString('final class BoardPlugin extends AbstractPlugin implements RouteProviderInterface, ToolProviderInterface', $code);
         $this->assertStringContainsString('ToolProviderInterface', $code);
         $this->assertStringContainsString('RouteProviderInterface', $code);
         $this->assertStringContainsString("name: 'BoardPlugin',", $code);
         $this->assertStringContainsString('public function boot(): void', $code);
-        $this->assertStringContainsString('public function install(): void', $code);
-        $this->assertStringContainsString('public function uninstall(): void', $code);
-        $this->assertStringContainsString('public function enable(): void', $code);
-        $this->assertStringContainsString('public function disable(): void', $code);
+        $this->assertStringNotContainsString('public function install(): void', $code);
+        $this->assertStringNotContainsString('public function uninstall(): void', $code);
+        $this->assertStringNotContainsString('public function enable(): void', $code);
+        $this->assertStringNotContainsString('public function disable(): void', $code);
         $this->assertStringContainsString('public function registerTools(ToolRegistryInterface $registry): void', $code);
         $this->assertStringContainsString('public function getPromptSections(): array', $code);
 

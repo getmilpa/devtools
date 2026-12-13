@@ -107,6 +107,13 @@ final class TestHandler
         }
 
         $ruta = \is_string($input['path'] ?? null) ? trim($input['path']) : '';
+        if ($ruta === '' && \is_string($input['plugin'] ?? null) && trim($input['plugin']) !== '') {
+            $plugin = trim($input['plugin']);
+            if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) !== 1) {
+                return $this->falla("«plugin» must be a valid plugin identifier — received: {$plugin}");
+            }
+            $ruta = 'tests/Plugins/' . $plugin;
+        }
         if ($ruta !== '') {
             $absoluta = $this->dentroDe($root, $ruta);
             if ($absoluta === null) {

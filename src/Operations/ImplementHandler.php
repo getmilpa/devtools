@@ -778,9 +778,9 @@ final class ImplementHandler
     /**
      * The analyzer this app ships, or `null` — and `null` is SAID in the result, never silent.
      *
-     * Level 0 and a 60s ceiling on purpose: this gate rules on linkage (unknown classes, interface
-     * conformance — both measured catches), not on style, and a hung analyzer must not hang the
-     * agent's turn.
+     * Level 6 and a 60s ceiling (greenhouse decisions/0648): rules on linkage, generic repository
+     * typing, argument/return type safety, and undefined properties before code lands in a trial,
+     * while a hung analyzer must not hang the agent's turn.
      */
     private function defaultAnalyzer(string $root): ?string
     {
@@ -791,7 +791,7 @@ final class ImplementHandler
         }
 
         return 'timeout 60 ' . escapeshellarg($phpstan)
-            . ' analyse --level=0 --no-progress --error-format=json --autoload-file=' . escapeshellarg($autoload);
+            . ' analyse --level=6 --no-progress --error-format=json --autoload-file=' . escapeshellarg($autoload);
     }
 
     /** Restore every static rejection; only a complete, stable rule report earns a receipt.

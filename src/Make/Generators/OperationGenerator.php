@@ -133,7 +133,10 @@ final class OperationGenerator implements GeneratorInterface
         $readContract = $reads
             ? 'Filtered listing contract: when listing rows matching a state or filter, return ONLY the matching rows in one list key — never include non-matching rows with a status flag and never add a parallel unfiltered list key.'
             : null;
-        $contextLines = array_values(array_filter([$entityContract, $siblings, $readContract]));
+        $typingContract = $entity === null
+            ? null
+            : "RepositoryInterface<{$entity}>::find() returns {$entity}|null and all() returns list<{$entity}> directly (no redundant instanceof checks). Prefer {$entity}'s immutable with*() or domain methods over positional new {$entity}(...) clones when updating rows.";
+        $contextLines = array_values(array_filter([$entityContract, $typingContract, $siblings, $readContract]));
         $entityContextDoc = $contextLines === []
             ? ''
             : " *\n" . implode("\n", array_map(static fn (string $line): string => ' * ' . str_replace('*/', '* /', $line), $contextLines)) . "\n";

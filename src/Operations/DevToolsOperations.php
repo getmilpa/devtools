@@ -271,7 +271,7 @@ final class DevToolsOperations implements CommandProvider
                             'description' => 'The plugin directory that owns the class',
                             'x-milpa-source' => ['tool' => 'artifact:list', 'key' => 'plugin'],
                         ],
-                        'class' => ['type' => 'string', 'description' => 'The class to fill — one bare identifier, no paths'],
+                        'class' => ['type' => 'string', 'description' => 'The class to fill — bare identifier, or namespace-qualified with backslashes when two files in the plugin share a short name'],
                         'content' => [
                             'type' => 'string',
                             'description' => 'The COMPLETE PHP file (strict_types, the namespace its location dictates, '
@@ -380,7 +380,7 @@ final class DevToolsOperations implements CommandProvider
                             'description' => 'The plugin directory that owns the class',
                             'x-milpa-source' => ['tool' => 'artifact:list', 'key' => 'plugin'],
                         ],
-                        'class' => ['type' => 'string', 'description' => 'The class to edit — one bare identifier, no paths'],
+                        'class' => ['type' => 'string', 'description' => 'The class to edit — bare identifier, or namespace-qualified with backslashes when two files in the plugin share a short name'],
                         'edits' => [
                             'type' => 'array',
                             'description' => 'Find-replace pairs; each `find` must appear VERBATIM and exactly once in the current file. '

@@ -61,13 +61,18 @@
                 "id": "devtools",
                 "title": "Scaffolding and diagnosis: generate artifacts and explain the app without booting it",
                 "unlocks": [
-                    "php bin/coa doctor"
+                    "php bin/coa doctor",
+                    "make",
+                    "implement",
+                    "edit",
+                    "validate",
+                    "test"
                 ],
                 "provides": [
                     "dev.generator",
                     "dev.doctor"
                 ],
-                "briefing": "You can scaffold plugins, controllers and entities with `make`, and diagnose with `doctor`.",
+                "briefing": "DevTools (milpa/devtools) provides governed authoring tools (make, implement, edit, validate, test) and php bin/coa doctor. Scaffold a plugin+entity with make(what: 'entity', workspace: 'new'), reuse the returned workspace for make(what: 'operation'|'test'), implement, plugins.register, and test, then sandbox:promote once. Prefer make(what: 'operation') for agent/CLI/MCP capabilities.",
                 "contracts": {
                     "dev.generator": "Milpa\\DevTools\\Make\\Generators\\CrudGenerator",
                     "dev.doctor": "Milpa\\DevTools\\Doctor\\AppDoctor"

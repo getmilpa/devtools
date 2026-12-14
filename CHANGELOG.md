@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.48.1](https://github.com/getmilpa/devtools/compare/v0.48.0...v0.48.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **message-gate:** admit dependabot and release-please bot co-authors ([#182](https://github.com/getmilpa/devtools/issues/182)) ([d1ff50e](https://github.com/getmilpa/devtools/commit/d1ff50e7547131fa5064e989be4482125522cf14))
+
 ## [0.48.0](https://github.com/getmilpa/devtools/compare/v0.47.1...v0.48.0) (2026-12-13)
 
 

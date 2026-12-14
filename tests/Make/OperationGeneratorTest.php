@@ -536,6 +536,40 @@ final class OperationGeneratorTest extends TestCase
         $this->assertPhpLints($code);
     }
 
+    /**
+     * Ola 0d (greenhouse decisions/0649): `--path` declares the HTTP route path directly on `#[Operation]`
+     * while reminding the caller that HTTP exposure remains explicit in `config/http.php` (decisions/0278).
+     */
+    public function testExplicitPathOptionDeclaresPathOnOperationWithoutAutoExposing(): void
+    {
+        $result = $this->make('PingProbe', [
+            'operation' => 'health:ping',
+            'reads' => '1',
+            'path' => '/ping',
+        ]);
+
+        $operation = $this->fileNamed($result->files, 'PingProbe.php');
+        self::assertStringContainsString("#[Operation(name: 'health:ping', description: 'PingProbe operation.', path: '/ping')]", $operation->contents);
+        self::assertStringContainsString('NOT auto-exposed', (string) $result->guidance);
+        self::assertStringContainsString('config/http.php', (string) $result->guidance);
+
+        $this->write($result);
+        $derived = DeclaredOperation::from($this->load($operation), fn (string $type): object => $this->createStub(DIContainerInterface::class));
+        self::assertSame('/ping', $derived->path);
+        self::assertFalse($derived->mutating);
+    }
+
+    public function testInvalidPathOptionIsRefusedFailClosed(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('not a valid HTTP path');
+
+        $this->make('BadPathOp', [
+            'operation' => 'health:bad',
+            'path' => 'missing-leading-slash',
+        ]);
+    }
+
     /** @param array<string, mixed> $options */
     private function make(string $name, array $options = []): GenerationResult
     {

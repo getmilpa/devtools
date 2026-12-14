@@ -122,6 +122,7 @@ final class OperationGenerator implements GeneratorInterface
         $entity = $named ?? (\count($entities) === 1 ? $entities[0] : null);
         $entityFqcn = $entity === null ? null : $appNamespace . '\\Plugins\\' . $context->plugin . '\\Entities\\' . $entity;
         $name = self::operationName($context);
+        $httpPath = self::httpPathOf($context);
         $scope = self::domainOf($name) . ($reads ? ':read' : ':write');
         $description = self::describe($context);
 
@@ -149,6 +150,7 @@ final class OperationGenerator implements GeneratorInterface
             'entityContext' => $entityContextDoc,
             'description' => self::singleQuoted($description),
             'operationName' => $name,
+            'httpPathArg' => $httpPath === null ? '' : ", path: '" . self::singleQuoted($httpPath) . "'",
             'effect' => $reads
                 ? '#[Reads]'
                 : '#[Mutates(Mutation::Persistent, Externality::None, Reversibility::ManualRecovery, Authority::WriteAsUser, subject: Subject::Data)]',
@@ -175,13 +177,16 @@ final class OperationGenerator implements GeneratorInterface
             verifyTarget: $namespace . '\\' . $context->name,
             flavor: Flavor::Runtime,
             guidance: \sprintf(
-                'Operation «%s» is scaffolded: an agent calls it as %s, and it spends the scope «%s». %s%s%s '
+                'Operation «%s» is scaffolded: an agent calls it as %s, and it spends the scope «%s». %s%s%s%s '
                 . 'Its body is NOT written: run() answers ok: false until it is filled. When a precondition or domain '
                 . 'rule refuses the action, leave state unchanged and return ok: false with an error message (never ok: true). '
                 . 'Once this scaffold is visible (in the house or the same open trial workspace), write it with: implement plugin=%s class=%s',
                 $name,
                 self::toolName($name),
                 $scope,
+                $httpPath === null
+                    ? ''
+                    : "HTTP path «{$httpPath}» is declared on #[Operation]; it is NOT auto-exposed — list «{$name}» in config/http.php (with an OperationHttpPolicy for scoped or mutating calls) to serve it over HTTP. ",
                 match (true) {
                     $named !== null => "Its run() receives the repository of {$entity}. ",
                     $entity !== null => "Its run() receives the repository of {$entity} — the only entity of this plugin. ",
@@ -216,6 +221,30 @@ final class OperationGenerator implements GeneratorInterface
         }
 
         return $given;
+    }
+
+    /**
+     * Explicit HTTP path from `--path`, or null when omitted.
+     *
+     * Declaring a path on `#[Operation]` never auto-exposes the operation over HTTP (greenhouse decisions/0278,
+     * decisions/0649 Ola 0d): `config/http.php` stays the single explicit opt-in door.
+     *
+     * @throws \InvalidArgumentException when the supplied path does not start with `/` or contains invalid characters
+     */
+    private static function httpPathOf(GenerationContext $context): ?string
+    {
+        $given = $context->option('path');
+        if ($given === null || trim($given) === '') {
+            return null;
+        }
+        $path = trim($given);
+        if (preg_match('/^\/[a-zA-Z0-9_\/{}.-]*$/', $path) !== 1) {
+            throw new \InvalidArgumentException(
+                "«{$path}» is not a valid HTTP path — start with '/' and use only path segments and {param} placeholders",
+            );
+        }
+
+        return $path;
     }
 
     /** The domain of an operation name: what stands before its first separator. */

@@ -14,7 +14,7 @@ namespace {{namespace}};
 {{entityContext}} *
  * A SCAFFOLD: the declaration is complete and the body is not. Until `run()` is filled it answers `ok: false`.
  */
-#[Operation(name: '{{operationName}}', description: '{{description}}')]
+#[Operation(name: '{{operationName}}', description: '{{description}}'{{httpPathArg}})]
 {{effect}}
 #[Needs(scopes: ['{{scope}}'])]
 final class {{class}}

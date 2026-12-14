@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.50.0](https://github.com/getmilpa/devtools/compare/v0.49.0...v0.50.0) (2026-12-14)
+
+
+### Features
+
+* **make:** support explicit --path on operation scaffold without auto-exposing HTTP ([#187](https://github.com/getmilpa/devtools/issues/187)) ([3159ac4](https://github.com/getmilpa/devtools/commit/3159ac47d2bbc8ed3ca96b87647c1819639df609))
+
 ## [0.49.0](https://github.com/getmilpa/devtools/compare/v0.48.1...v0.49.0) (2026-12-14)
 
 

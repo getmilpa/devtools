@@ -57,6 +57,8 @@ final class MessageGate
     public const ADMITTED_COAUTHORS = [
         'rodrigo@teamx.agency',
         '41898282+github-actions[bot]@users.noreply.github.com',
+        '49699333+dependabot[bot]@users.noreply.github.com',
+        '55107282+release-please[bot]@users.noreply.github.com',
         '29139614+renovate[bot]@users.noreply.github.com',
     ];
 

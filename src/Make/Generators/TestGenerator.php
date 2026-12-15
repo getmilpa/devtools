@@ -406,7 +406,9 @@ final class {$judge} extends TestCase
         // Replace this with real contract assertions using \$this->app:
         //   \$this->app->assertHasOperation('domain:verb');
         //   \$this->app->assertOperationRequiresScopes('domain:verb', ['domain:write']);
-        //   \$this->app->runOperation('domain:verb', [...])->assertOk();
+        //   \$outcome = \$this->app->runOperation('domain:verb', [...])->assertOk();
+        //   \$data = \$outcome->asArray(); // OperationOutcome is an object — read keys via asArray(), NOT \$outcome['...'] or \$outcome->result()
+        //   \$this->app->runOperation('domain:verb', [...])->assertRefused('code');
         // It fails ON PURPOSE: a judge that judges nothing must not green-light anything.
         self::fail('this judge does not judge anything yet — declare what {$target} must DO');
     }
@@ -417,7 +419,7 @@ PHP;
         return [
             'contents' => $contents,
             'guidance' => "This plugin judge (class {$judge}) boots Milpa\\Testing\\TestApp with {$plugin} over in-memory storage. "
-                . "Fill it with `implement` using \$this->app->assertHasOperation(), assertOperationRequiresScopes(), and runOperation() to verify {$plugin} end to end.",
+                . "Fill it with `implement` using \$this->app->assertHasOperation(), assertOperationRequiresScopes(), and runOperation()->assertOk()/assertRefused() (read returned array fields via \$outcome->asArray()) to verify {$plugin} end to end.",
         ];
     }
 

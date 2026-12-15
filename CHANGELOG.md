@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.51.2](https://github.com/getmilpa/devtools/compare/v0.51.1...v0.51.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* preserve PHPUnit exception messages and show asArray in TestApp scaffold ([#193](https://github.com/getmilpa/devtools/issues/193)) ([5bdff04](https://github.com/getmilpa/devtools/commit/5bdff04d57895de571248eafe4b11c97dd2c8a17))
+
 ## [0.51.1](https://github.com/getmilpa/devtools/compare/v0.51.0...v0.51.1) (2026-12-15)
 
 

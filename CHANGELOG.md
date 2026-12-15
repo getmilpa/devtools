@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.51.0](https://github.com/getmilpa/devtools/compare/v0.50.0...v0.51.0) (2026-12-15)
+
+
+### Features
+
+* **make:** support optional field defaults in OperationGenerator and opt-in TestApp scaffold in TestGenerator ([#189](https://github.com/getmilpa/devtools/issues/189)) ([49a5f9a](https://github.com/getmilpa/devtools/commit/49a5f9a16c8f8996f8b27d2e11293a86ea155ce0))
+
 ## [0.50.0](https://github.com/getmilpa/devtools/compare/v0.49.0...v0.50.0) (2026-12-14)
 
 

@@ -303,11 +303,19 @@ final class CrudGenerator implements GeneratorInterface
             );
         }
 
+        $collidesWithPlugin = strcasecmp($context->name, $context->plugin) === 0;
+        $entityRef = $collidesWithPlugin ? $context->name . 'Entity' : $context->name;
+        $entityImport = $collidesWithPlugin
+            ? "{$entityNamespace}\\{$context->name} as {$entityRef}"
+            : "{$entityNamespace}\\{$context->name}";
+
         $pluginContents = $this->renderer->render($this->stubs->path('crud-plugin.runtime.php.stub'), [
             'namespace' => $pluginNamespace,
             'class' => $context->plugin,
             'entityNamespace' => $entityNamespace,
             'entityClass' => $context->name,
+            'entityImport' => $entityImport,
+            'entityRef' => $entityRef,
             'controllerNamespace' => $controllerNamespace,
             'controllerClass' => $controllerClass,
             'gateNamespace' => self::gateNamespace($pluginNamespace),

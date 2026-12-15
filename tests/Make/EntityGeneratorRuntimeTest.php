@@ -639,6 +639,31 @@ final class EntityGeneratorRuntimeTest extends TestCase
         )));
     }
 
+    public function testEntityMatchingPluginClassNameAliasesImportToAvoidFatalCollision(): void
+    {
+        $ctx = new GenerationContext(
+            plugin: 'Catalog',
+            name: 'Catalog',
+            options: ['flavor' => 'runtime', 'fields' => 'code:string, title:string'],
+            root: $this->root,
+        );
+
+        $result = (new EntityGenerator())->generate($ctx);
+        $plugin = null;
+        foreach ($result->files as $file) {
+            if (str_ends_with($file->path, '/Plugins/Catalog/Catalog.php')) {
+                $plugin = $file;
+                break;
+            }
+        }
+        $this->assertInstanceOf(PlannedFile::class, $plugin);
+
+        $this->assertStringContainsString('use App\\Plugins\\Catalog\\Entities\\Catalog as CatalogEntity;', $plugin->contents);
+        $this->assertStringContainsString('CatalogEntity::class . \'Repository\'', $plugin->contents);
+        $this->assertStringContainsString('RepositoryFactory::fromConfig($storage, CatalogEntity::class)', $plugin->contents);
+        $this->assertPhpLints($plugin->contents);
+    }
+
     private function assertPhpLints(string $code): void
     {
         $tmp = $this->root . '/lint-' . uniqid() . '.php';

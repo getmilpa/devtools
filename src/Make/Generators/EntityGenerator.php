@@ -534,11 +534,19 @@ final class EntityGenerator implements GeneratorInterface
             return ['file' => null, 'guidance' => $guidance];
         }
 
+        $collidesWithPlugin = strcasecmp($context->name, $context->plugin) === 0;
+        $entityRef = $collidesWithPlugin ? $context->name . 'Entity' : $context->name;
+        $entityImport = $collidesWithPlugin
+            ? "{$entityNamespace}\\{$context->name} as {$entityRef}"
+            : "{$entityNamespace}\\{$context->name}";
+
         $pluginContents = $this->renderer->render($this->stubs->path('entity-plugin.runtime.php.stub'), [
             'namespace' => $pluginNamespace,
             'class' => $context->plugin,
             'entityNamespace' => $entityNamespace,
             'entityClass' => $context->name,
+            'entityImport' => $entityImport,
+            'entityRef' => $entityRef,
             'table' => $table,
         ]);
 

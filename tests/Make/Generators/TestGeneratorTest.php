@@ -171,4 +171,38 @@ final class TestGeneratorTest extends TestCase
             exec('rm -rf ' . escapeshellarg($root));
         }
     }
+
+    /**
+     * When `milpa/testing` is installed in the house, a plugin-level judge scaffolds `TestApp::boot(...)`
+     * over in-memory storage; when absent (Control A), the base `InMemoryRepository` judge stays unchanged.
+     */
+    public function testPluginJudgeUsesTestAppWhenMilpaTestingIsInstalled(): void
+    {
+        $root = sys_get_temp_dir() . '/milpa-devtools-testapp-' . bin2hex(random_bytes(4));
+        mkdir($root . '/src/Plugins/Catalog/Entities', 0o775, true);
+        mkdir($root . '/vendor/composer', 0o775, true);
+        file_put_contents($root . '/src/Plugins/Catalog/Catalog.php', "<?php\nnamespace App\\Plugins\\Catalog;\nfinal class Catalog {}\n");
+        file_put_contents($root . '/src/Plugins/Catalog/Entities/Item.php', "<?php\nnamespace App\\Plugins\\Catalog\\Entities;\nuse Milpa\\Data\\EntityInterface;\nfinal class Item implements EntityInterface {}\n");
+
+        try {
+            // Control A: milpa/testing NOT installed -> InMemoryRepository template.
+            $without = (new TestGenerator())->generate(new GenerationContext('Catalog', 'CatalogTest', [], $root));
+            self::assertStringContainsString('InMemoryRepository', $without->files[0]->contents);
+            self::assertStringNotContainsString('TestApp::boot', $without->files[0]->contents);
+
+            // Arm B: milpa/testing installed -> TestApp::boot template.
+            file_put_contents(
+                $root . '/vendor/composer/installed.json',
+                json_encode(['packages' => [['name' => 'milpa/testing']]], \JSON_THROW_ON_ERROR),
+            );
+            $with = (new TestGenerator())->generate(new GenerationContext('Catalog', 'CatalogTest', [], $root));
+            self::assertStringContainsString('use Milpa\\Testing\\TestApp;', $with->files[0]->contents);
+            self::assertStringContainsString('TestApp::boot(', $with->files[0]->contents);
+            self::assertStringContainsString('plugins: [Catalog::class]', $with->files[0]->contents);
+            self::assertStringContainsString('self::fail(', $with->files[0]->contents);
+            self::assertStringContainsString('TestApp', (string) $with->guidance);
+        } finally {
+            exec('rm -rf ' . escapeshellarg($root));
+        }
+    }
 }

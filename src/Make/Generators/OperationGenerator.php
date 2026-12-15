@@ -132,7 +132,7 @@ final class OperationGenerator implements GeneratorInterface
             : self::entityContractLine($pluginDir . '/Entities/' . $entity . '.php', $entity);
         $siblings = self::siblingOperationsLine($pluginDir, $context->name);
         $readContract = $reads
-            ? 'Filtered listing contract: when listing rows matching a state or filter, return ONLY the matching rows in one list key — never include non-matching rows with a status flag and never add a parallel unfiltered list key.'
+            ? 'Filtered listing contract: when listing rows matching a state or filter, return ONLY the matching rows in one list key — never include non-matching rows with a status flag and never add a parallel unfiltered list key. Optional query, filter, pagination, or version constructor parameters MUST carry default values (e.g. ?string $category = null, int $page = 1, string $order = \'asc\') so callers omitting optional inputs pass schema validation.'
             : null;
         $typingContract = $entity === null
             ? null
@@ -540,10 +540,12 @@ final class OperationGenerator implements GeneratorInterface
     /**
      * The constructor the `--fields` declare — the operation's input contract — or nothing.
      *
-     * A required input first, a nullable one after it with `null` as its default: PHP wants that order, and an
-     * optional input is exactly a nullable one here.
+     * Supports required (`name:type`), nullable optional (`?name:type` or `name:?type`, with optional
+     * `=null` or typed default), and non-null optional with a typed default (`name:type=default`, e.g.
+     * `page:int=1`, `order:string=asc`, `active:bool=true`). Required inputs are emitted first and
+     * optional inputs after them so PHP always receives a valid parameter order (greenhouse evidence/1297).
      *
-     * @throws \InvalidArgumentException for a field that is not `name:type` of a type an input can be
+     * @throws \InvalidArgumentException for a field or default value this scaffold cannot declare fail-closed
      */
     private static function constructor(?string $fields): string
     {
@@ -557,17 +559,25 @@ final class OperationGenerator implements GeneratorInterface
             if ($field === '') {
                 continue;
             }
-            if (preg_match('/^(\??)([A-Za-z_][A-Za-z0-9_]*):([a-z]+)$/', $field, $parts) !== 1 || !isset(self::INPUTS[$parts[3]])) {
+            if (preg_match('/^(\??)([A-Za-z_][A-Za-z0-9_]*):(\??)([a-z]+)(?:=(.*))?$/', $field, $parts) !== 1 || !isset(self::INPUTS[$parts[4]])) {
                 throw new \InvalidArgumentException(
                     "«{$field}» is not an input an operation scaffold declares — it is name:type, with type one of "
-                    . implode(', ', array_keys(self::INPUTS)) . '; prefix the name with ? when it is optional',
+                    . implode(', ', array_keys(self::INPUTS)) . '; mark optional fields with ? (?name:type or name:?type) or a default (name:type=value)',
                 );
             }
-            $type = self::INPUTS[$parts[3]];
-            if ($parts[1] === '?') {
-                $optional[] = "        public readonly ?{$type} \${$parts[2]} = null,";
+            $nullable = $parts[1] === '?' || $parts[3] === '?';
+            $name = $parts[2];
+            $type = self::INPUTS[$parts[4]];
+            $hasDefault = \array_key_exists(5, $parts);
+
+            if ($hasDefault) {
+                $rendered = self::renderDefault($parts[5], $type, $nullable, $field);
+                $prefix = $nullable ? '?' : '';
+                $optional[] = "        public readonly {$prefix}{$type} \${$name} = {$rendered},";
+            } elseif ($nullable) {
+                $optional[] = "        public readonly ?{$type} \${$name} = null,";
             } else {
-                $required[] = "        public readonly {$type} \${$parts[2]},";
+                $required[] = "        public readonly {$type} \${$name},";
             }
         }
         if ($required === [] && $optional === []) {
@@ -575,6 +585,55 @@ final class OperationGenerator implements GeneratorInterface
         }
 
         return "    public function __construct(\n" . implode("\n", [...$required, ...$optional]) . "\n    ) {\n    }\n\n";
+    }
+
+    /**
+     * Validates and renders a scalar default literal for an optional operation parameter.
+     *
+     * @throws \InvalidArgumentException when the default does not match the declared PHP type
+     */
+    private static function renderDefault(string $raw, string $phpType, bool $nullable, string $field): string
+    {
+        $trimmed = trim($raw);
+        if (strtolower($trimmed) === 'null') {
+            if (!$nullable) {
+                throw new \InvalidArgumentException("«{$field}» declares default null on non-nullable {$phpType} — mark it nullable (?{$phpType})");
+            }
+
+            return 'null';
+        }
+
+        if ($phpType === 'int') {
+            if (preg_match('/^-?\d+$/', $trimmed) !== 1) {
+                throw new \InvalidArgumentException("«{$field}» has invalid int default «{$trimmed}»");
+            }
+
+            return $trimmed;
+        }
+
+        if ($phpType === 'float') {
+            if (preg_match('/^-?\d+(?:\.\d+)?$/', $trimmed) !== 1) {
+                throw new \InvalidArgumentException("«{$field}» has invalid float default «{$trimmed}»");
+            }
+
+            return str_contains($trimmed, '.') ? $trimmed : $trimmed . '.0';
+        }
+
+        if ($phpType === 'bool') {
+            $lower = strtolower($trimmed);
+            if ($lower !== 'true' && $lower !== 'false') {
+                throw new \InvalidArgumentException("«{$field}» has invalid bool default «{$trimmed}» — use true or false");
+            }
+
+            return $lower;
+        }
+
+        // Strip matching outer single or double quotes when provided, then render safely as single-quoted PHP string.
+        if (\strlen($trimmed) >= 2 && (($trimmed[0] === "'" && $trimmed[-1] === "'") || ($trimmed[0] === '"' && $trimmed[-1] === '"'))) {
+            $trimmed = substr($trimmed, 1, -1);
+        }
+
+        return "'" . self::singleQuoted($trimmed) . "'";
     }
 
     /** The parameters of `run()`: one collaborator per `--needs` class, fully qualified. */

@@ -62,6 +62,10 @@ final class TestGenerator implements GeneratorInterface
         $path = "tests/Plugins/{$plugin}/{$judge}.php";
         $operation = $this->operation($context, $target);
         if ($operation !== null) {
+            $testingHint = $this->hasTestingPackage($context->root)
+                ? " For full plugin contract assertions over a booted Kernel, you may also use Milpa\\Testing\\TestApp::boot(plugins: [{$plugin}::class], config: ['storage' => ['driver' => 'memory']])."
+                : '';
+
             return new GenerationResult(
                 files: [new PlannedFile($path, $this->judgeOfAnOperation($plugin, $judge, $target, $operation))],
                 guidance: "This judge (class {$judge}) will run when {$target} lands. "
@@ -69,7 +73,7 @@ final class TestGenerator implements GeneratorInterface
                         . "{$operation['entity']}, in memory — and shows")
                     . " the call the house makes: fill it with `implement` declaring what {$target} must do. If it calls "
                     . "another operation of this plugin, land that one's body first: a judge runs over the house as it "
-                    . 'is, and a scaffold answers ok: false.',
+                    . 'is, and a scaffold answers ok: false.' . $testingHint,
             );
         }
 
@@ -283,6 +287,11 @@ PHP;
         $appDir = trim($appDir, '/');
         $pluginDir = $context->root . '/' . $appDir . '/Plugins/' . $plugin;
         $entities = OperationGenerator::entitiesIn($pluginDir);
+
+        if ($this->hasTestingPackage($context->root) && is_file($pluginDir . '/' . $plugin . '.php')) {
+            return $this->judgeOfAPluginWithTestApp($appNamespace, $plugin, $judge, $target);
+        }
+
         if ($entities === []) {
             return null;
         }
@@ -346,6 +355,102 @@ PHP;
             'guidance' => "This plugin judge (class {$judge}) already holds typed in-memory repositories for {$entityList}. "
                 . "Fill it with `implement` declaring the end-to-end behavior of {$plugin}'s operations.",
         ];
+    }
+
+    /**
+     * Opt-in `Milpa\Testing\TestApp` plugin judge when `milpa/testing` is installed in the house
+     * (greenhouse evidence/1297). Leaves Control A (houses without `milpa/testing`) completely unchanged.
+     *
+     * @return array{contents: string, guidance: string}
+     */
+    private function judgeOfAPluginWithTestApp(string $appNamespace, string $plugin, string $judge, string $target): array
+    {
+        $pluginFqcn = "{$appNamespace}\\Plugins\\{$plugin}\\{$plugin}";
+        $uses = [
+            $pluginFqcn,
+            'Milpa\\Testing\\TestApp',
+            'PHPUnit\\Framework\\TestCase',
+        ];
+        sort($uses);
+        $usesBlock = implode("\n", array_map(static fn (string $class): string => "use {$class};", $uses));
+
+        $contents = <<<PHP
+<?php
+
+declare(strict_types=1);
+
+namespace App\\Tests\\Plugins\\{$plugin};
+
+{$usesBlock}
+
+/**
+ * The behavioral contract judge of {@see \\{$pluginFqcn}}.
+ *
+ * Boots a real isolated {@see TestApp} over in-memory storage so operations, declared effects,
+ * scopes, and full domain lifecycles are verified end to end.
+ */
+final class {$judge} extends TestCase
+{
+    private TestApp \$app;
+
+    protected function setUp(): void
+    {
+        \$this->app = TestApp::boot(
+            plugins: [{$plugin}::class],
+            config: ['storage' => ['driver' => 'memory']],
+        );
+    }
+
+    public function testDeclareWhatItMustDo(): void
+    {
+        // Replace this with real contract assertions using \$this->app:
+        //   \$this->app->assertHasOperation('domain:verb');
+        //   \$this->app->assertOperationRequiresScopes('domain:verb', ['domain:write']);
+        //   \$this->app->runOperation('domain:verb', [...])->assertOk();
+        // It fails ON PURPOSE: a judge that judges nothing must not green-light anything.
+        self::fail('this judge does not judge anything yet — declare what {$target} must DO');
+    }
+}
+
+PHP;
+
+        return [
+            'contents' => $contents,
+            'guidance' => "This plugin judge (class {$judge}) boots Milpa\\Testing\\TestApp with {$plugin} over in-memory storage. "
+                . "Fill it with `implement` using \$this->app->assertHasOperation(), assertOperationRequiresScopes(), and runOperation() to verify {$plugin} end to end.",
+        ];
+    }
+
+    /**
+     * Checks purely from files on disk (without autoloading) whether `milpa/testing` is installed or required in `$root`.
+     */
+    private function hasTestingPackage(string $root): bool
+    {
+        $root = rtrim($root, '/');
+        $installed = $root . '/vendor/composer/installed.json';
+        if (is_file($installed)) {
+            $json = json_decode((string) file_get_contents($installed), true);
+            $packages = \is_array($json) && \is_array($json['packages'] ?? null) ? $json['packages'] : [];
+            foreach ($packages as $pkg) {
+                if (\is_array($pkg) && ($pkg['name'] ?? null) === 'milpa/testing') {
+                    return true;
+                }
+            }
+        }
+
+        $composer = $root . '/composer.json';
+        if (is_file($composer)) {
+            $manifest = json_decode((string) file_get_contents($composer), true);
+            if (\is_array($manifest)) {
+                foreach (['require', 'require-dev'] as $section) {
+                    if (\is_array($manifest[$section] ?? null) && \array_key_exists('milpa/testing', $manifest[$section])) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
     }
 
     /**

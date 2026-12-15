@@ -570,6 +570,55 @@ final class OperationGeneratorTest extends TestCase
         ]);
     }
 
+    /**
+     * Optional query/filter/pagination/version inputs accept both nullable (`?name:type`, `name:?type`)
+     * and typed default values (`page:int=1`, `order:string=asc`, `active:bool=true`) and emit required
+     * parameters first so `DeclaredOperation` only marks non-defaulted fields as required (evidence/1297).
+     */
+    public function testFieldsSupportOptionalDefaultsAndReadReminder(): void
+    {
+        $result = $this->make('SearchCatalog', [
+            'operation' => 'catalog:search',
+            'reads' => '1',
+            'fields' => 'category:?string=null, page:int=1, limit:float=99.5, order:string=asc, active:bool=true, code:string',
+        ]);
+
+        $file = $this->fileNamed($result->files, 'SearchCatalog.php');
+        self::assertStringContainsString('public readonly string $code,', $file->contents);
+        self::assertStringContainsString('public readonly ?string $category = null,', $file->contents);
+        self::assertStringContainsString('public readonly int $page = 1,', $file->contents);
+        self::assertStringContainsString('public readonly float $limit = 99.5,', $file->contents);
+        self::assertStringContainsString("public readonly string \$order = 'asc',", $file->contents);
+        self::assertStringContainsString('public readonly bool $active = true,', $file->contents);
+        self::assertStringContainsString('Optional query, filter, pagination, or version constructor parameters MUST carry default values', $file->contents);
+
+        $this->write($result);
+        $op = DeclaredOperation::from($this->load($file), fn (string $type): object => $this->createStub(DIContainerInterface::class));
+        self::assertSame(['code'], $op->inputSchema['required']);
+    }
+
+    public function testInvalidFieldDefaultIsRefusedFailClosed(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('invalid int default');
+
+        $this->make('BadDefault', [
+            'operation' => 'catalog:bad',
+            'fields' => 'page:int=abc',
+        ]);
+    }
+
+    public function testNullDefaultOnNonNullableFieldIsRefusedFailClosed(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('non-nullable string');
+
+        $this->make('BadNullDefault', [
+            'operation' => 'catalog:bad-null',
+            'fields' => 'code:string=null',
+        ]);
+    }
+
     /** @param array<string, mixed> $options */
     private function make(string $name, array $options = []): GenerationResult
     {

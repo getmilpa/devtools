@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.51.1](https://github.com/getmilpa/devtools/compare/v0.51.0...v0.51.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **make:** alias colliding entity import and hint untouched test placeholder ([#191](https://github.com/getmilpa/devtools/issues/191)) ([243ad58](https://github.com/getmilpa/devtools/commit/243ad5851c9ca5ce8656def1932ce0219b16fa65))
+
 ## [0.51.0](https://github.com/getmilpa/devtools/compare/v0.50.0...v0.51.0) (2026-12-15)
 
 

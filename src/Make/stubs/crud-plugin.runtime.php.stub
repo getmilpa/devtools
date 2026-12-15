@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace {{namespace}};
 
-use {{entityNamespace}}\{{entityClass}};
+use {{entityImport}};
 use {{controllerNamespace}}\{{controllerClass}};
 use {{gateNamespace}}\{{gateClass}};
 use Milpa\Attributes\PluginMetadata;
@@ -46,9 +46,9 @@ final class {{class}} implements PluginInterface, RouteProviderInterface
         ]);
         \assert(\is_array($storage));
 
-        $repository = RepositoryFactory::fromConfig($storage, {{entityClass}}::class);
+        $repository = RepositoryFactory::fromConfig($storage, {{entityRef}}::class);
 
-        $this->container->registerService({{entityClass}}::class . 'Repository', $repository);
+        $this->container->registerService({{entityRef}}::class . 'Repository', $repository);
         $this->container->registerService({{controllerClass}}::class, new {{controllerClass}}($repository));
         // THE WRITE GATE, in the container because that is where the kernel's resolver looks for a
         // route's declared middleware — and a declared middleware it cannot produce fails the

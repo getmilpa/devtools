@@ -615,12 +615,16 @@ final class ImplementHandler
                     // as it is, and a scaffold the judge calls answers `ok: false` whatever this body does. The
                     // house wrote those scaffolds and can read that they are unfilled, so the refusal names them.
                     $scaffolds = self::scaffoldsNamedBy($root, $plugin, $class, (string) file_get_contents($testFile));
+                    $placeholderHint = str_contains($tail, 'testDeclareWhatItMustDo')
+                        ? "\nHint: " . basename($testFile, '.php') . ' still contains the untouched placeholder testDeclareWhatItMustDo; replace it with real assertions via implement before editing ' . $class . '.'
+                        : '';
 
                     return [
                         'ok' => false,
                         'error' => 'refused: the class\'s own test judges this behavior red — '
                             . basename($testFile, '.php') . " said:\n{$tail}"
-                            . self::overScaffolds($plugin, $class, basename($testFile, '.php'), $scaffolds),
+                            . self::overScaffolds($plugin, $class, basename($testFile, '.php'), $scaffolds)
+                            . $placeholderHint,
                         // This is a judgment of the transient proposal, never a positive verification.
                         // Missing counts, timeouts and changed subjects cannot earn diagnostic credit.
                         'diagnostic' => [

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace {{namespace}};
 
-use {{entityNamespace}}\{{entityClass}};
+use {{entityImport}};
 use Milpa\Attributes\PluginMetadata;
 use Milpa\Data\RepositoryFactory;
 use Milpa\Runtime\Config;
@@ -33,8 +33,8 @@ final class {{class}} extends AbstractPlugin
         \assert(\is_array($storage));
 
         $this->container->registerService(
-            {{entityClass}}::class . 'Repository',
-            RepositoryFactory::fromConfig($storage, {{entityClass}}::class),
+            {{entityRef}}::class . 'Repository',
+            RepositoryFactory::fromConfig($storage, {{entityRef}}::class),
         );
         // {coa:services}
     }

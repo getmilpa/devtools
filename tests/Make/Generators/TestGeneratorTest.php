@@ -199,8 +199,11 @@ final class TestGeneratorTest extends TestCase
             self::assertStringContainsString('use Milpa\\Testing\\TestApp;', $with->files[0]->contents);
             self::assertStringContainsString('TestApp::boot(', $with->files[0]->contents);
             self::assertStringContainsString('plugins: [Catalog::class]', $with->files[0]->contents);
+            self::assertStringContainsString('$outcome->asArray()', $with->files[0]->contents);
+            self::assertStringContainsString('assertRefused', $with->files[0]->contents);
             self::assertStringContainsString('self::fail(', $with->files[0]->contents);
             self::assertStringContainsString('TestApp', (string) $with->guidance);
+            self::assertStringContainsString('asArray()', (string) $with->guidance);
         } finally {
             exec('rm -rf ' . escapeshellarg($root));
         }

@@ -606,16 +606,14 @@ final class ImplementHandler
                 if ($verdictCode !== 0) {
                     $restored = $this->publishAtomically($file, $previous)
                         && hash_file('sha256', $file) === hash('sha256', $previous);
-                    $tail = implode("\n", \array_slice(array_values(array_filter(
-                        $verdictLines,
-                        static fn (string $l): bool => trim($l) !== '',
-                    )), -10));
+                    $fullVerdict = implode("\n", $verdictLines);
+                    $tail = self::behaviorExcerpt($verdictLines);
 
                     // A RED JUDGE IS NOT ALWAYS ABOUT THE BODY (greenhouse evidence/1156): a judge runs over the house
                     // as it is, and a scaffold the judge calls answers `ok: false` whatever this body does. The
                     // house wrote those scaffolds and can read that they are unfilled, so the refusal names them.
                     $scaffolds = self::scaffoldsNamedBy($root, $plugin, $class, (string) file_get_contents($testFile));
-                    $placeholderHint = str_contains($tail, 'testDeclareWhatItMustDo')
+                    $placeholderHint = str_contains($fullVerdict, 'testDeclareWhatItMustDo')
                         ? "\nHint: " . basename($testFile, '.php') . ' still contains the untouched placeholder testDeclareWhatItMustDo; replace it with real assertions via implement before editing ' . $class . '.'
                         : '';
 
@@ -638,7 +636,7 @@ final class ImplementHandler
                             'selector_sha256' => $selectorHash,
                             'stable_subject' => $stable,
                             'rolled_back' => $restored,
-                            'result' => ['exit' => $verdictCode, ...PhpUnitSummary::counts(implode("\n", $verdictLines))],
+                            'result' => ['exit' => $verdictCode, ...PhpUnitSummary::counts($fullVerdict)],
                             'scaffolds' => $scaffolds,
                         ],
                     ];
@@ -957,4 +955,43 @@ final class ImplementHandler
         return $found;
     }
 
+    /**
+     * Extracts the diagnostic excerpt from a red behavioral PHPUnit run without discarding the
+     * failing test name and exception message under deep stack traces (such as `TestApp::boot()`).
+     *
+     * @param list<string> $verdictLines
+     */
+    private static function behaviorExcerpt(array $verdictLines): string
+    {
+        $nonEmpty = array_values(array_filter(
+            $verdictLines,
+            static fn (string $l): bool => trim($l) !== '',
+        ));
+        if ($nonEmpty === []) {
+            return '';
+        }
+
+        $start = null;
+        foreach ($nonEmpty as $idx => $line) {
+            if (preg_match('/^There (?:was|were) \d+ (?:error|errors|failure|failures):/', $line) === 1) {
+                $start = $idx;
+                break;
+            }
+        }
+
+        if ($start !== null) {
+            $slice = \array_slice($nonEmpty, $start);
+            if (\count($slice) <= 24) {
+                return implode("\n", $slice);
+            }
+
+            return implode("\n", [
+                ...\array_slice($slice, 0, 18),
+                '...',
+                ...\array_slice($slice, -4),
+            ]);
+        }
+
+        return implode("\n", \array_slice($nonEmpty, -24));
+    }
 }

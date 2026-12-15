@@ -1002,4 +1002,55 @@ final class ImplementHandlerTest extends TestCase
         self::assertFalse($slashRefused['ok']);
         self::assertStringContainsString('no paths', $slashRefused['error']);
     }
+
+    /**
+     * A deep stack trace (such as `TestApp::boot()` failing during plugin boot) must NEVER push the
+     * exception message or the `testDeclareWhatItMustDo` placeholder hint out of the refusal excerpt.
+     */
+    public function testDeepBehaviorStackTracePreservesExceptionMessageAndPlaceholderHint(): void
+    {
+        $this->conJuezConductual();
+        $fakeOutput = implode("\n", [
+            'PHPUnit 11.5.58 by Sebastian Bergmann and contributors.',
+            '',
+            'E 1 / 1 (100%)',
+            '',
+            'There was 1 error:',
+            '',
+            '1) App\\Tests\\Plugins\\Demo\\GreeterServiceTest::testDeclareWhatItMustDo',
+            'RuntimeException: Service "Milpa\\Jobs\\JobStoreInterface" is not registered in the container.',
+            '/app/vendor/a/1.php:10',
+            '/app/vendor/a/2.php:20',
+            '/app/vendor/a/3.php:30',
+            '/app/vendor/a/4.php:40',
+            '/app/vendor/a/5.php:50',
+            '/app/vendor/a/6.php:60',
+            '/app/vendor/a/7.php:70',
+            '/app/vendor/a/8.php:80',
+            '/app/vendor/a/9.php:90',
+            '/app/vendor/a/10.php:100',
+            '/app/vendor/a/11.php:110',
+            '/app/vendor/a/12.php:120',
+            '',
+            'ERRORS!',
+            'Tests: 1, Assertions: 0, Errors: 1.',
+        ]);
+        $script = $this->raiz . '/fake-phpunit.php';
+        file_put_contents($script, '<?php echo ' . var_export($fakeOutput, true) . '; exit(2);');
+
+        $handler = new ImplementHandler(
+            new RootResolver($this->raiz),
+            behaviorRunner: 'php ' . escapeshellarg($script) . ' --',
+        );
+        $result = $handler->handle([
+            'plugin' => 'Demo',
+            'class' => 'GreeterService',
+            'content' => $this->contenidoValido(),
+        ]);
+
+        self::assertFalse($result['ok']);
+        self::assertStringContainsString('Service "Milpa\\Jobs\\JobStoreInterface" is not registered', $result['error']);
+        self::assertStringContainsString('untouched placeholder testDeclareWhatItMustDo', $result['error']);
+        self::assertStringContainsString('Tests: 1, Assertions: 0, Errors: 1.', $result['error']);
+    }
 }

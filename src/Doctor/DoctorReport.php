@@ -32,6 +32,8 @@ final readonly class DoctorReport
      *                                                                                                               capacidades que nadie provee
      * @param list<array<string, mixed>>                                                                 $errors
      *                                                                                                               la forma aprendible del resolver: código, por qué, arreglos y acciones aplicables
+     * @param list<string>                                                                               $warnings
+     *                                                                                                               non-blocking configuration or wiring issues detected on disk (greenhouse decisions/0650)
      */
     public function __construct(
         public array $plugins = [],
@@ -39,6 +41,7 @@ final readonly class DoctorReport
         public array $missing = [],
         public array $errors = [],
         public bool $graphCloses = true,
+        public array $warnings = [],
     ) {
     }
 

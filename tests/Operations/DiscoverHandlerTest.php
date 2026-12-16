@@ -106,7 +106,7 @@ final class DiscoverHandlerTest extends TestCase
 
         self::assertTrue($result['ok']);
         self::assertSame('Invoice', $result['query']);
-        self::assertSame(['artifact', 'contract', 'test', 'package'], $result['kinds']);
+        self::assertSame(['artifact', 'contract', 'test', 'package', 'capability', 'skill'], $result['kinds']);
         self::assertSame(\count($result['found']), $result['total']);
 
         $kinds = array_unique(array_column($result['found'], 'kind'));
@@ -174,7 +174,7 @@ final class DiscoverHandlerTest extends TestCase
         self::assertTrue($empty['ok'], 'finding nothing is an answer, not an error');
         self::assertSame([], $empty['found']);
         self::assertSame(0, $empty['total']);
-        self::assertSame(['artifact', 'contract', 'test', 'package'], $empty['kinds'], 'the queried kinds are named');
+        self::assertSame(['artifact', 'contract', 'test', 'package', 'capability', 'skill'], $empty['kinds'], 'the queried kinds are named');
 
         // A query that is not «vendor/name» finds no package — an answer, not a refusal.
         $notAPackage = $this->handler()->handle(['query' => 'Invoice', 'kinds' => ['package']]);

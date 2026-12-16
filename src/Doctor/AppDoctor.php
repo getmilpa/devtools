@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\DevTools\Doctor;
 
 use Milpa\Attributes\PluginMetadata;
+use Milpa\DevTools\Support\ComposerAutoload;
 use Milpa\Plugin\Runtime\MetadataGraphResolver;
 use Milpa\Resolver\Report\ResolutionStatus;
 
@@ -103,13 +104,78 @@ final readonly class AppDoctor
             $errores[] = $error->toArray();
         }
 
+        $warnings = $raiz !== null ? $this->houseWarnings($raiz, $pluginClasses) : [];
+
         return new DoctorReport(
             plugins: $this->resumen($registros),
             unreadable: $ilegibles,
             missing: $reporte->missing,
             errors: $errores,
             graphCloses: $reporte->status !== ResolutionStatus::Blocked,
+            warnings: $warnings,
         );
+    }
+
+    /**
+     * Checks modern runtime artifacts on disk without booting the kernel (greenhouse decisions/0650):
+     * JSON config syntax (`config/screens.json`, `config/components.json`), installed dev tooling
+     * (`milpa/phpstan-rules`, `milpa/testing`) wired into their configs, and unregistered plugins under
+     * `src/Plugins/`.
+     *
+     * @param list<string> $declaredPlugins
+     *
+     * @return list<string>
+     */
+    private function houseWarnings(string $root, array $declaredPlugins): array
+    {
+        $root = rtrim($root, '/');
+        $warnings = [];
+
+        foreach (['config/screens.json', 'config/components.json'] as $jsonConfig) {
+            $path = $root . '/' . $jsonConfig;
+            if (!is_file($path)) {
+                continue;
+            }
+            $decoded = json_decode((string) file_get_contents($path), true);
+            if (json_last_error() !== JSON_ERROR_NONE || !\is_array($decoded)) {
+                $warnings[] = "{$jsonConfig} is not valid JSON: " . json_last_error_msg();
+            }
+        }
+
+        if (InstalledPackages::has($root, 'milpa/phpstan-rules')) {
+            $neon = is_file($root . '/phpstan.neon')
+                ? (string) file_get_contents($root . '/phpstan.neon')
+                : (is_file($root . '/phpstan.neon.dist') ? (string) file_get_contents($root . '/phpstan.neon.dist') : null);
+            if ($neon === null) {
+                $warnings[] = 'milpa/phpstan-rules is installed, but no phpstan.neon or phpstan.neon.dist exists';
+            } elseif (!str_contains($neon, 'milpa/phpstan-rules')) {
+                $warnings[] = 'milpa/phpstan-rules is installed, but phpstan.neon does not include vendor/milpa/phpstan-rules/rules.neon';
+            }
+        }
+
+        if (InstalledPackages::has($root, 'milpa/testing')
+            && !is_file($root . '/phpunit.xml')
+            && !is_file($root . '/phpunit.xml.dist')) {
+            $warnings[] = 'milpa/testing is installed, but no phpunit.xml or phpunit.xml.dist exists';
+        }
+
+        [, $appDir] = ComposerAutoload::primaryNamespace($root) ?? ['App', 'src'];
+        $pluginFiles = glob($root . '/' . $appDir . '/Plugins/*/*Plugin.php') ?: [];
+        foreach ($pluginFiles as $file) {
+            $src = (string) @file_get_contents($file);
+            if (preg_match('/^namespace\s+([^;]+);/m', $src, $ns) !== 1) {
+                continue;
+            }
+            if (preg_match('/^\s*(?:final\s+|readonly\s+)*class\s+([A-Za-z_][A-Za-z0-9_]*)/m', $src, $cls) !== 1) {
+                continue;
+            }
+            $fqcn = trim($ns[1]) . '\\' . trim($cls[1]);
+            if (!\in_array($fqcn, $declaredPlugins, true)) {
+                $warnings[] = "Plugin {$fqcn} exists on disk but is not registered in config/plugins.php";
+            }
+        }
+
+        return $warnings;
     }
 
     /**

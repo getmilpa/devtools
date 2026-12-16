@@ -692,7 +692,7 @@ final class DevToolsOperations implements CommandProvider
             new Operation(
                 name: 'discover',
                 effects: EffectProfile::readOnly(),
-                description: 'Find anything by one query — artifacts, contracts, tests, packages — through the existing finders, answered as ONE row shape where each row names the exact operation call that answers in full',
+                description: 'Find anything by one query — artifacts, contracts, tests, packages, capabilities, skills — through the existing finders, answered as ONE row shape where each row names the exact operation call that answers in full',
                 handler: [DiscoverHandler::class, 'handle'],
                 inputSchema: [
                     'type' => 'object',
@@ -719,7 +719,7 @@ final class DevToolsOperations implements CommandProvider
                     ),
                     new DeclaredCondition(
                         'kinds-valid',
-                        '`kinds`, when given, is a non-empty subset of artifact, contract, test, package '
+                        '`kinds`, when given, is a non-empty subset of artifact, contract, test, package, capability, skill '
                             . '— an unknown kind is refused naming that valid set',
                     ),
                 ],

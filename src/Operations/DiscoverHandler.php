@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\DevTools\Operations;
 
+use Milpa\DevTools\Doctor\InstalledPackages;
 use Milpa\DevTools\Support\RootResolver;
 
 /**
@@ -47,8 +48,10 @@ use Milpa\DevTools\Support\RootResolver;
  */
 final class DiscoverHandler
 {
-    /** The kinds `discover` can search — each one backed by exactly one existing finder. */
-    public const KINDS = ['artifact', 'contract', 'test', 'package'];
+    /** The kinds `discover` can search — each backed by an existing finder or installed manifest/skill store. */
+    public const KINDS = ['artifact', 'contract', 'test', 'package', 'capability', 'skill'];
+
+    private readonly RootResolver $roots;
 
     private readonly ArtifactListHandler $artifacts;
 
@@ -58,9 +61,10 @@ final class DiscoverHandler
 
     private readonly PackageArtifactsHandler $packages;
 
-    /** All four finders share the one root the caller resolves — the same seam every handler has. */
+    /** All finders share the one root the caller resolves — the same seam every handler has. */
     public function __construct(RootResolver $roots = new RootResolver())
     {
+        $this->roots = $roots;
         $this->artifacts = new ArtifactListHandler($roots);
         $this->contracts = new ContractSearchHandler($roots);
         $this->tests = new TestDiscoveryHandler($roots);
@@ -93,6 +97,8 @@ final class DiscoverHandler
                 'contract' => $this->contractRows($query),
                 'test' => $this->testRows($query),
                 'package' => $this->packageRows($query),
+                'capability' => $this->capabilityRows($query),
+                'skill' => $this->skillRows($query),
                 // Unreachable: `kindsAskedFor()` admits only self::KINDS. It throws rather than
                 // answering `[]` so a kind added to the list without its fan-out cannot pass as
                 // «nothing found».
@@ -191,15 +197,18 @@ final class DiscoverHandler
 
         $rows = [];
         foreach ($answer['matches'] as $match) {
+            $fqcn = (string) $match['fqcn'];
+            $loadable = class_exists($fqcn) || interface_exists($fqcn) || enum_exists($fqcn);
             $rows[] = [
                 'kind' => 'contract',
-                'identity' => $match['fqcn'],
+                'identity' => $fqcn,
                 'path' => $match['path'],
-                // The full answer is the finder's own entry, re-asked by its exact FQCN.
-                'detail' => [
-                    'operation' => 'contract:search',
-                    'arguments' => ['q' => $match['fqcn']],
-                ],
+                // Point directly to `artifact:contract` for autoloadable types so callers get
+                // constructor visibility, static factories, and methods without looping back to
+                // `contract:search` (greenhouse decisions/0650).
+                'detail' => $loadable
+                    ? ['operation' => 'artifact:contract', 'arguments' => ['name' => $fqcn]]
+                    : ['operation' => 'contract:search', 'arguments' => ['q' => $fqcn]],
             ];
         }
 
@@ -267,6 +276,89 @@ final class DiscoverHandler
                     'arguments' => ['package' => $artifact['package']],
                 ],
             ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Installed `milpa-capability` packages matching the query by package name, id, title, provides, or unlocks.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function capabilityRows(string $query): array
+    {
+        $needle = strtolower(trim($query));
+        $rows = [];
+        foreach (InstalledPackages::capabilities($this->roots->resolve()) as $cap) {
+            $haystack = strtolower(implode(' ', [
+                $cap['package'],
+                $cap['id'],
+                $cap['title'],
+                ...$cap['provides'],
+                ...$cap['unlocks'],
+            ]));
+            if (!str_contains($haystack, $needle)) {
+                continue;
+            }
+            $rows[] = [
+                'kind' => 'capability',
+                'identity' => $cap['package'],
+                'detail' => [
+                    'operation' => 'package:artifacts',
+                    'arguments' => ['package' => $cap['package']],
+                ],
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Skills installed under the app's `skills/` directory or shipped by installed capability packages.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function skillRows(string $query): array
+    {
+        $root = rtrim($this->roots->resolve(), '/');
+        $needle = strtolower(trim($query));
+        $dirs = [$root . '/skills'];
+        foreach (InstalledPackages::capabilities($root) as $cap) {
+            if ($cap['installPath'] !== null) {
+                $dirs[] = $cap['installPath'] . '/skills';
+                $dirs[] = $cap['installPath'] . '/resources/skills';
+            }
+        }
+
+        $seen = [];
+        $rows = [];
+        foreach ($dirs as $dir) {
+            foreach (glob($dir . '/*/SKILL.md') ?: [] as $file) {
+                $raw = (string) @file_get_contents($file);
+                $name = basename(\dirname($file));
+                if (preg_match('/^name:\s*(.+)$/m', $raw, $nm) === 1) {
+                    $name = trim($nm[1]);
+                }
+                if (isset($seen[$name])) {
+                    continue;
+                }
+                $desc = preg_match('/^description:\s*(.+)$/m', $raw, $dm) === 1 ? trim($dm[1]) : '';
+                if (!str_contains(strtolower($name . ' ' . $desc), $needle)) {
+                    continue;
+                }
+                $seen[$name] = true;
+                $relative = str_starts_with($file, $root . '/') ? substr($file, \strlen($root) + 1) : $file;
+                $rows[] = [
+                    'kind' => 'skill',
+                    'identity' => $name,
+                    'path' => $relative,
+                    'detail' => [
+                        'operation' => 'skill:load',
+                        'arguments' => ['name' => $name],
+                    ],
+                ];
+            }
         }
 
         return $rows;

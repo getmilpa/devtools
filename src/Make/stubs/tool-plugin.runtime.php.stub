@@ -6,10 +6,9 @@ namespace {{namespace}};
 
 use {{toolNamespace}}\{{toolClass}};
 use Milpa\Attributes\PluginMetadata;
-use Milpa\Interfaces\Di\DIContainerInterface;
-use Milpa\Interfaces\Plugin\PluginInterface;
 use Milpa\Interfaces\Tooling\ToolProviderInterface;
 use Milpa\Interfaces\Tooling\ToolRegistryInterface;
+use Milpa\Support\AbstractPlugin;
 use Milpa\ToolRuntime\ToolScanner;
 
 #[PluginMetadata(
@@ -19,35 +18,8 @@ use Milpa\ToolRuntime\ToolScanner;
     name: '{{class}}',
     type: 'Service',
 )]
-final class {{class}} implements PluginInterface, ToolProviderInterface
+final class {{class}} extends AbstractPlugin implements ToolProviderInterface
 {
-    public function __construct(private readonly DIContainerInterface $container)
-    {
-        // PluginInterface fixes the constructor to ($container) — kept as a promoted readonly
-        // property so a future boot() can read config/services from it; tool registration itself
-        // happens in registerTools() below, not boot().
-    }
-
-    public function boot(): void
-    {
-    }
-
-    public function install(): void
-    {
-    }
-
-    public function uninstall(): void
-    {
-    }
-
-    public function enable(): void
-    {
-    }
-
-    public function disable(): void
-    {
-    }
-
     public function registerTools(ToolRegistryInterface $registry): void
     {
         (new ToolScanner($registry))->scan(new {{toolClass}}({{toolCtorArgs}}));

@@ -149,7 +149,7 @@ final readonly class AppDoctor
             if ($neon === null) {
                 $warnings[] = 'milpa/phpstan-rules is installed, but no phpstan.neon or phpstan.neon.dist exists';
             } elseif (!str_contains($neon, 'milpa/phpstan-rules')) {
-                $warnings[] = 'milpa/phpstan-rules is installed, but phpstan.neon does not include vendor/milpa/phpstan-rules/rules.neon';
+                $warnings[] = 'milpa/phpstan-rules is installed, but phpstan.neon does not include vendor/milpa/phpstan-rules/extension.neon';
             }
         }
 

@@ -19,6 +19,8 @@ namespace Milpa\DevTools\Support;
  * autoloading, no tokenizer, just enough to let the `coa:verify-*` CLI entry points accept either a
  * FQCN or a file path. Shared by the `verify-controller.php` / `verify-entity.php` CLI shims so the
  * "accept a path" convenience does not get re-implemented twice.
+ *
+ * @deprecated Since 0.53.0 (greenhouse decisions/0650): unused helper with zero runtime callers.
  */
 final class ClassNameExtractor
 {

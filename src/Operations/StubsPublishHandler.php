@@ -44,6 +44,21 @@ final class StubsPublishHandler
         $root = $this->roots->resolve();
         $force = ($input['force'] ?? false) === true;
         $shipped = $this->locator->names();
+        $flavor = strtolower(trim((string) ($input['flavor'] ?? 'all')));
+        if (!\in_array($flavor, ['all', 'runtime', 'legacy'], true)) {
+            return ['ok' => false, 'error' => 'flavor must be one of: all, runtime, legacy'];
+        }
+        $eligible = match ($flavor) {
+            'runtime' => array_values(array_filter(
+                $shipped,
+                static fn (string $n): bool => str_ends_with($n, '.runtime.php.stub') && !str_starts_with($n, 'tool'),
+            )),
+            'legacy' => array_values(array_filter(
+                $shipped,
+                static fn (string $n): bool => !str_ends_with($n, '.runtime.php.stub'),
+            )),
+            default => $shipped,
+        };
 
         $only = $input['only'] ?? [];
         if (\is_string($only)) {
@@ -56,7 +71,7 @@ final class StubsPublishHandler
         if ($unknown !== []) {
             return ['ok' => false, 'error' => sprintf('no stub named «%s»; the package ships: %s', implode('», «', $unknown), implode(', ', $shipped))];
         }
-        $names = $only === [] ? $shipped : array_values(array_intersect($shipped, $only));
+        $names = $only === [] ? $eligible : array_values(array_intersect($shipped, $only));
 
         $dir = rtrim($root, '/') . '/stubs';
         if (!is_dir($dir) && !@mkdir($dir, 0o775, true) && !is_dir($dir)) {

@@ -672,12 +672,12 @@ final class OperationGenerator implements GeneratorInterface
     /** `ShipWidget` → `ship-widget`. */
     private static function kebab(string $value): string
     {
-        return strtolower(trim((string) preg_replace('/(?<!^)[A-Z]/', '-$0', str_replace('_', '-', $value)), '-'));
+        return \Milpa\DevTools\Make\Support\GeneratorSupport::kebab($value);
     }
 
     /** Escapes `\` and `'` so `$value` is safe inside a single-quoted PHP string literal. */
     private static function singleQuoted(string $value): string
     {
-        return str_replace(['\\', "'"], ['\\\\', "\\'"], $value);
+        return \Milpa\DevTools\Make\Support\GeneratorSupport::singleQuoted($value);
     }
 }

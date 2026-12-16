@@ -192,7 +192,7 @@ final class CrudGeneratorTest extends TestCase
         $this->assertStringNotContainsString('FileRepository', $code);
         $this->assertStringContainsString('use Milpa\\Runtime\\Http\\RouteProviderInterface;', $code);
         $this->assertStringContainsString('use Milpa\\Runtime\\Support\\RootResolver;', $code);
-        $this->assertStringContainsString('implements PluginInterface, RouteProviderInterface', $code);
+        $this->assertStringContainsString('extends AbstractPlugin implements RouteProviderInterface', $code);
 
         // boot() registers the repository AND the controller — the controller's constructor needs
         // the repository as a constructor arg, so it cannot rely on ambient DI autowiring for an

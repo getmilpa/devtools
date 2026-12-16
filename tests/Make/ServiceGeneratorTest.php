@@ -129,7 +129,7 @@ final class ServiceGeneratorTest extends TestCase
         $code = $plugin->contents;
         $this->assertStringContainsString('namespace App\\Plugins\\BoardPlugin;', $code);
         $this->assertStringContainsString('use App\\Plugins\\BoardPlugin\\Services\\WorkflowService;', $code);
-        $this->assertStringContainsString('implements PluginInterface', $code);
+        $this->assertStringContainsString('extends AbstractPlugin', $code);
         $this->assertStringNotContainsString('RouteProviderInterface', $code);
         $this->assertStringContainsString('WorkflowService::class,', $code);
         $this->assertStringContainsString('new WorkflowService(),', $code);

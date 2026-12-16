@@ -98,7 +98,7 @@ final class ControllerGeneratorRuntimeTest extends TestCase
         $code = $plugin->contents;
         $this->assertStringContainsString('namespace App\\Plugins\\BlogPlugin;', $code);
         $this->assertStringContainsString('use App\\Plugins\\BlogPlugin\\Controllers\\PostController;', $code);
-        $this->assertStringContainsString('implements PluginInterface, RouteProviderInterface', $code);
+        $this->assertStringContainsString('extends AbstractPlugin implements RouteProviderInterface', $code);
         $this->assertStringContainsString("path: '/posts'", $code);
         $this->assertStringContainsString('methods: HttpMethod::GET', $code);
         $this->assertStringContainsString("handler: new HandlerReference(PostController::class, 'index')", $code);

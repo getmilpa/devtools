@@ -198,9 +198,6 @@ final class PluginGenerator implements GeneratorInterface
     /** @param list<string> $values */
     private function quoted(array $values): string
     {
-        return implode(', ', array_map(
-            static fn (string $value): string => "'" . addslashes($value) . "'",
-            $values,
-        ));
+        return \Milpa\DevTools\Make\Support\GeneratorSupport::quotedList($values);
     }
 }

@@ -5,8 +5,7 @@ declare(strict_types=1);
 namespace {{namespace}};
 
 {{uses}}use Milpa\Attributes\PluginMetadata;
-use Milpa\Interfaces\Di\DIContainerInterface;
-use Milpa\Interfaces\Plugin\PluginInterface;
+use Milpa\Support\AbstractPlugin;
 
 #[PluginMetadata(
     version: '0.1.0',
@@ -15,14 +14,8 @@ use Milpa\Interfaces\Plugin\PluginInterface;
     name: '{{class}}',
     type: 'Service',
 )]
-final class {{class}} implements PluginInterface
+final class {{class}} extends AbstractPlugin
 {
-    public function __construct(private readonly DIContainerInterface $container)
-    {
-        // PluginInterface fixes the constructor to ($container) — kept as a promoted readonly
-        // property so boot() can register the {{serviceClass}} service into it below.
-    }
-
     public function boot(): void
     {
         $this->container->registerService(
@@ -30,21 +23,5 @@ final class {{class}} implements PluginInterface
             new {{serviceClass}}(),
         );
         // {coa:services}
-    }
-
-    public function install(): void
-    {
-    }
-
-    public function uninstall(): void
-    {
-    }
-
-    public function enable(): void
-    {
-    }
-
-    public function disable(): void
-    {
     }
 }

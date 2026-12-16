@@ -226,6 +226,7 @@ final class DevToolsOperations implements CommandProvider
                     'type' => 'object',
                     'properties' => [
                         'only' => ['type' => 'string', 'description' => 'Comma-separated stub names to publish (default: every stub the package ships)'],
+                        'flavor' => ['type' => 'string', 'enum' => ['all', 'runtime', 'legacy'], 'description' => 'Filter published stubs by app flavor when only is omitted (default: all)'],
                         'force' => ['type' => 'boolean', 'description' => 'Overwrite copies already published — your edits to them are lost'],
                     ],
                     'required' => [],

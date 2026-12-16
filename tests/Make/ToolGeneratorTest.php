@@ -169,7 +169,7 @@ final class ToolGeneratorTest extends TestCase
         $this->assertStringContainsString('use Milpa\\Interfaces\\Tooling\\ToolProviderInterface;', $code);
         $this->assertStringContainsString('use Milpa\\Interfaces\\Tooling\\ToolRegistryInterface;', $code);
         $this->assertStringContainsString('use Milpa\\ToolRuntime\\ToolScanner;', $code);
-        $this->assertStringContainsString('implements PluginInterface, ToolProviderInterface', $code);
+        $this->assertStringContainsString('extends AbstractPlugin implements ToolProviderInterface', $code);
         $this->assertStringContainsString('public function registerTools(ToolRegistryInterface $registry): void', $code);
         $this->assertStringContainsString('(new ToolScanner($registry))->scan(new CompleteTaskTool());', $code);
         $this->assertStringContainsString('public function getPromptSections(): array', $code);

@@ -495,11 +495,7 @@ final class CrudGenerator implements GeneratorInterface
      */
     private function fullyQualifiedBootSnippet(string $entityFqcn, string $controllerFqcn, string $table, string $gateFqcn): string
     {
-        return "\$storage = \$this->container->get(\\Milpa\\Runtime\\Config::class)->get('storage', [\n"
-            . "    'driver' => 'file',\n"
-            . "    'path' => (new \\Milpa\\Runtime\\Support\\RootResolver())->resolve() . '/var/{$table}.json',\n"
-            . "]);\n"
-            . "\\assert(\\is_array(\$storage));\n"
+        return \Milpa\DevTools\Make\Support\GeneratorSupport::storageLookupSnippet($table) . "\n"
             . "\n"
             . "\$repository = \\Milpa\\Data\\RepositoryFactory::fromConfig(\$storage, \\{$entityFqcn}::class);\n\n"
             . "\$this->container->registerService(\n"

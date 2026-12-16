@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.54.1](https://github.com/getmilpa/devtools/compare/v0.54.0...v0.54.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* align rosetta recommendations with real published capability IDs ([#201](https://github.com/getmilpa/devtools/issues/201)) ([6d3a75c](https://github.com/getmilpa/devtools/commit/6d3a75c933e4bcaedb7105f86a2e42283b2aaf34))
+
 ## [0.54.0](https://github.com/getmilpa/devtools/compare/v0.53.0...v0.54.0) (2026-12-16)
 
 

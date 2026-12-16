@@ -14,6 +14,8 @@ declare(strict_types=1);
 
 namespace Milpa\DevTools\Doctor;
 
+use Milpa\DevTools\Support\ProcessRunner;
+
 /**
  * Aplicar la reparación que {@see AppDoctor} recomendó — sin necesitar que la app arranque.
  *
@@ -98,12 +100,13 @@ final class Repair
             return ['ok' => true, 'package' => $paquete, 'command' => $comando, 'dry_run' => true];
         }
 
-        $correr = $corredor ?? static function (string $cmd) use ($raiz): array {
-            $salida = [];
-            $codigo = 1;
-            exec('cd ' . escapeshellarg($raiz) . ' && ' . $cmd . ' 2>&1', $salida, $codigo);
+        $runner = new ProcessRunner();
+        $correr = $corredor ?? static function (string $cmd) use ($raiz, $runner): array {
+            $timeout = str_starts_with($cmd, 'composer ') ? 180 : 60;
+            $result = $runner->run(['sh', '-c', $cmd], $raiz, $timeout);
+            $lines = $result['output'] === '' ? [] : (preg_split('/\R/', rtrim($result['output'], "\r\n")) ?: []);
 
-            return [$codigo, $salida];
+            return [$result['exit'], $lines];
         };
 
         [$codigo, $salida] = $correr($comando . ' --no-interaction');
@@ -190,24 +193,6 @@ final class Repair
     /** ¿El paquete existe en el disco después de instalarlo? Es donde el hecho vive. */
     private static function llego(string $raiz, string $paquete): bool
     {
-        $archivo = $raiz . '/vendor/composer/installed.json';
-        if (!is_file($archivo)) {
-            return false;
-        }
-
-        $json = json_decode((string) file_get_contents($archivo), true);
-        if (!\is_array($json)) {
-            return false;
-        }
-
-        $paquetes = \is_array($json['packages'] ?? null) ? $json['packages'] : $json;
-
-        foreach ($paquetes as $instalado) {
-            if (\is_array($instalado) && ($instalado['name'] ?? null) === $paquete) {
-                return true;
-            }
-        }
-
-        return false;
+        return InstalledPackages::has($raiz, $paquete);
     }
 }

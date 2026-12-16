@@ -14,6 +14,8 @@ declare(strict_types=1);
 
 namespace Milpa\DevTools\Doctor;
 
+use Milpa\DevTools\Support\ProcessRunner;
+
 /**
  * Actualizar las distribuciones de una app, y comprobar después que sigue en pie.
  *
@@ -67,12 +69,13 @@ final class Update
 
         $comando = 'composer update ' . $objetivo;
 
-        $correr = $corredor ?? static function (string $cmd) use ($raiz): array {
-            $salida = [];
-            $codigo = 1;
-            exec('cd ' . escapeshellarg($raiz) . ' && ' . $cmd . ' 2>&1', $salida, $codigo);
+        $runner = new ProcessRunner();
+        $correr = $corredor ?? static function (string $cmd) use ($raiz, $runner): array {
+            $timeout = str_starts_with($cmd, 'composer ') ? 180 : 60;
+            $result = $runner->run(['sh', '-c', $cmd], $raiz, $timeout);
+            $lines = $result['output'] === '' ? [] : (preg_split('/\R/', rtrim($result['output'], "\r\n")) ?: []);
 
-            return [$codigo, $salida];
+            return [$result['exit'], $lines];
         };
 
         $antes = self::versiones($raiz);
@@ -138,25 +141,6 @@ final class Update
      */
     private static function versiones(string $raiz): array
     {
-        $archivo = $raiz . '/vendor/composer/installed.json';
-        if (!is_file($archivo)) {
-            return [];
-        }
-
-        $json = json_decode((string) file_get_contents($archivo), true);
-        if (!\is_array($json)) {
-            return [];
-        }
-
-        $paquetes = \is_array($json['packages'] ?? null) ? $json['packages'] : $json;
-
-        $versiones = [];
-        foreach ($paquetes as $paquete) {
-            if (\is_array($paquete) && \is_string($paquete['name'] ?? null) && \is_string($paquete['version'] ?? null)) {
-                $versiones[$paquete['name']] = $paquete['version'];
-            }
-        }
-
-        return $versiones;
+        return InstalledPackages::versions($raiz);
     }
 }

@@ -65,8 +65,9 @@ Put state predicates and transitions on the Entity itself (or use its generated 
 and PHP named arguments) instead of positional `new Entity($a, $b, ...)` clones inside operations — positional
 clones break every sibling operation when a new field is added later. Keep `@var RepositoryInterface<Entity>`
 typed in tests (use `make what=test plugin=<Plugin> name=<Plugin>` to get typed in-memory repositories
-scaffolded automatically). Never write redundant `instanceof` checks after `RepositoryInterface<Entity>::find()`
-or `all()`, because both already return typed entity instances.
+scaffolded automatically). When `milpa/testing` is installed, prefer `TestApp::boot(...)` for full-stack
+integration tests across HTTP, CLI, and operations. Never write redundant `instanceof` checks after
+`RepositoryInterface<Entity>::find()` or `all()`, because both already return typed entity instances.
 
 **6. Extending an existing plugin safely (Open/Closed Principle).**
 When asked to extend a plugin that already exists in the house, inspect its current Entity, Operations, and
@@ -123,7 +124,7 @@ and promote ONCE.
    (which creates both the Entity and a lean `AbstractPlugin` wired to its repository with zero unused route
    or legacy tool stubs), capture the returned `workspace` id, and pass that same `workspace` id to every
    `make what=operation` and `make what=test`. (Use `make what=plugin` only when a plugin needs no entity
-   or needs custom HTTP routes/tools.) Each scaffold is auto-wired into the plugin inside the trial copy,
+   or needs custom HTTP routes.) Each scaffold is auto-wired into the plugin inside the trial copy,
    and every operation scaffold shows the exact `Entity contract` and `Sibling operations` already present
    in the plugin. A scaffolded operation's body answers `ok: false` until you write it — it never claims
    a result it did not produce.

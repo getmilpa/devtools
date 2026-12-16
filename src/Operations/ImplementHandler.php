@@ -473,6 +473,12 @@ final class ImplementHandler
         // COMPLETE and either the good scaffold or the finished candidate is on disk — never a
         // half-written file, on any crash. The original is held in memory and, on any finding,
         // restored byte for byte, so the guarantee is «atomically restored to the scaffold».
+        // Guarantee a PSR-12 trailing newline on PHP type declarations whose closing brace sits at EOF
+        // (prevents single_blank_line_at_eof diffs on model-authored files, greenhouse decisions/0650).
+        if (!str_ends_with($content, "\n") && preg_match('/\}\s*\z/', $content) === 1) {
+            $content .= "\n";
+        }
+
         $previous = (string) file_get_contents($file);
         if (!$this->publishAtomically($file, $content)) {
             return ['ok' => false, 'error' => "verified clean but could not write {$file}"];

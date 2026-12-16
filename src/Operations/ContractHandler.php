@@ -162,6 +162,8 @@ final class ContractHandler
 
             return ['ok' => true, 'artifact' => $head + [
                 'constructor' => $ctor !== null ? array_map($this->param(...), $ctor->getParameters()) : null,
+                'constructorVisibility' => $this->constructorVisibility($ctor),
+                'staticFactories' => $this->staticFactories($r),
             ]];
         }
 
@@ -234,9 +236,10 @@ final class ContractHandler
     {
         $r = new \ReflectionClass($fqcn);
 
+        $ctorMethod = $r->getConstructor();
         $ctor = null;
-        if ($r->getConstructor() !== null) {
-            $ctor = array_map($this->param(...), $r->getConstructor()->getParameters());
+        if ($ctorMethod !== null) {
+            $ctor = array_map($this->param(...), $ctorMethod->getParameters());
         }
 
         $methods = [];
@@ -258,8 +261,67 @@ final class ContractHandler
             'extends' => ($p = $r->getParentClass()) !== false ? $p->getName() : null,
             'implements' => $r->getInterfaceNames(),
             'constructor' => $ctor,
+            'constructorVisibility' => $this->constructorVisibility($ctorMethod),
+            'staticFactories' => $this->staticFactories($r),
             'methods' => $methods,
         ];
+    }
+
+    /** Visibility of `__construct`, or null when the class declares no constructor. */
+    private function constructorVisibility(?\ReflectionMethod $ctor): ?string
+    {
+        if ($ctor === null) {
+            return null;
+        }
+        if ($ctor->isPrivate()) {
+            return 'private';
+        }
+        if ($ctor->isProtected()) {
+            return 'protected';
+        }
+
+        return 'public';
+    }
+
+    /**
+     * Public static factory methods returning `self`, `static`, or the class itself — critical when
+     * `__construct` is private or protected (greenhouse decisions/0650).
+     *
+     * @param \ReflectionClass<object> $r
+     *
+     * @return list<string>
+     */
+    private function staticFactories(\ReflectionClass $r): array
+    {
+        $fqcn = $r->getName();
+        $factories = [];
+        foreach ($r->getMethods(\ReflectionMethod::IS_PUBLIC) as $method) {
+            if (!$method->isStatic() || $method->isConstructor()) {
+                continue;
+            }
+            $returnType = $method->getReturnType();
+            if ($returnType === null) {
+                continue;
+            }
+            $names = [];
+            if ($returnType instanceof \ReflectionNamedType) {
+                $names[] = $returnType->getName();
+            } elseif ($returnType instanceof \ReflectionUnionType) {
+                foreach ($returnType->getTypes() as $part) {
+                    if ($part instanceof \ReflectionNamedType) {
+                        $names[] = $part->getName();
+                    }
+                }
+            }
+            foreach ($names as $typeName) {
+                if ($typeName === 'self' || $typeName === 'static' || $typeName === $fqcn) {
+                    $factories[] = $this->signature($method);
+                    break;
+                }
+            }
+        }
+
+        return $factories;
     }
 
     /**

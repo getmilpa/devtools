@@ -68,6 +68,9 @@ use Milpa\DevTools\Support\ComposerAutoload;
  * {@see self::dependencyGuidance()}.
  *
  * Only a RUNTIME convention exists — see {@see generate()} for why LEGACY throws.
+ *
+ * @deprecated Since 0.53.0 (greenhouse decisions/0650): prefer `make operation` ({@see OperationGenerator})
+ *             which projects governed `milpa/command` Operations uniformly across CLI, MCP, and HTTP.
  */
 final class ToolGenerator implements GeneratorInterface
 {

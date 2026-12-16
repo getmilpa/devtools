@@ -12,11 +12,10 @@ use Milpa\Data\RepositoryFactory;
 use Milpa\Http\HttpMethod;
 use Milpa\Http\Routing\HandlerReference;
 use Milpa\Http\Routing\Route;
-use Milpa\Interfaces\Di\DIContainerInterface;
-use Milpa\Interfaces\Plugin\PluginInterface;
 use Milpa\Runtime\Config;
 use Milpa\Runtime\Http\RouteProviderInterface;
 use Milpa\Runtime\Support\RootResolver;
+use Milpa\Support\AbstractPlugin;
 
 #[PluginMetadata(
     version: '0.1.0',
@@ -25,15 +24,8 @@ use Milpa\Runtime\Support\RootResolver;
     name: '{{class}}',
     type: 'Web',
 )]
-final class {{class}} implements PluginInterface, RouteProviderInterface
+final class {{class}} extends AbstractPlugin implements RouteProviderInterface
 {
-    public function __construct(private readonly DIContainerInterface $container)
-    {
-        // PluginInterface fixes the constructor to ($container) — kept as a promoted readonly
-        // property so boot() can register the {{entityClass}} repository and {{controllerClass}}
-        // into it below.
-    }
-
     public function boot(): void
     {
         // The backend is one config line: add a 'storage' block to config/app.php — driver
@@ -55,22 +47,6 @@ final class {{class}} implements PluginInterface, RouteProviderInterface
         // dispatch closed rather than leaving the route open.
         $this->container->registerService({{gateClass}}::class, new {{gateClass}}());
         // {coa:services}
-    }
-
-    public function install(): void
-    {
-    }
-
-    public function uninstall(): void
-    {
-    }
-
-    public function enable(): void
-    {
-    }
-
-    public function disable(): void
-    {
     }
 
     /**

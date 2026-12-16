@@ -65,10 +65,10 @@ final class RootResolverTest extends TestCase
         chdir($nested);
 
         try {
-            $method = new \ReflectionMethod(RootResolver::class, 'fromCwdWalk');
-            $method->setAccessible(true);
-            /** @var string|null $found */
-            $found = $method->invoke(new RootResolver());
+            $found = (new \Milpa\Support\RootResolver(
+                explicitRoot: null,
+                composerRoot: static fn (): ?string => null,
+            ))->resolve();
         } finally {
             chdir($previousCwd);
             $this->removeDirectory($tmp);

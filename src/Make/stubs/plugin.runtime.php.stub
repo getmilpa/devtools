@@ -9,9 +9,8 @@ use Milpa\Attributes\PluginMetadata;
 use Milpa\Http\HttpMethod;
 use Milpa\Http\Routing\HandlerReference;
 use Milpa\Http\Routing\Route;
-use Milpa\Interfaces\Di\DIContainerInterface;
-use Milpa\Interfaces\Plugin\PluginInterface;
 use Milpa\Runtime\Http\RouteProviderInterface;
+use Milpa\Support\AbstractPlugin;
 
 #[PluginMetadata(
     version: '0.1.0',
@@ -20,34 +19,11 @@ use Milpa\Runtime\Http\RouteProviderInterface;
     name: '{{class}}',
     type: 'Web',
 )]
-final class {{class}} implements PluginInterface, RouteProviderInterface
+final class {{class}} extends AbstractPlugin implements RouteProviderInterface
 {
-    public function __construct(private readonly DIContainerInterface $container)
-    {
-        // PluginInterface fixes the constructor to ($container) — kept as a promoted readonly
-        // property so a future boot() can read config/services from it, even though this
-        // scaffolded plugin has nothing to boot yet.
-    }
-
     public function boot(): void
     {
         // {coa:services}
-    }
-
-    public function install(): void
-    {
-    }
-
-    public function uninstall(): void
-    {
-    }
-
-    public function enable(): void
-    {
-    }
-
-    public function disable(): void
-    {
     }
 
     /** @return list<Route> */

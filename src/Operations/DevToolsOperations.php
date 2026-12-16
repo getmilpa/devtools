@@ -726,6 +726,30 @@ final class DevToolsOperations implements CommandProvider
                 ],
                 observableEvidence: 'the found rows in the result: each row is {kind, identity, path?, detail} where detail names a declared operation call that answers in full; an empty found still names the queried kinds',
             ),
+            new Operation(
+                name: 'rosetta',
+                effects: EffectProfile::readOnly(),
+                description: 'Translate Laravel or Symfony idioms (routing, validation, auth, data, queues, testing, scaffolding, config, openapi, ui, tenancy, governance) into Milpa contracts and exact opt-in enable commands for this house',
+                handler: [RosettaHandler::class, 'handle'],
+                inputSchema: [
+                    'type' => 'object',
+                    'properties' => [
+                        'from' => [
+                            'type' => 'string',
+                            'enum' => RosettaHandler::FRAMEWORKS,
+                            'default' => 'laravel',
+                            'description' => 'Source framework idiom to translate from: laravel (default) or symfony',
+                        ],
+                        'topic' => [
+                            'type' => 'string',
+                            'description' => 'Optional workflow topic slug (e.g. validation, auth, data, testing) or familiar framework term (e.g. eloquent, formrequest, sanctum, doctrine); omit to list all topics',
+                        ],
+                    ],
+                    'required' => [],
+                ],
+                mutating: false,
+                surfaces: ['cli', 'tui', 'mcp'],
+            ),
         ];
     }
     /**

@@ -76,7 +76,7 @@ final class DiscoverHandler
      *
      * @param array<string, mixed> $input
      *
-     * @return array{ok: bool, query?: string, kinds?: list<string>, total?: int, found?: list<array<string, mixed>>, error?: string}
+     * @return array{ok: bool, query?: string, kinds?: list<string>, total?: int, found?: list<array<string, mixed>>, rosetta?: array<string, mixed>, error?: string}
      */
     public function handle(array $input): array
     {
@@ -90,6 +90,9 @@ final class DiscoverHandler
             return ['ok' => false, 'found' => [], 'error' => $kinds];
         }
 
+        $synonym = RosettaHandler::synonymFor($query);
+        $extraTerms = $synonym !== null ? $synonym['terms'] : [];
+
         $found = [];
         foreach ($kinds as $kind) {
             $rows = match ($kind) {
@@ -97,8 +100,8 @@ final class DiscoverHandler
                 'contract' => $this->contractRows($query),
                 'test' => $this->testRows($query),
                 'package' => $this->packageRows($query),
-                'capability' => $this->capabilityRows($query),
-                'skill' => $this->skillRows($query),
+                'capability' => $this->capabilityRows($query, $extraTerms),
+                'skill' => $this->skillRows($query, $extraTerms),
                 // Unreachable: `kindsAskedFor()` admits only self::KINDS. It throws rather than
                 // answering `[]` so a kind added to the list without its fan-out cannot pass as
                 // «nothing found».
@@ -107,7 +110,7 @@ final class DiscoverHandler
             $found = [...$found, ...$rows];
         }
 
-        return [
+        $response = [
             'ok' => true,
             'query' => $query,
             // The kinds are ALWAYS named, and matter most when `found` is empty: «nothing, and
@@ -116,6 +119,21 @@ final class DiscoverHandler
             'total' => \count($found),
             'found' => $found,
         ];
+
+        if ($synonym !== null) {
+            $response['rosetta'] = [
+                'matched' => $synonym['key'],
+                'from' => $synonym['from'],
+                'topic' => $synonym['topic'],
+                'terms' => $synonym['terms'],
+                'detail' => [
+                    'operation' => 'rosetta',
+                    'arguments' => ['from' => $synonym['from'], 'topic' => $synonym['topic']],
+                ],
+            ];
+        }
+
+        return $response;
     }
 
     /**
@@ -282,13 +300,19 @@ final class DiscoverHandler
     }
 
     /**
-     * Installed `milpa-capability` packages matching the query by package name, id, title, provides, or unlocks.
+     * Installed `milpa-capability` packages matching the query (or expanded Laravel/Symfony synonyms)
+     * by package name, id, title, provides, or unlocks.
+     *
+     * @param list<string> $extraTerms
      *
      * @return list<array<string, mixed>>
      */
-    private function capabilityRows(string $query): array
+    private function capabilityRows(string $query, array $extraTerms = []): array
     {
-        $needle = strtolower(trim($query));
+        $needles = array_values(array_unique(array_filter(array_map(
+            static fn (string $term): string => strtolower(trim($term)),
+            [$query, ...$extraTerms],
+        ))));
         $rows = [];
         foreach (InstalledPackages::capabilities($this->roots->resolve()) as $cap) {
             $haystack = strtolower(implode(' ', [
@@ -298,7 +322,14 @@ final class DiscoverHandler
                 ...$cap['provides'],
                 ...$cap['unlocks'],
             ]));
-            if (!str_contains($haystack, $needle)) {
+            $matched = false;
+            foreach ($needles as $needle) {
+                if (str_contains($haystack, $needle)) {
+                    $matched = true;
+                    break;
+                }
+            }
+            if (!$matched) {
                 continue;
             }
             $rows[] = [
@@ -317,12 +348,17 @@ final class DiscoverHandler
     /**
      * Skills installed under the app's `skills/` directory or shipped by installed capability packages.
      *
+     * @param list<string> $extraTerms
+     *
      * @return list<array<string, mixed>>
      */
-    private function skillRows(string $query): array
+    private function skillRows(string $query, array $extraTerms = []): array
     {
         $root = rtrim($this->roots->resolve(), '/');
-        $needle = strtolower(trim($query));
+        $needles = array_values(array_unique(array_filter(array_map(
+            static fn (string $term): string => strtolower(trim($term)),
+            [$query, ...$extraTerms],
+        ))));
         $dirs = [$root . '/skills'];
         foreach (InstalledPackages::capabilities($root) as $cap) {
             if ($cap['installPath'] !== null) {
@@ -344,7 +380,15 @@ final class DiscoverHandler
                     continue;
                 }
                 $desc = preg_match('/^description:\s*(.+)$/m', $raw, $dm) === 1 ? trim($dm[1]) : '';
-                if (!str_contains(strtolower($name . ' ' . $desc), $needle)) {
+                $haystack = strtolower($name . ' ' . $desc);
+                $matched = false;
+                foreach ($needles as $needle) {
+                    if (str_contains($haystack, $needle)) {
+                        $matched = true;
+                        break;
+                    }
+                }
+                if (!$matched) {
                     continue;
                 }
                 $seen[$name] = true;

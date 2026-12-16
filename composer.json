@@ -63,6 +63,7 @@
                 "unlocks": [
                     "php bin/coa doctor",
                     "discover",
+                    "rosetta",
                     "artifact:contract",
                     "contract:search",
                     "source:read",

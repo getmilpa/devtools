@@ -66,7 +66,7 @@ final class DevToolsOperationsTest extends TestCase
         }
 
         self::assertSame(
-            ['validate', 'make', 'stubs:publish', 'implement', 'edit', 'test', 'artifact:contract', 'artifact:list', 'test:list', 'test:show', 'test:baseline', 'test:delta', 'contract:search', 'package:artifacts', 'source:read', 'source:page', 'discover'],
+            ['validate', 'make', 'stubs:publish', 'implement', 'edit', 'test', 'artifact:contract', 'artifact:list', 'test:list', 'test:show', 'test:baseline', 'test:delta', 'contract:search', 'package:artifacts', 'source:read', 'source:page', 'discover', 'rosetta'],
             array_keys($porNombre),
         );
 
@@ -76,7 +76,7 @@ final class DevToolsOperationsTest extends TestCase
         self::assertFalse($porNombre['artifact:contract']->mutating, 'leer un contrato sólo lee');
         self::assertFalse($porNombre['artifact:contract']->requiresConfirmation);
 
-        foreach (['artifact:list', 'test:list', 'test:show', 'contract:search', 'package:artifacts', 'source:read', 'source:page', 'discover'] as $readOperation) {
+        foreach (['artifact:list', 'test:list', 'test:show', 'contract:search', 'package:artifacts', 'source:read', 'source:page', 'discover', 'rosetta'] as $readOperation) {
             self::assertFalse($porNombre[$readOperation]->mutating, "{$readOperation} only reads");
             self::assertFalse($porNombre[$readOperation]->requiresConfirmation);
             self::assertSame(Mutation::None, $porNombre[$readOperation]->effects?->mutation);

@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.54.0](https://github.com/getmilpa/devtools/compare/v0.53.0...v0.54.0) (2026-12-16)
+
+
+### Features
+
+* coa rosetta operation and Laravel/Symfony synonym expansion in discover ([#199](https://github.com/getmilpa/devtools/issues/199)) ([078bdae](https://github.com/getmilpa/devtools/commit/078bdaefeee2fc8cffc0c1f03e1b00d9de914cc0))
+
 ## [0.53.0](https://github.com/getmilpa/devtools/compare/v0.52.0...v0.53.0) (2026-12-16)
 
 

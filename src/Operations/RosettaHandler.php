@@ -28,7 +28,9 @@ final class RosettaHandler
     public const FRAMEWORKS = ['laravel', 'symfony'];
 
     /**
-     * Canonical workflow table mapping Laravel and Symfony patterns to Milpa's opt-in contracts.
+     * Canonical workflow table mapping Laravel and Symfony patterns to Milpa's built-in libraries
+     * and published opt-in capabilities. Core packages declare `capability: null` so
+     * `missing_capabilities` only emits commands that `capabilities:enable` genuinely resolves.
      *
      * @var array<string, array{
      *     title: string,
@@ -36,7 +38,7 @@ final class RosettaHandler
      *     symfony: string,
      *     milpa: string,
      *     why: string,
-     *     packages: list<array{package: string, capability: string}>
+     *     packages: list<array{package: string, capability: ?string}>
      * }>
      */
     public const TOPICS = [
@@ -47,64 +49,65 @@ final class RosettaHandler
             'milpa' => '#[Operation(name: "items:create", description: "...", path: "/items", method: "POST|PUT|PATCH|DELETE")] + #[Reads] or #[Mutates(...)] projected automatically to CLI, HTTP, MCP, and TUI',
             'why' => 'One declared operation replaces duplicate controllers, Artisan commands, and MCP tools while keeping routes explicit.',
             'packages' => [
-                ['package' => 'milpa/command', 'capability' => 'command'],
-                ['package' => 'milpa/console', 'capability' => 'console'],
-                ['package' => 'milpa/http', 'capability' => 'http'],
+                ['package' => 'milpa/command', 'capability' => null],
+                ['package' => 'milpa/console', 'capability' => null],
+                ['package' => 'milpa/http', 'capability' => null],
             ],
         ],
         'validation' => [
-            'title' => 'Request Validation & Input Coercion',
+            'title' => 'Request Validation, Forms & Input Coercion',
             'laravel' => 'FormRequest::rules() / $request->validate([...])',
             'symfony' => 'symfony/validator #[Assert\\Length], #[Assert\\Email], #[Assert\\Range]',
-            'milpa' => 'Typed constructor parameters + #[Length(min:, max:)], #[Range(min:, max:)], #[Pattern(...)], #[Format("email"|"uuid"|"date"|"date-time"|"uri")] enforced by SchemaCoercer (HTTP 422 + CLI/MCP)',
-            'why' => 'Validation compiles directly into JSON Schema so HTTP, CLI, OpenAPI, and AI agents enforce one exact contract.',
+            'milpa' => 'Typed constructor parameters + #[Length(min:, max:)], #[Range(min:, max:)], #[Pattern(...)], #[Format("email"|"uuid"|"date"|"date-time"|"uri")] enforced by SchemaCoercer (HTTP 422 + CLI/MCP) + optional milpa/forms for HTML forms',
+            'why' => 'Validation compiles directly into JSON Schema so HTTP, CLI, HTML forms, OpenAPI, and AI agents enforce one exact contract.',
             'packages' => [
-                ['package' => 'milpa/command', 'capability' => 'command'],
-                ['package' => 'milpa/console', 'capability' => 'console'],
+                ['package' => 'milpa/command', 'capability' => null],
+                ['package' => 'milpa/console', 'capability' => null],
+                ['package' => 'milpa/forms', 'capability' => 'forms'],
             ],
         ],
         'auth' => [
-            'title' => 'Authentication, Scopes, Policies & RBAC',
+            'title' => 'Authentication, Scopes & Access Policies',
             'laravel' => 'Sanctum / Passport + Gate::define() / Policy classes / Spatie Permission',
             'symfony' => 'SecurityBundle + Voters + #[IsGranted(...)]',
-            'milpa' => 'milpa/auth (Actor, AuthContext, AuthenticateMiddleware, RequireScope) + #[Needs(scopes: ["domain:action"])] + optional milpa/rbac',
+            'milpa' => 'milpa/auth (Actor, AuthContext, AuthenticateMiddleware, RequireScope) + #[Needs(scopes: ["domain:action"])] + explicit application policy classes',
             'why' => 'Authorization is fail-closed per request attribute ("milpa.auth") with zero global Auth::user() state.',
             'packages' => [
-                ['package' => 'milpa/auth', 'capability' => 'auth'],
-                ['package' => 'milpa/rbac', 'capability' => 'rbac'],
+                ['package' => 'milpa/auth', 'capability' => 'identity'],
             ],
         ],
         'data' => [
-            'title' => 'Persistence, Entities, Migrations & Queries',
+            'title' => 'Persistence, SQL Migrations, Entities & Queries',
             'laravel' => 'Eloquent Models + Query Builder + database/migrations',
             'symfony' => 'Doctrine ORM Entities + EntityManager + DoctrineMigrationsBundle',
-            'milpa' => 'milpa/data (#[Entity], RepositoryInterface, SchemaDiff) + optional milpa/filtered-queries (QuerySpec) and milpa/state-machine',
-            'why' => 'No ActiveRecord magic or hidden static DB connections; repositories are injected explicitly and swap cleanly to memory in tests.',
+            'milpa' => 'milpa/data (#[Entity], RepositoryInterface, SchemaDiff) + milpa/sql (transactional PDO & versioned migrations) + optional milpa/filtered-queries (QuerySpec) and milpa/state-machine',
+            'why' => 'No ActiveRecord magic or hidden static DB connections; repositories and SQL connections are injected explicitly and swap cleanly in tests.',
             'packages' => [
-                ['package' => 'milpa/data', 'capability' => 'data'],
+                ['package' => 'milpa/data', 'capability' => 'persistence'],
+                ['package' => 'milpa/sql', 'capability' => 'sql'],
                 ['package' => 'milpa/filtered-queries', 'capability' => 'filtered-queries'],
                 ['package' => 'milpa/state-machine', 'capability' => 'state-machine'],
             ],
         ],
         'queues' => [
-            'title' => 'Background Jobs, Workers & Scheduling',
+            'title' => 'Background Jobs, Workers & Idempotent Retries',
             'laravel' => 'ShouldQueue Jobs + Horizon + Schedule::command()',
             'symfony' => 'Symfony Messenger + Scheduler component',
-            'milpa' => 'milpa/queue (typed job dispatch & worker loop) + milpa/scheduler (declarative recurring tasks)',
-            'why' => 'Async work is opt-in and carries explicit serialization contracts instead of implicitly serializing ORM models.',
+            'milpa' => 'milpa/jobs (versioned JobEnvelope, commit-before-ack idempotency ledger, retry/backoff, dead-letter queue, bounded supervisor worker steps; pair with host cron/timers for recurring triggers)',
+            'why' => 'Async work is opt-in and crash-safe with explicit serialization contracts instead of implicitly serializing ORM models.',
             'packages' => [
-                ['package' => 'milpa/queue', 'capability' => 'queue'],
-                ['package' => 'milpa/scheduler', 'capability' => 'scheduler'],
+                ['package' => 'milpa/jobs', 'capability' => 'jobs'],
             ],
         ],
         'testing' => [
             'title' => 'Feature, HTTP & Contract Testing',
             'laravel' => 'TestCase / Pest + $this->actingAs($user)->postJson(...) + assertUnprocessable()',
             'symfony' => 'WebTestCase + KernelBrowser + $client->loginUser($user)',
-            'milpa' => 'milpa/testing: TestApp::boot(plugins: [...])->actingAsScopes("u1", ["items:write"])->post("/items", [...])->assertCreated()->assertNoCookies() + runOperation()',
+            'milpa' => 'milpa/testing: TestApp::boot(plugins: [...])->actingAsScopes("u1", ["items:write"])->post("/items", [...])->assertCreated()->assertNoCookies() + runOperation() + milpa/phpstan-rules',
             'why' => 'Boots a fresh isolated Kernel and DIContainer per test with deterministic FixedClock and zero cross-test global leakage.',
             'packages' => [
                 ['package' => 'milpa/testing', 'capability' => 'testing'],
+                ['package' => 'milpa/phpstan-rules', 'capability' => 'phpstan-rules'],
             ],
         ],
         'scaffolding' => [
@@ -118,21 +121,22 @@ final class RosettaHandler
             ],
         ],
         'config' => [
-            'title' => 'Configuration & Secrets Hygiene',
-            'laravel' => '.env + config/*.php + env() / config() helpers',
-            'symfony' => '.env + config/packages/*.yaml + secrets vault',
-            'milpa' => 'config/app.php (Milpa\\Runtime\\Config injected via DI) + .milpa/secrets.json (SecretOverlay) + automatic SecretRedaction',
+            'title' => 'Configuration, Caching & Secrets Hygiene',
+            'laravel' => '.env + config/*.php + env() / config() / Cache::get()',
+            'symfony' => '.env + config/packages/*.yaml + secrets vault + Cache component',
+            'milpa' => 'config/app.php (Milpa\\Runtime\\Config injected via DI) + .milpa/secrets.json (SecretOverlay) + automatic SecretRedaction + optional milpa/cache-config',
             'why' => 'Secrets never travel in versioned config and are automatically redacted before touching agent prompts or session ledgers.',
             'packages' => [
-                ['package' => 'milpa/runtime', 'capability' => 'runtime'],
-                ['package' => 'milpa/app-runtime', 'capability' => 'app-runtime'],
+                ['package' => 'milpa/runtime', 'capability' => null],
+                ['package' => 'milpa/app-runtime', 'capability' => null],
+                ['package' => 'milpa/cache-config', 'capability' => 'cache-config'],
             ],
         ],
         'openapi' => [
             'title' => 'API Documentation & OpenAPI Spec',
             'laravel' => 'Dedoc Scramble / Knuckles Scribe / L5-Swagger annotations',
             'symfony' => 'NelmioApiDocBundle attributes',
-            'milpa' => 'milpa/openapi projecting declared Operation inputSchema/outputSchema directly into OpenAPI 3.1',
+            'milpa' => 'milpa/openapi projecting declared Operation inputSchema/outputSchema directly into OpenAPI 3.1 with DriftChecker',
             'why' => 'Zero docblock drift: the exact same Operation schema validated at runtime generates the OpenAPI contract.',
             'packages' => [
                 ['package' => 'milpa/openapi', 'capability' => 'openapi'],
@@ -142,33 +146,39 @@ final class RosettaHandler
             'title' => 'Server-Driven Interactive UI & Design System',
             'laravel' => 'Blade + Livewire / Filament / Inertia',
             'symfony' => 'Twig + Symfony UX LiveComponent / Turbo',
-            'milpa' => 'milpa/live + milpa/live-web + Dynamic UI v2 (screen:declare, component:define, ui:theme:set) over @milpa/design tokens',
+            'milpa' => 'milpa/live + milpa/live-web + Dynamic UI v2 (screen:declare, component:define, ui:theme:set) over @milpa/design tokens + optional milpa/forms and milpa/admin',
             'why' => 'Agents and developers compose typed, WCAG-verified, XSS-free UI trees and server-signed state without arbitrary HTML/CSS injection.',
             'packages' => [
-                ['package' => 'milpa/live', 'capability' => 'live'],
-                ['package' => 'milpa/live-web', 'capability' => 'live-web'],
+                ['package' => 'milpa/live', 'capability' => null],
+                ['package' => 'milpa/live-web', 'capability' => null],
+                ['package' => 'milpa/forms', 'capability' => 'forms'],
+                ['package' => 'milpa/admin', 'capability' => 'admin'],
             ],
         ],
         'tenancy' => [
-            'title' => 'Multi-Tenancy & Rate Limiting',
-            'laravel' => 'Global Eloquent Scopes + Route::middleware("throttle:...")',
+            'title' => 'Multi-Tenancy, Worker Isolation & Web Security',
+            'laravel' => 'Global Eloquent Scopes + Route::middleware("throttle:...") + Octane',
             'symfony' => 'Doctrine SQL Filters + RateLimiter component',
-            'milpa' => 'Explicit PSR-15 middleware reading milpa.auth actor claims + tenant-parameterized repositories + milpa/rate-limit',
-            'why' => 'Tenant isolation is passed explicitly in method signatures rather than hidden in ambient static model scopes.',
+            'milpa' => 'Explicit PSR-15 middleware reading milpa.auth actor claims + milpa/request-scope (per-request isolation) + milpa/web-security (CSRF, cookies, rate limiting) + optional milpa/roadrunner',
+            'why' => 'Tenant isolation is passed explicitly and reset in finally blocks rather than hidden in ambient static model scopes.',
             'packages' => [
-                ['package' => 'milpa/auth', 'capability' => 'auth'],
-                ['package' => 'milpa/rate-limit', 'capability' => 'rate-limit'],
+                ['package' => 'milpa/auth', 'capability' => 'identity'],
+                ['package' => 'milpa/request-scope', 'capability' => 'request-scope'],
+                ['package' => 'milpa/web-security', 'capability' => 'web-security'],
+                ['package' => 'milpa/roadrunner', 'capability' => 'roadrunner'],
             ],
         ],
         'governance' => [
-            'title' => 'Agent Governance, Sandboxed Trials & Proposals',
-            'laravel' => 'Ad-hoc MCP servers / custom LLM tool wrappers',
-            'symfony' => 'Custom console commands exposed via MCP',
-            'milpa' => 'milpa/agent + milpa/tool-runtime + #[Mutates] EffectProfile ceilings + disposable trials (sandbox:promote) + proposal:raise',
+            'title' => 'Agent Governance, Sandboxed Trials & Observability',
+            'laravel' => 'Ad-hoc MCP servers / custom LLM tool wrappers / Telescope',
+            'symfony' => 'Custom console commands exposed via MCP / Profiler',
+            'milpa' => 'milpa/agent + milpa/tool-runtime + #[Mutates] EffectProfile ceilings + disposable trials (sandbox:promote) + proposal:raise + optional milpa/mcp-server and milpa/telemetry',
             'why' => 'Authority is declared on the operation and enforced by non-persuadable gates; human judgment stays signed and auditable.',
             'packages' => [
                 ['package' => 'milpa/agent', 'capability' => 'agent'],
-                ['package' => 'milpa/tool-runtime', 'capability' => 'tool-runtime'],
+                ['package' => 'milpa/tool-runtime', 'capability' => null],
+                ['package' => 'milpa/mcp-server', 'capability' => 'mcp'],
+                ['package' => 'milpa/telemetry', 'capability' => 'telemetry'],
             ],
         ],
     ];
@@ -180,7 +190,7 @@ final class RosettaHandler
      */
     public const SYNONYMS = [
         // Validation
-        'formrequest' => ['from' => 'laravel', 'topic' => 'validation', 'terms' => ['SchemaCoercer', 'Length', 'Range', 'Pattern', 'Format']],
+        'formrequest' => ['from' => 'laravel', 'topic' => 'validation', 'terms' => ['SchemaCoercer', 'Length', 'Range', 'Pattern', 'Format', 'milpa/forms']],
         'validator' => ['from' => 'laravel', 'topic' => 'validation', 'terms' => ['SchemaCoercer', 'Length', 'Range', 'Pattern', 'Format']],
         'validation' => ['from' => 'laravel', 'topic' => 'validation', 'terms' => ['SchemaCoercer', 'Length', 'Range', 'Pattern', 'Format']],
         'validates' => ['from' => 'laravel', 'topic' => 'validation', 'terms' => ['SchemaCoercer', 'Length', 'Range', 'Pattern', 'Format']],
@@ -188,46 +198,46 @@ final class RosettaHandler
         // Data & ORM
         'eloquent' => ['from' => 'laravel', 'topic' => 'data', 'terms' => ['milpa/data', 'RepositoryInterface', 'SchemaDiff', 'milpa/filtered-queries']],
         'model' => ['from' => 'laravel', 'topic' => 'data', 'terms' => ['milpa/data', 'RepositoryInterface']],
-        'migration' => ['from' => 'laravel', 'topic' => 'data', 'terms' => ['milpa/data', 'SchemaDiff']],
-        'migrations' => ['from' => 'laravel', 'topic' => 'data', 'terms' => ['milpa/data', 'SchemaDiff']],
+        'migration' => ['from' => 'laravel', 'topic' => 'data', 'terms' => ['milpa/sql', 'milpa/data', 'SchemaDiff']],
+        'migrations' => ['from' => 'laravel', 'topic' => 'data', 'terms' => ['milpa/sql', 'milpa/data', 'SchemaDiff']],
         'seeder' => ['from' => 'laravel', 'topic' => 'data', 'terms' => ['milpa/data', 'RepositoryInterface']],
         'factory' => ['from' => 'laravel', 'topic' => 'testing', 'terms' => ['milpa/testing', 'TestApp']],
-        'querybuilder' => ['from' => 'laravel', 'topic' => 'data', 'terms' => ['milpa/filtered-queries', 'milpa/data']],
-        'doctrine' => ['from' => 'symfony', 'topic' => 'data', 'terms' => ['milpa/data', 'RepositoryInterface', 'SchemaDiff']],
+        'querybuilder' => ['from' => 'laravel', 'topic' => 'data', 'terms' => ['milpa/filtered-queries', 'milpa/sql', 'milpa/data']],
+        'doctrine' => ['from' => 'symfony', 'topic' => 'data', 'terms' => ['milpa/data', 'milpa/sql', 'RepositoryInterface', 'SchemaDiff']],
         'entitymanager' => ['from' => 'symfony', 'topic' => 'data', 'terms' => ['milpa/data', 'RepositoryInterface']],
         // Auth & Policies
         'sanctum' => ['from' => 'laravel', 'topic' => 'auth', 'terms' => ['milpa/auth', 'AuthContext', 'Actor']],
         'passport' => ['from' => 'laravel', 'topic' => 'auth', 'terms' => ['milpa/auth', 'AuthContext']],
         'breeze' => ['from' => 'laravel', 'topic' => 'auth', 'terms' => ['milpa/auth', 'AuthContext']],
-        'jetstream' => ['from' => 'laravel', 'topic' => 'auth', 'terms' => ['milpa/auth', 'milpa/rbac']],
+        'jetstream' => ['from' => 'laravel', 'topic' => 'auth', 'terms' => ['milpa/auth', 'AuthContext']],
         'fortify' => ['from' => 'laravel', 'topic' => 'auth', 'terms' => ['milpa/auth']],
-        'gate' => ['from' => 'laravel', 'topic' => 'auth', 'terms' => ['milpa/auth', 'milpa/rbac', 'Needs']],
-        'policy' => ['from' => 'laravel', 'topic' => 'auth', 'terms' => ['milpa/auth', 'milpa/rbac', 'Needs']],
-        'policies' => ['from' => 'laravel', 'topic' => 'auth', 'terms' => ['milpa/auth', 'milpa/rbac', 'Needs']],
-        'spatie' => ['from' => 'laravel', 'topic' => 'auth', 'terms' => ['milpa/rbac', 'milpa/auth']],
-        'voter' => ['from' => 'symfony', 'topic' => 'auth', 'terms' => ['milpa/auth', 'milpa/rbac']],
-        'securitybundle' => ['from' => 'symfony', 'topic' => 'auth', 'terms' => ['milpa/auth', 'milpa/rbac']],
+        'gate' => ['from' => 'laravel', 'topic' => 'auth', 'terms' => ['milpa/auth', 'Needs']],
+        'policy' => ['from' => 'laravel', 'topic' => 'auth', 'terms' => ['milpa/auth', 'Needs']],
+        'policies' => ['from' => 'laravel', 'topic' => 'auth', 'terms' => ['milpa/auth', 'Needs']],
+        'spatie' => ['from' => 'laravel', 'topic' => 'auth', 'terms' => ['milpa/auth', 'Needs']],
+        'voter' => ['from' => 'symfony', 'topic' => 'auth', 'terms' => ['milpa/auth', 'Needs']],
+        'securitybundle' => ['from' => 'symfony', 'topic' => 'auth', 'terms' => ['milpa/auth', 'AuthContext']],
         // Routing & HTTP
         'route' => ['from' => 'laravel', 'topic' => 'routing', 'terms' => ['milpa/http', 'HttpProjector', 'Operation']],
         'controller' => ['from' => 'laravel', 'topic' => 'routing', 'terms' => ['milpa/http', 'HttpProjector', 'Operation']],
-        'middleware' => ['from' => 'laravel', 'topic' => 'routing', 'terms' => ['milpa/http', 'milpa/runtime']],
-        'throttle' => ['from' => 'laravel', 'topic' => 'tenancy', 'terms' => ['milpa/rate-limit']],
-        'ratelimiter' => ['from' => 'symfony', 'topic' => 'tenancy', 'terms' => ['milpa/rate-limit']],
-        'csrf' => ['from' => 'laravel', 'topic' => 'ui', 'terms' => ['milpa/live', 'milpa/live-web']],
+        'middleware' => ['from' => 'laravel', 'topic' => 'routing', 'terms' => ['milpa/http', 'milpa/runtime', 'milpa/web-security']],
+        'throttle' => ['from' => 'laravel', 'topic' => 'tenancy', 'terms' => ['milpa/web-security']],
+        'ratelimiter' => ['from' => 'symfony', 'topic' => 'tenancy', 'terms' => ['milpa/web-security']],
+        'csrf' => ['from' => 'laravel', 'topic' => 'tenancy', 'terms' => ['milpa/web-security', 'milpa/forms', 'milpa/live-web']],
         // Queues & Scheduling
-        'queue' => ['from' => 'laravel', 'topic' => 'queues', 'terms' => ['milpa/queue']],
-        'horizon' => ['from' => 'laravel', 'topic' => 'queues', 'terms' => ['milpa/queue']],
-        'job' => ['from' => 'laravel', 'topic' => 'queues', 'terms' => ['milpa/queue']],
-        'jobs' => ['from' => 'laravel', 'topic' => 'queues', 'terms' => ['milpa/queue']],
-        'schedule' => ['from' => 'laravel', 'topic' => 'queues', 'terms' => ['milpa/scheduler']],
-        'cron' => ['from' => 'laravel', 'topic' => 'queues', 'terms' => ['milpa/scheduler']],
-        'messenger' => ['from' => 'symfony', 'topic' => 'queues', 'terms' => ['milpa/queue']],
+        'queue' => ['from' => 'laravel', 'topic' => 'queues', 'terms' => ['milpa/jobs']],
+        'horizon' => ['from' => 'laravel', 'topic' => 'queues', 'terms' => ['milpa/jobs']],
+        'job' => ['from' => 'laravel', 'topic' => 'queues', 'terms' => ['milpa/jobs']],
+        'jobs' => ['from' => 'laravel', 'topic' => 'queues', 'terms' => ['milpa/jobs']],
+        'schedule' => ['from' => 'laravel', 'topic' => 'queues', 'terms' => ['milpa/jobs']],
+        'cron' => ['from' => 'laravel', 'topic' => 'queues', 'terms' => ['milpa/jobs']],
+        'messenger' => ['from' => 'symfony', 'topic' => 'queues', 'terms' => ['milpa/jobs']],
         // UI
         'livewire' => ['from' => 'laravel', 'topic' => 'ui', 'terms' => ['milpa/live', 'milpa/live-web']],
-        'filament' => ['from' => 'laravel', 'topic' => 'ui', 'terms' => ['milpa/live', 'milpa/live-web']],
-        'blade' => ['from' => 'laravel', 'topic' => 'ui', 'terms' => ['milpa/live', 'milpa/live-web']],
+        'filament' => ['from' => 'laravel', 'topic' => 'ui', 'terms' => ['milpa/admin', 'milpa/live', 'milpa/live-web']],
+        'blade' => ['from' => 'laravel', 'topic' => 'ui', 'terms' => ['milpa/live', 'milpa/live-web', 'milpa/forms']],
         'inertia' => ['from' => 'laravel', 'topic' => 'ui', 'terms' => ['milpa/live', 'milpa/live-web']],
-        'nova' => ['from' => 'laravel', 'topic' => 'ui', 'terms' => ['milpa/live', 'milpa/live-web']],
+        'nova' => ['from' => 'laravel', 'topic' => 'ui', 'terms' => ['milpa/admin', 'milpa/live', 'milpa/live-web']],
         'twig' => ['from' => 'symfony', 'topic' => 'ui', 'terms' => ['milpa/live', 'milpa/live-web']],
         // Testing
         'pest' => ['from' => 'laravel', 'topic' => 'testing', 'terms' => ['milpa/testing', 'TestApp', 'TestResponse']],
@@ -237,7 +247,7 @@ final class RosettaHandler
         // Scaffolding & CLI
         'artisan' => ['from' => 'laravel', 'topic' => 'scaffolding', 'terms' => ['milpa/devtools', 'milpa/console']],
         'tinker' => ['from' => 'laravel', 'topic' => 'scaffolding', 'terms' => ['milpa/devtools', 'milpa/console']],
-        'octane' => ['from' => 'laravel', 'topic' => 'routing', 'terms' => ['milpa/runtime', 'milpa/http']],
+        'octane' => ['from' => 'laravel', 'topic' => 'tenancy', 'terms' => ['milpa/roadrunner', 'milpa/request-scope']],
         'maker' => ['from' => 'symfony', 'topic' => 'scaffolding', 'terms' => ['milpa/devtools']],
         'makerbundle' => ['from' => 'symfony', 'topic' => 'scaffolding', 'terms' => ['milpa/devtools']],
         // OpenAPI
@@ -246,9 +256,10 @@ final class RosettaHandler
         'scramble' => ['from' => 'laravel', 'topic' => 'openapi', 'terms' => ['milpa/openapi']],
         'nelmio' => ['from' => 'symfony', 'topic' => 'openapi', 'terms' => ['milpa/openapi']],
         // Config & Tenancy
-        'dotenv' => ['from' => 'laravel', 'topic' => 'config', 'terms' => ['milpa/runtime', 'milpa/app-runtime']],
-        'globalscope' => ['from' => 'laravel', 'topic' => 'tenancy', 'terms' => ['milpa/auth', 'milpa/data']],
-        'tenancy' => ['from' => 'laravel', 'topic' => 'tenancy', 'terms' => ['milpa/auth', 'milpa/data', 'milpa/rate-limit']],
+        'dotenv' => ['from' => 'laravel', 'topic' => 'config', 'terms' => ['milpa/runtime', 'milpa/app-runtime', 'milpa/cache-config']],
+        'cache' => ['from' => 'laravel', 'topic' => 'config', 'terms' => ['milpa/cache-config']],
+        'globalscope' => ['from' => 'laravel', 'topic' => 'tenancy', 'terms' => ['milpa/auth', 'milpa/request-scope', 'milpa/data']],
+        'tenancy' => ['from' => 'laravel', 'topic' => 'tenancy', 'terms' => ['milpa/auth', 'milpa/request-scope', 'milpa/web-security']],
     ];
 
     public function __construct(
@@ -327,16 +338,18 @@ final class RosettaHandler
             $capabilities = [];
             foreach ($meta['packages'] as $pkg) {
                 $isInstalled = \array_key_exists($pkg['package'], $installedVersions);
+                $capabilityId = $pkg['capability'];
                 $entry = [
                     'package' => $pkg['package'],
-                    'capability' => $pkg['capability'],
+                    'capability' => $capabilityId,
+                    'kind' => $capabilityId === null ? 'core' : 'capability',
                     'installed' => $isInstalled,
                 ];
-                if (!$isInstalled) {
-                    $enableCmd = 'php bin/coa capabilities:enable ' . $pkg['capability'] . ' --sign';
+                if (!$isInstalled && $capabilityId !== null) {
+                    $enableCmd = 'php bin/coa capabilities:enable ' . $capabilityId . ' --sign';
                     $entry['enable'] = $enableCmd;
-                    $missingCapabilities[$pkg['capability']] = [
-                        'capability' => $pkg['capability'],
+                    $missingCapabilities[$capabilityId] = [
+                        'capability' => $capabilityId,
                         'package' => $pkg['package'],
                         'command' => $enableCmd,
                     ];

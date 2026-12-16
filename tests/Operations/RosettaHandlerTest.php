@@ -80,12 +80,73 @@ final class RosettaHandlerTest extends TestCase
         self::assertCount(1, $dataEntry['entries']);
         self::assertStringContainsString('Doctrine', $dataEntry['entries'][0]['from']);
 
-        // Installed package milpa/data reports installed=true; uninstalled milpa/filtered-queries suggests enable command.
+        // Installed package milpa/data reports installed=true; uninstalled milpa/sql and milpa/filtered-queries suggest real enable commands.
         $caps = $dataEntry['entries'][0]['capabilities'];
         self::assertTrue($caps[0]['installed']);
         self::assertSame('milpa/data', $caps[0]['package']);
+        self::assertSame('persistence', $caps[0]['capability']);
         self::assertFalse($caps[1]['installed']);
-        self::assertSame('php bin/coa capabilities:enable filtered-queries --sign', $caps[1]['enable']);
+        self::assertSame('php bin/coa capabilities:enable sql --sign', $caps[1]['enable']);
+        self::assertFalse($caps[2]['installed']);
+        self::assertSame('php bin/coa capabilities:enable filtered-queries --sign', $caps[2]['enable']);
+    }
+
+    public function testEveryRecommendedCapabilityResolvesToARealPublishedOptInAndCoreLibrariesAreNotEnableable(): void
+    {
+        $knownCapabilityIds = [
+            'milpa/admin' => 'admin',
+            'milpa/agent' => 'agent',
+            'milpa/agent-workspace' => 'agent-workspace',
+            'milpa/ai-gateway' => 'agent-runs',
+            'milpa/auth' => 'identity',
+            'milpa/cache-config' => 'cache-config',
+            'milpa/data' => 'persistence',
+            'milpa/devtools' => 'devtools',
+            'milpa/filtered-queries' => 'filtered-queries',
+            'milpa/forms' => 'forms',
+            'milpa/jobs' => 'jobs',
+            'milpa/mcp-server' => 'mcp',
+            'milpa/openapi' => 'openapi',
+            'milpa/phpstan-rules' => 'phpstan-rules',
+            'milpa/psr14-bridge' => 'psr14-bridge',
+            'milpa/request-scope' => 'request-scope',
+            'milpa/roadrunner' => 'roadrunner',
+            'milpa/sql' => 'sql',
+            'milpa/state-machine' => 'state-machine',
+            'milpa/telemetry' => 'telemetry',
+            'milpa/testing' => 'testing',
+            'milpa/web-search' => 'web-search',
+            'milpa/web-security' => 'web-security',
+        ];
+
+        $handler = new RosettaHandler(new RootResolver($this->root));
+        $report = $handler->handle(['from' => 'laravel']);
+        self::assertTrue($report['ok']);
+
+        foreach ($report['missing_capabilities'] as $missing) {
+            self::assertArrayHasKey(
+                $missing['package'],
+                $knownCapabilityIds,
+                "Rosetta recommended non-capability package {$missing['package']}",
+            );
+            self::assertSame(
+                $knownCapabilityIds[$missing['package']],
+                $missing['capability'],
+                "Rosetta capability ID mismatch for {$missing['package']}",
+            );
+        }
+
+        // Core libraries (like milpa/http) never appear in missing_capabilities.
+        $missingPackages = array_column($report['missing_capabilities'], 'package');
+        self::assertNotContains('milpa/http', $missingPackages);
+        self::assertNotContains('milpa/command', $missingPackages);
+        self::assertNotContains('milpa/console', $missingPackages);
+
+        // No nonexistent ghost package names survive anywhere in TOPICS or SYNONYMS.
+        $serialized = (string) json_encode([RosettaHandler::TOPICS, RosettaHandler::SYNONYMS]);
+        foreach (['milpa/rbac', 'milpa/queue', 'milpa/scheduler', 'milpa/rate-limit'] as $ghost) {
+            self::assertStringNotContainsString($ghost, $serialized);
+        }
     }
 
     public function testResolvesFamiliarFrameworkSynonymsAsTopicAndRefusesUnknownInputs(): void

@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.52.0](https://github.com/getmilpa/devtools/compare/v0.51.2...v0.52.0) (2026-12-16)
+
+
+### Features
+
+* **devtools:** expose constructor visibility/static factories, PSR-12 EOF newline, doctor warnings, and discover capability/skill kinds ([#195](https://github.com/getmilpa/devtools/issues/195)) ([bcb5609](https://github.com/getmilpa/devtools/commit/bcb5609dd4e966b005691cf09bbe86aade7a59d6))
+
 ## [0.51.2](https://github.com/getmilpa/devtools/compare/v0.51.1...v0.51.2) (2026-12-15)
 
 

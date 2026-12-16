@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.53.0](https://github.com/getmilpa/devtools/compare/v0.52.0...v0.53.0) (2026-12-16)
+
+
+### Features
+
+* **devtools:** consolidate RootResolver and SecretFiles on milpa/core, extract GeneratorSupport, unify AbstractPlugin stubs, and add flavor filter to stubs:publish ([#197](https://github.com/getmilpa/devtools/issues/197)) ([6b4f46f](https://github.com/getmilpa/devtools/commit/6b4f46f73d6020e1ced58f6375f9537f00f132e7))
+
 ## [0.52.0](https://github.com/getmilpa/devtools/compare/v0.51.2...v0.52.0) (2026-12-16)
 
 

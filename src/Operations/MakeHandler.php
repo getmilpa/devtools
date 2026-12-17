@@ -22,6 +22,8 @@ use Milpa\DevTools\Make\GeneratorInterface;
 use Milpa\DevTools\Make\Generators\ControllerGenerator;
 use Milpa\DevTools\Make\Generators\CrudGenerator;
 use Milpa\DevTools\Make\Generators\EntityGenerator;
+use Milpa\DevTools\Make\Generators\JobGenerator;
+use Milpa\DevTools\Make\Generators\MigrationGenerator;
 use Milpa\DevTools\Make\Generators\OperationGenerator;
 use Milpa\DevTools\Make\Generators\PluginGenerator;
 use Milpa\DevTools\Make\Generators\ResourceGenerator;
@@ -116,6 +118,8 @@ final class MakeHandler
             new ServiceGenerator(),
             new ToolGenerator(),
             new OperationGenerator(),
+            new MigrationGenerator(),
+            new JobGenerator(),
             new TestGenerator(),
         ];
         foreach ($generadores as $generador) {

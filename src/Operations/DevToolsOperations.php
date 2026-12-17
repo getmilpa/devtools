@@ -107,7 +107,7 @@ final class DevToolsOperations implements CommandProvider
                     // different afterwards, even though nothing boots until someone declares it.
                     subject: Subject::Executable,
                 ),
-                description: 'Scaffold a framework artifact (plugin, page, controller, entity, crud, resource, service, operation, tool or test) and verify it. Something an agent, the terminal and MCP WORK WITH is what=operation: it scaffolds a declared operation, registered in its plugin, whose body you then write with implement. A page a visitor reads is what=page: it scaffolds the public entity and answers with `next`, the screen:declare call that serves it at its route with no HTML of yours',
+                description: 'Scaffold a framework artifact (plugin, page, controller, entity, crud, resource, service, operation, tool, migration, job or test) and verify it. Something an agent, the terminal and MCP WORK WITH is what=operation: it scaffolds a declared operation, registered in its plugin, whose body you then write with implement. Use what=migration for milpa/sql MigrationInterface classes and what=job for milpa/jobs JobHandlerInterface classes. A page a visitor reads is what=page: it scaffolds the public entity and answers with `next`, the screen:declare call that serves it at its route with no HTML of yours',
                 handler: [MakeHandler::class, 'handle'],
                 inputSchema: [
                     'type' => 'object',
@@ -117,7 +117,7 @@ final class DevToolsOperations implements CommandProvider
                     'properties' => [
                         'what' => [
                             'type' => 'string',
-                            'enum' => ['plugin', 'page', 'controller', 'entity', 'crud', 'resource', 'service', 'operation', 'tool', 'test'],
+                            'enum' => ['plugin', 'page', 'controller', 'entity', 'crud', 'resource', 'service', 'operation', 'tool', 'migration', 'job', 'test'],
                             'description' => 'Which artifact. With «plugin», the next two names are the same',
                         ],
                         'plugin' => [
@@ -132,7 +132,7 @@ final class DevToolsOperations implements CommandProvider
                         'entity' => ['type' => 'string', 'description' => 'For page: the entity whose public rows it lists, e.g. <Entity>. With fields it is scaffolded; without, it must exist and declare PUBLIC_WHEN. For operation: the entity of this plugin whose repository its run() receives — where its state lives. Left out, a plugin\'s only entity is the one; with several, name it'],
                         'columns' => ['type' => 'string', 'description' => 'For page: comma-separated fields it shows, in order — the first is the title, the second the body. Default with fields: every field that is not a bool'],
                         'methods' => ['type' => 'string', 'description' => 'Comma-separated methods, for controller'],
-                        'table' => ['type' => 'string', 'description' => 'Table name, for entity, crud and resource'],
+                        'table' => ['type' => 'string', 'description' => 'Table name, for entity, crud, resource and migration'],
                         // VISIBILITY IS DECLARED OR IT DOES NOT EXIST (greenhouse decisions/0460). It is
                         // not inferred from a field's NAME: a generator that guesses intent from
                         // vocabulary gets patched per instance and never closes.
@@ -147,7 +147,7 @@ final class DevToolsOperations implements CommandProvider
                         'interface' => ['type' => 'boolean', 'description' => 'Generate a local <Name>Interface companion for a service. Omit for a plain class; this flag does not select an existing interface.'],
                         'needs' => ['type' => 'string', 'description' => 'Comma-separated classes it receives: the constructor of a tool, the run() of an operation'],
                         'tool_name' => ['type' => 'string', 'description' => 'The name the tool is registered under, instead of the derived one'],
-                        'description' => ['type' => 'string', 'description' => 'For tool and operation: what it does, the sentence an agent reads'],
+                        'description' => ['type' => 'string', 'description' => 'For tool, operation and migration: what it does, the sentence an agent reads'],
                         'operation' => ['type' => 'string', 'description' => 'For operation: the name it is called by, domain:verb in lower case. Its scope is the domain: <domain>:write, or <domain>:read with reads. For operation, fields are its input (string, int, bool or float)'],
                         'reads' => ['type' => 'boolean', 'description' => 'For operation: it changes nothing. Omit it and the operation is declared as one that writes'],
                         'flavor' => ['type' => 'string', 'description' => 'Force the convention: runtime or legacy, when it is not detected'],

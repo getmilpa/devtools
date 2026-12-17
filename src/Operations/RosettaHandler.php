@@ -46,7 +46,7 @@ final class RosettaHandler
             'title' => 'Routing, Controllers & Multi-Surface Operations',
             'laravel' => 'routes/api.php + Controller::store() / invokable controllers',
             'symfony' => '#[Route("/items", methods: ["POST"])] on AbstractController',
-            'milpa' => '#[Operation(name: "items:create", description: "...", path: "/items", method: "POST|PUT|PATCH|DELETE")] + #[Reads] or #[Mutates(...)] projected automatically to CLI, HTTP, MCP, and TUI',
+            'milpa' => '#[Operation(name: "items:create", description: "...", path: "/items", method: "POST|PUT|PATCH|DELETE")] + #[Reads] or #[Mutates(...)] projected automatically to CLI, HTTP, MCP, and TUI, or explicit Route::get/post/put/patch/delete/group/crud + JsonResponse::of()',
             'why' => 'One declared operation replaces duplicate controllers, Artisan commands, and MCP tools while keeping routes explicit.',
             'packages' => [
                 ['package' => 'milpa/command', 'capability' => null],
@@ -80,7 +80,7 @@ final class RosettaHandler
             'title' => 'Persistence, SQL Migrations, Entities & Queries',
             'laravel' => 'Eloquent Models + Query Builder + database/migrations',
             'symfony' => 'Doctrine ORM Entities + EntityManager + DoctrineMigrationsBundle',
-            'milpa' => 'milpa/data (#[Entity], RepositoryInterface, SchemaDiff) + milpa/sql (transactional PDO & versioned migrations) + optional milpa/filtered-queries (QuerySpec) and milpa/state-machine',
+            'milpa' => 'milpa/data (#[Entity], RepositoryInterface, SchemaDiff) + milpa/sql (transactional PDO, immediateTransaction, versioned migrations + db:status/db:migrate/db:rollback) + optional milpa/filtered-queries (QuerySpec) and milpa/state-machine',
             'why' => 'No ActiveRecord magic or hidden static DB connections; repositories and SQL connections are injected explicitly and swap cleanly in tests.',
             'packages' => [
                 ['package' => 'milpa/data', 'capability' => 'persistence'],
@@ -93,7 +93,7 @@ final class RosettaHandler
             'title' => 'Background Jobs, Workers & Idempotent Retries',
             'laravel' => 'ShouldQueue Jobs + Horizon + Schedule::command()',
             'symfony' => 'Symfony Messenger + Scheduler component',
-            'milpa' => 'milpa/jobs (versioned JobEnvelope, commit-before-ack idempotency ledger, retry/backoff, dead-letter queue, bounded supervisor worker steps; pair with host cron/timers for recurring triggers)',
+            'milpa' => 'milpa/jobs (versioned JobEnvelope, commit-before-ack idempotency ledger, retry/backoff, dead-letter queue, bounded supervisor steps via jobs:status/jobs:work --max=20/jobs:dlq:list/jobs:dlq:retry; pair with host cron/timers for recurring triggers)',
             'why' => 'Async work is opt-in and crash-safe with explicit serialization contracts instead of implicitly serializing ORM models.',
             'packages' => [
                 ['package' => 'milpa/jobs', 'capability' => 'jobs'],
@@ -114,7 +114,7 @@ final class RosettaHandler
             'title' => 'Code Generation & Diagnostics',
             'laravel' => 'php artisan make:model -mcr / php artisan route:list',
             'symfony' => 'php bin/console make:entity / make:crud / debug:router',
-            'milpa' => 'php bin/coa make resource|entity|crud|operation|service|controller|plugin|page + php bin/coa doctor + php bin/coa discover <query>',
+            'milpa' => 'php bin/coa make resource|entity|crud|operation|service|controller|plugin|page|migration|job + php bin/coa recipe:list|recipe:plan|recipe:apply + php bin/coa doctor + php bin/coa discover <query>',
             'why' => 'Every scaffold runs deterministic postcondition verifiers and rolls back cleanly if generated code does not satisfy contracts.',
             'packages' => [
                 ['package' => 'milpa/devtools', 'capability' => 'devtools'],
@@ -136,7 +136,7 @@ final class RosettaHandler
             'title' => 'API Documentation & OpenAPI Spec',
             'laravel' => 'Dedoc Scramble / Knuckles Scribe / L5-Swagger annotations',
             'symfony' => 'NelmioApiDocBundle attributes',
-            'milpa' => 'milpa/openapi projecting declared Operation inputSchema/outputSchema directly into OpenAPI 3.1 with DriftChecker',
+            'milpa' => 'milpa/openapi projecting declared Operation inputSchema/outputSchema directly into OpenAPI 3.1 with DriftChecker and native openapi:export / openapi:check CLI operations',
             'why' => 'Zero docblock drift: the exact same Operation schema validated at runtime generates the OpenAPI contract.',
             'packages' => [
                 ['package' => 'milpa/openapi', 'capability' => 'openapi'],

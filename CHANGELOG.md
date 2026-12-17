@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.55.0](https://github.com/getmilpa/devtools/compare/v0.54.1...v0.55.0) (2026-12-17)
+
+
+### Features
+
+* add make migration and make job generators with DX-2 Rosetta updates ([#203](https://github.com/getmilpa/devtools/issues/203)) ([3c8a297](https://github.com/getmilpa/devtools/commit/3c8a297ed687348b47a95318238aedb9670432e5))
+
 ## [0.54.1](https://github.com/getmilpa/devtools/compare/v0.54.0...v0.54.1) (2026-12-16)
 
 

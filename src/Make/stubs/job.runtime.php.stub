@@ -1,0 +1,30 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{namespace}};
+
+use Milpa\Jobs\JobEnvelope;
+use Milpa\Jobs\JobHandlerInterface;
+
+/**
+ * Idempotent background job handler for {{plugin}}.
+ *
+ * Register under self::JOB_TYPE in Milpa\Jobs\JobWorker and process bounded batches
+ * with `php bin/coa jobs:work --max=20`.
+ */
+final readonly class {{class}} implements JobHandlerInterface
+{
+    public const JOB_TYPE = '{{jobType}}';
+
+    public function __construct()
+    {
+        // Inject explicit collaborators (repositories, SQL connection, clock) via constructor promotion.
+    }
+
+    public function handle(JobEnvelope $job): void
+    {
+        // Keep this handler idempotent by $job->idempotencyKey; milpa/jobs commits idempotency before ack.
+        unset($job);
+    }
+}

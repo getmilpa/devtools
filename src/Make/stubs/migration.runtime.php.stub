@@ -1,0 +1,44 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{namespace}};
+
+use Milpa\Sql\ConnectionInterface;
+use Milpa\Sql\MigrationInterface;
+
+/**
+ * Versioned SQL schema migration for {{plugin}}.
+ *
+ * Register this class in your MigrationProviderInterface implementation and apply it
+ * with `php bin/coa db:migrate` (or inspect with `php bin/coa db:status`).
+ */
+final readonly class {{class}} implements MigrationInterface
+{
+    public function version(): string
+    {
+        return '{{version}}';
+    }
+
+    public function description(): string
+    {
+        return '{{description}}';
+    }
+
+    public function up(ConnectionInterface $connection): void
+    {
+        $connection->execute(
+            <<<'SQL'
+                CREATE TABLE IF NOT EXISTS {{table}} (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL
+                )
+                SQL,
+        );
+    }
+
+    public function down(ConnectionInterface $connection): void
+    {
+        $connection->execute('DROP TABLE IF EXISTS {{table}}');
+    }
+}

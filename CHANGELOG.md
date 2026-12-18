@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.55.1](https://github.com/getmilpa/devtools/compare/v0.55.0...v0.55.1) (2026-12-18)
+
+### Bug Fixes
+
+* Declare `ext-dom` as a runtime requirement so Composer checks for the XML parser that `JUnitParser` uses in standalone installations.
+
+## [0.55.0](https://github.com/getmilpa/devtools/compare/v0.54.1...v0.55.0) (2026-12-17)
+
+### Features
+
+* Add `make migration` and `make job` generators, update the `governed-authoring` skill and document the new DX-2 commands in `coa rosetta`. ([#203](https://github.com/getmilpa/devtools/pull/203))
 
 ## [0.54.1](https://github.com/getmilpa/devtools/compare/v0.54.0...v0.54.1) (2026-12-16)
 

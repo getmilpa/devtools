@@ -56,7 +56,7 @@ class ProcessRunner
     public function run(array $command, string $cwd, int $timeoutSeconds): array
     {
         $descriptores = [1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
-        $proceso = @proc_open($command, $descriptores, $tuberias, $cwd);
+        $proceso = @proc_open($command, $descriptores, $tuberias, $cwd, self::childEnvironment($command, $cwd));
         if (!\is_resource($proceso)) {
             return ['exit' => 127, 'output' => 'the process could not be started'];
         }
@@ -101,5 +101,30 @@ class ProcessRunner
         }
 
         return ['exit' => $codigo, 'output' => $salida];
+    }
+
+    /**
+     * Both test handlers launch the app's PHPUnit binary directly. Its tests choose their own
+     * provider. Keep the parent's runtime settings and leave other subprocesses unchanged.
+     *
+     * @param list<string> $command
+     *
+     * @return array<string, string>|null
+     */
+    private static function childEnvironment(array $command, string $cwd): ?array
+    {
+        if (($command[0] ?? null) !== \PHP_BINARY || ($command[1] ?? null) !== $cwd . '/vendor/bin/phpunit') {
+            return null;
+        }
+
+        $env = getenv();
+        foreach (array_keys($env) as $name) {
+            if (str_starts_with((string) $name, 'MILPA_AGENT_')) {
+                unset($env[$name]);
+            }
+        }
+        unset($env['OPENAI_API_KEY'], $env['ANTHROPIC_API_KEY'], $env['GEMINI_API_KEY'], $env['OLLAMA_API_KEY']);
+
+        return $env;
     }
 }

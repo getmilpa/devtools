@@ -78,6 +78,7 @@ final class OperationGeneratorTest extends TestCase
         $file = $this->fileNamed($result->files, 'PrestarHerramienta.php');
         self::assertStringEndsWith("/src/Plugins/{$this->plugin}/Operations/PrestarHerramienta.php", $file->path);
         self::assertSame(Flavor::Runtime, $result->flavor);
+        self::assertStringContainsString('Externality::ThirdParty', $file->contents);
 
         $operation = DeclaredOperation::from($this->load($file));
 

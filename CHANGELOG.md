@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.55.2](https://github.com/getmilpa/devtools/compare/v0.55.1...v0.55.2) (2026-12-18)
+
+### Bug Fixes
+
+* `make job` and `make migration` now check the target project for `milpa/jobs` and `milpa/sql`, respectively. If the required package is missing or the installation record cannot be read, the command explains how to enable the package and leaves the project unchanged.
+* Projects without a Composer installation record can still generate files before installation.
+
 ## [0.55.1](https://github.com/getmilpa/devtools/compare/v0.55.0...v0.55.1) (2026-12-18)
 
 ### Bug Fixes

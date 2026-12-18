@@ -20,6 +20,7 @@ use Milpa\DevTools\Make\Generators\JobGenerator;
 use Milpa\DevTools\Make\Generators\MigrationGenerator;
 use Milpa\DevTools\Operations\MakeHandler;
 use Milpa\DevTools\Support\RootResolver;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 final class MigrationAndJobGeneratorTest extends TestCase
@@ -143,6 +144,61 @@ final class MigrationAndJobGeneratorTest extends TestCase
             "public const JOB_TYPE = 'orders.send_order_receipt';",
             (string) file_get_contents($this->root . '/src/Plugins/Orders/Jobs/SendOrderReceiptHandler.php'),
         );
+    }
+
+    #[TestWith(['job', 'milpa/jobs', 'milpa/sql', 'Jobs'])]
+    #[TestWith(['migration', 'milpa/sql', 'milpa/jobs', 'Migrations'])]
+    public function testOnlyThePackageInstalledInTheTargetAppUnlocksTheGenerator(string $what, string $package, string $other, string $directory): void
+    {
+        $generator = $what === 'job' ? new JobGenerator() : new MigrationGenerator();
+        $context = new GenerationContext('Rentals', 'CreateBookings', [], $this->root);
+        $handler = new MakeHandler(new RootResolver($this->root), static fn (): null => null);
+        $args = ['what' => $what, 'plugin' => 'Rentals', 'name' => 'CreateBookings', 'no_verify' => true];
+        $manifest = $this->root . '/vendor/composer/installed.json';
+        mkdir(\dirname($manifest), 0o775, true);
+        file_put_contents($manifest, json_encode(['packages' => [['name' => $other], ['name' => $package . '-extra']]], \JSON_THROW_ON_ERROR));
+
+        $message = null;
+        try {
+            $generator->generate($context);
+        } catch (\RuntimeException $error) {
+            $message = $error->getMessage();
+        }
+        self::assertNotNull($message);
+        self::assertStringContainsString('php bin/coa capabilities:enable ' . $package, $message);
+        $refusal = $handler->handle($args);
+        self::assertFalse($refusal['ok']);
+        self::assertSame([], $refusal['files']);
+        self::assertNull($refusal['guidance']);
+        self::assertSame($message, $refusal['error']);
+        self::assertDirectoryDoesNotExist($this->root . '/src/Plugins');
+
+        $entries = [['name' => $other], ['name' => $package]];
+        file_put_contents($manifest, json_encode($what === 'job' ? ['packages' => $entries] : $entries, \JSON_THROW_ON_ERROR));
+        $path = $this->root . '/src/Plugins/Rentals/' . $directory . '/CreateBookings.php';
+        self::assertSame($path, $generator->generate($context)->files[0]->path);
+        self::assertFileDoesNotExist($path);
+        self::assertTrue($handler->handle($args)['ok']);
+        self::assertFileExists($path);
+    }
+
+    #[TestWith(['job', 'milpa/jobs'])]
+    #[TestWith(['migration', 'milpa/sql'])]
+    public function testAnInvalidInstallRecordCannotBeMistakenForAnUninstalledFixture(string $what, string $package): void
+    {
+        $manifest = $this->root . '/vendor/composer/installed.json';
+        mkdir(\dirname($manifest), 0o775, true);
+        file_put_contents($manifest, '{"packages":[');
+        $handler = new MakeHandler(new RootResolver($this->root), static fn (): null => null);
+        $args = ['what' => $what, 'plugin' => 'Rentals', 'name' => 'CreateBookings'];
+        $result = $handler->handle($args);
+        self::assertFalse($result['ok']);
+        self::assertSame([], $result['files']);
+        self::assertStringContainsString('capabilities:enable ' . $package, $result['error']);
+        unlink($manifest);
+        mkdir($manifest);
+        self::assertFalse($handler->handle($args + ['dry_run' => true])['ok']);
+        self::assertDirectoryDoesNotExist($this->root . '/src/Plugins');
     }
 
     private static function removeDir(string $dir): void

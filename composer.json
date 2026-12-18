@@ -21,6 +21,7 @@
     "require": {
         "php": ">=8.3",
         "composer-runtime-api": "^2.2",
+        "ext-dom": "*",
         "milpa/command": ">=0.24 <1.0",
         "milpa/data": ">=0.2 <1.0",
         "milpa/plugin": ">=0.19 <1.0",

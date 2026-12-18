@@ -57,6 +57,20 @@ final class JUnitParserTest extends TestCase
         self::assertCount(4, $results);
     }
 
+    public function testStandaloneJUnitParsingRequiresDomAtInstallTime(): void
+    {
+        $manifest = json_decode((string) file_get_contents(\dirname(__DIR__, 2) . '/composer.json'), true, 512, \JSON_THROW_ON_ERROR);
+
+        self::assertArrayHasKey('ext-dom', $manifest['require']);
+    }
+
+    public function testXmlEntitiesAreDecodedInTheTestIdentity(): void
+    {
+        $xml = '<testsuite><testcase class="Example" name="testCaf&#xE9; &amp; Tea"/></testsuite>';
+
+        self::assertSame(['Example::testCafé & Tea' => 'passed'], (new JUnitParser())->parse($xml));
+    }
+
     public function testErrorOutranksFailureWhenBothArePresent(): void
     {
         $xml = <<<'XML'

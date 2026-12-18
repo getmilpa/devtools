@@ -19,10 +19,10 @@ use Milpa\DevTools\Make\Flavor;
 use Milpa\DevTools\Make\GenerationContext;
 use Milpa\DevTools\Make\GenerationResult;
 use Milpa\DevTools\Make\GeneratorInterface;
+use Milpa\DevTools\Make\OptInPackage;
 use Milpa\DevTools\Make\PlannedFile;
 use Milpa\DevTools\Make\StubLocator;
 use Milpa\DevTools\Make\StubRenderer;
-use Milpa\DevTools\Support\ComposerAutoload;
 
 /**
  * Generates a versioned SQL schema migration implementing `Milpa\Sql\MigrationInterface` under
@@ -30,14 +30,11 @@ use Milpa\DevTools\Support\ComposerAutoload;
  */
 final class MigrationGenerator implements GeneratorInterface
 {
-    private StubLocator $stubs;
-
     public function __construct(
         private readonly StubRenderer $renderer = new StubRenderer(),
         private readonly ConventionDetector $detector = new ConventionDetector(),
         private readonly StubLocator $locator = new StubLocator(),
     ) {
-        $this->stubs = $this->locator;
     }
 
     /** The `<what>` token this generator answers to: `'migration'`. */
@@ -49,11 +46,10 @@ final class MigrationGenerator implements GeneratorInterface
     /**
      * Renders a runtime `MigrationInterface` class for `milpa/sql`.
      *
-     * @throws \RuntimeException when the detected/forced flavor is {@see Flavor::Legacy}
+     * @throws \RuntimeException for {@see Flavor::Legacy} or an installed app without milpa/sql
      */
     public function generate(GenerationContext $context): GenerationResult
     {
-        $this->stubs = $this->locator->at($context->root);
         $flavor = $this->detector->detect($context->root, $context->option('flavor'));
 
         if ($flavor !== Flavor::Runtime) {
@@ -62,12 +58,7 @@ final class MigrationGenerator implements GeneratorInterface
             );
         }
 
-        [$appNamespace, $appDir] = ComposerAutoload::primaryNamespace($context->root) ?? ['App', 'src'];
-        $appDir = trim($appDir, '/');
-
-        $namespace = $appNamespace . '\\Plugins\\' . $context->plugin . '\\Migrations';
-        $path = $context->root . '/' . $appDir . '/Plugins/' . $context->plugin
-            . '/Migrations/' . $context->name . '.php';
+        [$namespace, $path] = OptInPackage::target($context, 'milpa/sql', 'Migrations');
 
         $snakeName = self::toSnakeCase($context->name);
         $table = $context->option('table') ?? self::deriveTable($snakeName);
@@ -79,7 +70,7 @@ final class MigrationGenerator implements GeneratorInterface
         $version = \sprintf('%04d_%s', $nextSeq, $snakeName);
         $description = $context->option('description') ?? ('Apply ' . str_replace('_', ' ', $snakeName));
 
-        $contents = $this->renderer->render($this->stubs->path('migration.runtime.php.stub'), [
+        $contents = $this->renderer->render($this->locator->at($context->root)->path('migration.runtime.php.stub'), [
             'namespace' => $namespace,
             'plugin' => $context->plugin,
             'class' => $context->name,

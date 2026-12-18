@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.55.3](https://github.com/getmilpa/devtools/compare/v0.55.2...v0.55.3) (2026-12-18)
+
+### Bug Fixes
+
+* `test`, `test_baseline` and the test delta now run PHPUnit without the live agent’s provider settings or API keys. The child keeps the application and PHP environment, and the parent process is unchanged.
+* Generated operation stubs now explain when to declare `Externality::ThirdParty` so calls to external services require explicit authorization.
+
 ## [0.55.2](https://github.com/getmilpa/devtools/compare/v0.55.1...v0.55.2) (2026-12-18)
 
 ### Bug Fixes

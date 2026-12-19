@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.55.4](https://github.com/getmilpa/devtools/compare/v0.55.3...v0.55.4) (2026-12-19)
+
+### Bug Fixes
+
+* Finish and inline implementation now verify the normalized PHP on disk and remove the exact staging sibling only after verification succeeds. A successful cleanup returns a `milpa.staging-cleanup/v1` receipt.
+* Outside a trial, replacing existing staging with a complete file requires its current `replace_staging_sha256`. An edit preserves the staged file. Writes reject linked files and report an incomplete restoration if a safe rollback is impossible.
+
 ## [0.55.3](https://github.com/getmilpa/devtools/compare/v0.55.2...v0.55.3) (2026-12-18)
 
 ### Bug Fixes

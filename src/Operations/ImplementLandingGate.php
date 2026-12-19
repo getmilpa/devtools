@@ -1,0 +1,306 @@
+<?php
+
+/** Apache-2.0 · (c) Rodrigo Vicente - TeamX Agency */
+
+declare(strict_types=1);
+
+namespace Milpa\DevTools\Operations;
+
+/**
+ * The one judge for inline content, a finished assembly and a current-file edit.
+ * Syntax is checked off the boot path. Linkage, construction and behavior need
+ * the actual autoloader, so they run in place with one shared rollback path.
+ *
+ * @internal
+ */
+final readonly class ImplementLandingGate
+{
+    public function __construct(
+        private ImplementStaging $target,
+        private ?string $analyzer,
+        private ?string $behaviorRunner,
+        private ConstructionProbe $construction,
+    ) {
+    }
+
+    /** Derive the namespace from the scaffold's location. The class name remains the author's intent.
+     *
+     * @return array<string,mixed>
+     */
+    public function land(string $content): array
+    {
+        $class = $this->target->class;
+        if (!str_contains($content, 'declare(strict_types=1)')) {
+            return ['ok' => false, 'error' => 'refused: every PHP file in this house declares strict_types=1'];
+        }
+        if (preg_match('/\b(?:class|interface|trait|enum)\s+' . preg_quote($class, '/') . '\b/', $content) !== 1) {
+            return ['ok' => false, 'error' => "refused: the content does not declare «{$class}» — a landing that renames its class leaves a file that lies"];
+        }
+
+        $submitted = hash('sha256', $content);
+        $expected = ImplementationBody::namespaceFor($this->target->relative);
+        $content = ImplementationBody::normalize($content, $this->target->relative);
+        if (preg_match('/^namespace\s+' . preg_quote($expected, '/') . '\s*;/m', $content) !== 1) {
+            return ['ok' => false, 'error' => "could not resolve this file's namespace to `{$expected}` — is the opening `<?php` well-formed?"];
+        }
+        $refused = $this->syntax($content, $submitted);
+        if ($refused !== null) {
+            return $refused;
+        }
+
+        // Only the installed body gets the PSR-12 trailing newline (0650). Syntax receipts
+        // describe exactly the proposal that reached the parser, before this final step.
+        if (!str_ends_with($content, "\n") && preg_match('/\}\s*\z/', $content) === 1) {
+            $content .= "\n";
+        }
+        $file = $this->target->file;
+        $previous = (string) file_get_contents($file);
+        if (!ImplementStaging::replace($file, $content, fileperms($file))) {
+            return ['ok' => false, 'error' => "verified clean but could not write {$file}"];
+        }
+        $fqcn = $expected . '\\' . $class;
+        $verdict = $this->judge($fqcn, $content);
+        return is_string($verdict)
+            ? ['ok' => true, 'file' => $this->target->relative, 'class' => $fqcn, 'verified' => $verdict]
+            : $this->reject($verdict, $previous, $submitted, hash('sha256', $content));
+    }
+
+    /** Parse the exact staged bytes and run the compiler without installing an invalid class.
+     *
+     * @return array<string,mixed>|null
+     */
+    private function syntax(string $content, string $submitted): ?array
+    {
+        $preserved = $this->regularFileHash($this->target->file);
+        $stream = tmpfile();
+        if ($stream === false) {
+            return ['ok' => false, 'error' => 'could not stage the content for verification'];
+        }
+        try {
+            $staged = stream_get_meta_data($stream)['uri'];
+            if (fwrite($stream, $content) !== strlen($content) || !fflush($stream)) {
+                return ['ok' => false, 'error' => 'could not stage the content for verification'];
+            }
+            if (file_get_contents($staged) !== $content) {
+                return ['ok' => false, 'error' => 'the staged proposal changed before verification'];
+            }
+            $finding = SyntaxFinding::inspect($content);
+            if ($finding !== null) {
+                return $this->syntaxFailure($finding, $staged, $content, $submitted, $preserved);
+            }
+            exec('php -l ' . escapeshellarg($staged) . ' 2>&1', $lines, $code);
+            if ($code === 0) {
+                return null;
+            }
+            // Replace the misleading temporary name and include the author's line if known (1162).
+            $detail = str_replace($staged, $this->target->file, implode("\n", $lines));
+            $named = SyntaxFinding::lineNamedIn($detail);
+            return ['ok' => false, 'error' => "refused: syntax or compilation check failed (exit {$code}):\n{$detail}"
+                . ($named === null ? '' : SyntaxFinding::shownAt($content, $named))];
+        } finally {
+            fclose($stream);
+        }
+    }
+
+    /** @param array<string,mixed> $finding
+     * @return array<string,mixed>
+     */
+    private function syntaxFailure(array $finding, string $staged, string $content, string $submitted, string|false $preserved): array
+    {
+        $unchanged = is_string($preserved) && $this->regularFileHash($this->target->file) === $preserved;
+        return [
+            'ok' => false,
+            'error' => 'refused: syntax error in the proposal for ' . $this->target->relative
+                . ' on line ' . $finding['line'] . ': ' . $finding['message']
+                . ($unchanged ? '; destination preserved, proposal never installed' : '; destination preservation could not be verified')
+                . SyntaxFinding::shown($content, $finding),
+            'diagnostic' => [
+                'schema' => 'milpa.authoring-diagnostic/v1', 'phase' => 'syntax', 'subject' => $this->target->relative,
+                'submitted_sha256' => $submitted, 'judged_sha256' => hash('sha256', $content), 'preserved_sha256' => $preserved,
+                'stable_subject' => $this->regularFileHash($staged) === hash('sha256', $content),
+                'candidate_installed' => false, 'destination_preserved' => $unchanged, 'result' => $finding,
+            ],
+        ];
+    }
+
+    /** Observe the current regular file, without reusing a cached file type. */
+    private function regularFileHash(string $file): string|false
+    {
+        clearstatcache(true, $file);
+        return is_file($file) && !is_link($file) ? hash_file('sha256', $file) : false;
+    }
+
+    /** A test lands before its subject. Running it against the shell it is meant to fail would block TDD.
+     *
+     * @return string|array<string,mixed>
+     */
+    private function judge(string $fqcn, string $content): string|array
+    {
+        $analyzer = $this->analyzer ?? $this->defaultAnalyzer($this->target->root);
+        $static = $analyzer === null ? null : $this->analyze($analyzer);
+        if ($static !== null) {
+            return $static;
+        }
+        $verified = 'syntax, strict_types, class, namespace'
+            . ($analyzer !== null ? ' and static conformance' : ' — static analysis unavailable in this app');
+        if (str_starts_with($this->target->relative, 'tests/')) {
+            return $verified . '; this class IS a judge — it runs when its subject lands';
+        }
+        $construction = $this->construct($fqcn, $content);
+        if (is_array($construction)) {
+            return $construction;
+        }
+        $behavior = ImplementBehavior::judge($this->target, $this->behaviorRunner, $content);
+        return is_string($behavior) ? $verified . $construction . $behavior : $behavior;
+    }
+
+    /** Keep stderr out of PHPStan's JSON report. Only a complete rule report earns a receipt.
+     * @return array<string,mixed>|null
+     */
+    private function analyze(string $analyzer): ?array
+    {
+        $stderr = tmpfile();
+        if ($stderr === false) {
+            return ['phase' => 'static-analysis', 'detail' => 'could not capture static analysis', 'result' => null];
+        }
+        try {
+            $file = $this->target->file;
+            exec($analyzer . ' ' . escapeshellarg($file) . ' 2>' . escapeshellarg(stream_get_meta_data($stderr)['uri']), $output, $exit);
+            if ($exit === 0) {
+                return null;
+            }
+            $json = implode("\n", $output);
+            $findings = $exit === 1 ? StaticAnalysisFindings::fromJson($json, $file, $this->target->root) : null;
+            $lines = $findings === null
+                ? array_values(array_filter(explode("\n", $json . "\n" . stream_get_contents($stderr)), static fn (string $line): bool => trim($line) !== ''))
+                : array_map(fn (array $finding): string => $this->target->relative . ':' . ($finding['line'] ?? '?') . ': ' . $finding['message'], $findings);
+            return [
+                'phase' => 'static-analysis', 'detail' => implode("\n", array_slice($lines, 0, 12)),
+                'result' => $findings === null ? null : [
+                    'exit' => $exit, 'errors' => count($findings), 'findings' => $findings,
+                    'fingerprint' => StaticAnalysisFindings::fingerprint($findings),
+                ],
+            ];
+        } finally {
+            fclose($stderr);
+        }
+    }
+
+    /** Build the class through the container as the route would, without calling the operation (1071, 1154).
+     *
+     * @return string|array<string,mixed>
+     */
+    private function construct(string $fqcn, string $content): string|array
+    {
+        $built = $this->construction->probe($this->target->root, $fqcn);
+        $note = '';
+        if (isset($built['unjudged'])) {
+            $note = '; construction unjudged — ' . $built['unjudged'];
+        } elseif (($built['built'] ?? null) === true) {
+            $note = ', construction (' . implode(' and ', $built['routes'] ?? []) . ' builds it through the container)';
+        } elseif (($built['built'] ?? null) === false) {
+            return $this->containerFailure($built);
+        }
+        return $this->collaborators($built, $fqcn, $content, $note);
+    }
+
+    /** @param array<string,mixed> $built
+     * @return array<string,mixed>
+     */
+    private function containerFailure(array $built): array
+    {
+        $routes = $built['routes'] ?? [];
+        $error = $built['error'] ?? '';
+        $unresolvable = $built['unresolvable'] ?? [];
+        return [
+            'phase' => 'container',
+            'error' => ConstructionProbe::refusal($this->target->plugin, $this->target->class, $routes, $error, $unresolvable),
+            'result' => compact('routes', 'error', 'unresolvable'),
+        ];
+    }
+
+    /** Probe what run() is handed through its plugin entry. Name gaps the booted house could not judge.
+     * @param array<string,mixed> $built
+     *
+     * @return string|array<string,mixed>
+     */
+    private function collaborators(array $built, string $fqcn, string $content, string $note): string|array
+    {
+        $asked = $built['operation'] ?? null;
+        if ($asked === null) {
+            return $note . (!isset($built['unjudged']) && str_contains($content, '#[Operation(')
+                ? '; what run() works through unjudged — no operation the booted house offers is this class'
+                    . ' (its plugin is not registered, or does not list it)' : '');
+        }
+        if ($asked['handed']) {
+            return $note . ', collaborators (' . $asked['name'] . ': run() is handed what it works through)';
+        }
+        $plugin = $this->target->plugin;
+        return [
+            'phase' => 'collaborators',
+            'error' => ConstructionProbe::unhanded($this->target->root . '/src/Plugins/' . $plugin, $plugin, $this->target->class, $fqcn, $asked['name'], $asked['unhanded']),
+            'result' => ['operation' => $asked['name'], 'unhanded' => $asked['unhanded']],
+        ];
+    }
+
+    /** A rejection reports the exact judgment, proposal and restoration, never a positive verification.
+     *
+     * @param array<string,mixed> $failure
+     *
+     * @return array<string,mixed>
+     */
+    private function reject(array $failure, string $previous, string $submitted, string $judged): array
+    {
+        $file = $this->target->file;
+        $stable = $this->regularFileHash($file) === $judged && ($failure['stable'] ?? true);
+        $restored = ImplementStaging::replace($file, $previous, @fileperms($file))
+            && $this->regularFileHash($file) === hash('sha256', $previous);
+        $error = self::rejectionMessage($failure, $restored);
+        if (self::incompleteAnalysis($failure, $stable, $restored)) {
+            return ['ok' => false, 'error' => $error];
+        }
+        return [
+            'ok' => false,
+            'error' => $error,
+            'diagnostic' => [
+                'schema' => 'milpa.authoring-diagnostic/v1', 'phase' => $failure['phase'],
+                'subject' => $this->target->relative, 'submitted_sha256' => $submitted,
+                'judged_sha256' => $failure['judged'] ?? $judged, 'restored_sha256' => hash('sha256', $previous),
+                ...($failure['selector'] ?? []),
+                'stable_subject' => $stable, 'rolled_back' => $restored, 'result' => $failure['result'],
+                ...($failure['context'] ?? []),
+            ],
+        ];
+    }
+
+    /** A partial or unstable analyzer result carries an error message only.
+     * @param array<string,mixed> $failure
+     */
+    private static function incompleteAnalysis(array $failure, bool $stable, bool $restored): bool
+    {
+        return $failure['phase'] === 'static-analysis' && (!$restored || !$stable || $failure['result'] === null);
+    }
+
+    /** @param array<string,mixed> $failure */
+    private static function rejectionMessage(array $failure, bool $restored): string
+    {
+        return $failure['error'] ?? (($restored
+            ? 'refused: the content does not conform — static analysis said:'
+            : 'refused: static analysis failed and the original file could not be restored; inspect the trial before continuing:')
+            . "\n" . $failure['detail']);
+    }
+
+    /**
+     * Level 6 and a 60s ceiling (0648). Detect linkage, generic repository typing,
+     * unsafe returns and undefined properties without hanging the agent's turn.
+     */
+    private function defaultAnalyzer(string $root): ?string
+    {
+        $phpstan = $root . '/vendor/bin/phpstan';
+        $autoload = $root . '/vendor/autoload.php';
+        return is_file($phpstan) && is_file($autoload)
+            ? 'timeout 60 ' . escapeshellarg($phpstan)
+                . ' analyse --level=6 --no-progress --error-format=json --autoload-file=' . escapeshellarg($autoload)
+            : null;
+    }
+}

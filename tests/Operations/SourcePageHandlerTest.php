@@ -36,6 +36,9 @@ final class SourcePageHandlerTest extends TestCase
         foreach (glob($this->root . '/*') as $file) {
             unlink($file);
         }
+        if (is_file($this->root . '/.env')) {
+            unlink($this->root . '/.env');
+        }
         rmdir($this->root);
     }
 

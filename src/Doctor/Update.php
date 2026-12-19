@@ -14,8 +14,6 @@ declare(strict_types=1);
 
 namespace Milpa\DevTools\Doctor;
 
-use Milpa\DevTools\Support\ProcessRunner;
-
 /**
  * Actualizar las distribuciones de una app, y comprobar después que sigue en pie.
  *
@@ -69,14 +67,7 @@ final class Update
 
         $comando = 'composer update ' . $objetivo;
 
-        $runner = new ProcessRunner();
-        $correr = $corredor ?? static function (string $cmd) use ($raiz, $runner): array {
-            $timeout = str_starts_with($cmd, 'composer ') ? 180 : 60;
-            $result = $runner->run(['sh', '-c', $cmd], $raiz, $timeout);
-            $lines = $result['output'] === '' ? [] : (preg_split('/\R/', rtrim($result['output'], "\r\n")) ?: []);
-
-            return [$result['exit'], $lines];
-        };
+        $correr = $corredor ?? DoctorCommand::runner($raiz);
 
         $antes = self::versiones($raiz);
 
@@ -114,24 +105,15 @@ final class Update
             }
         }
 
-        [$codigoArranque, $salidaArranque] = $correr(escapeshellarg(PHP_BINARY) . ' bin/coa doctor');
-
-        if ($codigoArranque === 0) {
-            return ['ok' => true, 'command' => $comando, 'changed' => $cambios, 'boots' => true];
-        }
-
         // UNA ACTUALIZACIÓN QUE DEJA LA APP SIN ARRANCAR NO ESTÁ TERMINADA, y por eso el `ok` se cae.
         // Los dos hechos se dicen por separado porque son distintos y quien lea esto necesita los dos:
         // las versiones SÍ se movieron, y aun así el grafo dejó de cerrar.
-        return [
-            'ok' => false,
-            'command' => $comando,
-            'changed' => $cambios,
-            'boots' => false,
-            'error' => 'the versions were updated and this app no longer boots',
-            'boot_error' => implode("\n", \array_slice($salidaArranque, -12)),
-            'hint' => 'the way back is composer.lock: `git checkout composer.lock && composer install`',
-        ];
+        return DoctorCommand::checkBoot(
+            $correr,
+            ['command' => $comando, 'changed' => $cambios],
+            'the versions were updated and this app no longer boots',
+            'the way back is composer.lock: `git checkout composer.lock && composer install`',
+        );
     }
 
     /**

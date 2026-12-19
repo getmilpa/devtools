@@ -146,7 +146,9 @@ final class ContractHandlerTest extends TestCase
         $this->assertTrue($result['ok']);
         $this->assertArrayNotHasKey('constructor', $result['artifact']);
         $this->assertContains('save(string $titulo): void', $result['artifact']['methods']);
-        $this->assertContains('static make(): self', $result['artifact']['methods']);
+        // PHP 8.5 resolves self to the declaring class when reflecting a named type.
+        $return = PHP_VERSION_ID >= 80500 ? 'App\\Plugins\\Tareas\\Services\\' . $class : 'self';
+        $this->assertContains('static make(): ' . $return, $result['artifact']['methods']);
         foreach ($result['artifact']['methods'] as $signature) {
             $this->assertStringNotContainsString('hidden', $signature, 'private methods are not part of the contract');
         }

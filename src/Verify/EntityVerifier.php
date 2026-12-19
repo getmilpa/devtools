@@ -217,7 +217,6 @@ final class EntityVerifier implements VerifierInterface
                 if (!$isNullableCol) {
                     continue;
                 }
-                $prop->setAccessible(true);
                 try {
                     // The read itself is the check: an uninitialized typed property throws on
                     // access — the value, if it succeeds, is deliberately not needed.

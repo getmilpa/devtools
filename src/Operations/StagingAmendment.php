@@ -46,14 +46,8 @@ final class StagingAmendment
                     . 'nonempty string `before` and `after` anchors plus string `replace`, or integer '
                     . '`start_line` and `end_line` (1-based, inclusive) plus string `replace`';
             }
-            $bytes += strlen($edit['replace']);
-            if ($exact) {
-                $bytes += strlen($edit['find']);
-            } elseif ($anchored) {
-                $bytes += strlen($edit['before']) + strlen($edit['after']);
-            } else {
-                $bytes += strlen((string) $edit['start_line']) + strlen((string) $edit['end_line']);
-            }
+            // Every field in the validated shape contributes its transmitted byte length.
+            $bytes += array_sum(array_map(static fn (string|int $value): int => strlen((string) $value), $edit));
             if ($bytes > ImplementHandler::MAX_INLINE_BYTES) {
                 return 'refused: total edit bytes exceed MAX_INLINE_BYTES (' . ImplementHandler::MAX_INLINE_BYTES
                     . '); split the amendment and use each resulting staging hash';
@@ -65,9 +59,8 @@ final class StagingAmendment
     /**
      * Amend only a confined, existing staging file with the expected current bytes.
      *
-     * The lock coordinates amend calls on the opened inode. Recheck that inode and its bytes
-     * before atomic replacement. This is not a cross-writer transaction: callers must serialize
-     * start/append/finish and external writes, as the governed trial runtime already does.
+     * Direct callers use the same destination lock as every other writer. Acquire
+     * the additional inode lock second and keep it through atomic replacement.
      *
      * @param array<string, mixed> $input
      *
@@ -79,90 +72,67 @@ final class StagingAmendment
         if ($error !== null) {
             return ['ok' => false, 'error' => $error];
         }
-        $root = rtrim($root, '/');
-        $relative = substr($file, strlen($root) + 1);
-        $canonicalRoot = realpath($root);
-        if ($canonicalRoot === false || !str_starts_with($file, $root . '/')
-            || !preg_match('~^(?:src|tests)/Plugins/[A-Za-z_][A-Za-z0-9_]*/~', $relative)
-            || realpath($file) !== $canonicalRoot . '/' . $relative) {
-            return ['ok' => false, 'error' => 'amend requires a scaffold inside its plugin tree without symlink redirection'];
+        $target = ImplementStaging::forFile(rtrim($root, '/'), $file, $input['plugin'] ?? null);
+        return is_array($target) ? $target : VerifiedStagingLanding::run(
+            $target,
+            'amend',
+            $input,
+            static fn (VerifiedStagingLanding $step): array => self::amend($step, $input)
+        );
+    }
+
+    /** @param array<string,mixed> $input
+     * @return array<string,mixed>
+     */
+    private static function amend(VerifiedStagingLanding $step, array $input): array
+    {
+        $staging = $step->lockForAmendment();
+        if ($staging === null) {
+            return ['ok' => false, 'error' => 'staging is busy or changed; read its current bytes and hash after the other writer finishes'];
         }
-        $staging = $file . ImplementHandler::STAGING_SUFFIX;
-        if (is_link($staging)) {
-            return ['ok' => false, 'error' => 'amend refuses a symlink staging file'];
+        $digest = $staging->sha256();
+        if ($digest !== $input['expected_sha256']) {
+            return ['ok' => false, 'error' => 'staging hash mismatch; read the current staging before rebuilding your edits',
+                'sha256' => $digest];
         }
-        if (!is_file($staging)) {
-            return ['ok' => false, 'error' => 'nothing to amend: no staged work; open it with mode=start first'];
+        $content = $staging->bytes;
+        foreach ($input['edits'] as $index => $edit) {
+            $patch = self::patch($content, $edit, $index + 1);
+            if (!$patch['ok']) {
+                return $patch;
+            }
+            $content = $patch['content'];
         }
-        $handle = @fopen($staging, 'rb');
-        if ($handle === false) {
-            return ['ok' => false, 'error' => 'could not read staging for amendment'];
+        $relative = $step->target->relative;
+        if (!$step->stage($content)) {
+            return ['ok' => false, 'error' => 'could not replace staging; read the current candidate before retrying'];
         }
-        $temporary = null;
-        try {
-            if (!flock($handle, LOCK_EX | LOCK_NB)) {
-                return ['ok' => false, 'error' => 'staging is busy; read its current bytes and hash after the other writer finishes'];
-            }
-            $stat = fstat($handle);
-            $before = stream_get_contents($handle);
-            if ($stat === false || $before === false || !self::sameFile($staging, $stat)) {
-                return ['ok' => false, 'error' => 'staging changed identity or is linked; read its current state before amending'];
-            }
-            $digest = hash('sha256', $before);
-            if ($digest !== $input['expected_sha256']) {
-                return ['ok' => false, 'error' => 'staging hash mismatch; read the current staging before rebuilding your edits',
-                    'sha256' => $digest];
-            }
-            $content = $before;
-            foreach ($input['edits'] as $index => $edit) {
-                if (array_key_exists('find', $edit)) {
-                    $patch = EditPairs::apply($content, [$edit], 'CURRENT staging');
-                    if (!$patch['ok']) {
-                        $patch['error'] = str_replace('edit #1', 'edit #' . ($index + 1), $patch['error']);
-                        return $patch;
-                    }
-                    $content = $patch['content'];
-                    continue;
-                }
-                $patch = array_key_exists('before', $edit)
-                    ? self::between($content, $edit, $index + 1)
-                    : self::lines($content, $edit, $index + 1);
-                if (!$patch['ok']) {
-                    return $patch;
-                }
-                $content = $patch['content'];
-            }
-            $temporary = tempnam(dirname($staging), '.milpa-amend-');
-            if ($temporary === false) {
-                return ['ok' => false, 'error' => 'could not prepare staging amendment'];
-            }
-            if (file_put_contents($temporary, $content) !== strlen($content)
-                || !chmod($temporary, $stat['mode'] & 0o777)) {
-                return ['ok' => false, 'error' => 'could not write staging amendment; original staging preserved'];
-            }
-            rewind($handle);
-            if (!self::sameFile($staging, $stat) || stream_get_contents($handle) !== $before) {
-                return ['ok' => false, 'error' => 'staging changed during amendment; original candidate was not replaced'];
-            }
-            if (!rename($temporary, $staging)) {
-                return ['ok' => false, 'error' => 'could not replace staging; original candidate preserved'];
-            }
-            return [
-                'ok' => true,
-                'file' => $relative,
-                'staging' => $relative . ImplementHandler::STAGING_SUFFIX,
-                'before_sha256' => $digest,
-                'sha256' => hash('sha256', $content),
-                'edits_applied' => count($input['edits']),
-                'partial' => 'amended staging only — nothing verified, nothing judged; live PHP is untouched. '
-                    . 'Apply this staged change through the host promotion flow, then mode=finish verifies and judges it.',
-            ];
-        } finally {
-            if (is_string($temporary) && is_file($temporary)) {
-                unlink($temporary);
-            }
-            fclose($handle);
+        return [
+            'ok' => true,
+            'file' => $relative,
+            'staging' => $relative . ImplementHandler::STAGING_SUFFIX,
+            'before_sha256' => $digest,
+            'sha256' => hash('sha256', $content),
+            'edits_applied' => count($input['edits']),
+            'partial' => 'amended staging only — nothing verified, nothing judged; live PHP is untouched. '
+                . 'Apply this staged change through the host promotion flow, then mode=finish verifies and judges it.',
+        ];
+    }
+
+    /** @param array<string,mixed> $edit
+     * @return array<string,mixed>
+     */
+    private static function patch(string $content, array $edit, int $number): array
+    {
+        if (!array_key_exists('find', $edit)) {
+            return array_key_exists('before', $edit)
+                ? self::between($content, $edit, $number) : self::lines($content, $edit, $number);
         }
+        $patch = EditPairs::apply($content, [$edit], 'CURRENT staging');
+        if (!$patch['ok']) {
+            $patch['error'] = str_replace('edit #1', 'edit #' . $number, $patch['error']);
+        }
+        return $patch;
     }
 
     /**
@@ -174,12 +144,8 @@ final class StagingAmendment
      */
     private static function between(string $content, array $edit, int $number): array
     {
-        $before = $edit['before'] ?? null;
-        $after = $edit['after'] ?? null;
-        $replacement = $edit['replace'] ?? null;
-        if (!is_string($before) || !is_string($after) || !is_string($replacement)) {
-            return ['ok' => false, 'error' => "edit #{$number} has an invalid anchored replacement"];
-        }
+        // validate() has already checked the exact key set, types, and non-empty anchors.
+        ['before' => $before, 'after' => $after, 'replace' => $replacement] = $edit;
         foreach (['before' => $before, 'after' => $after] as $name => $anchor) {
             $count = substr_count($content, $anchor);
             if ($count === 0) {
@@ -189,13 +155,10 @@ final class StagingAmendment
                 return ['ok' => false, 'error' => "edit #{$number} {$name} anchor is ambiguous: it appears {$count} times"];
             }
         }
-        $beforeAt = strpos($content, $before);
+        // The counts above prove both positions in this immutable string.
+        $start = strpos($content, $before) + strlen($before);
         $end = strpos($content, $after);
-        if ($beforeAt === false || $end === false) {
-            return ['ok' => false, 'error' => "edit #{$number} anchors disappeared while applying the amendment"];
-        }
-        $start = $beforeAt + strlen($before);
-        if ($end < $start) {
+        if ($end === false || $end < $start) {
             return ['ok' => false, 'error' => "edit #{$number} anchors are reversed; `before` must precede `after`"];
         }
 
@@ -214,14 +177,12 @@ final class StagingAmendment
      */
     private static function lines(string $content, array $edit, int $number): array
     {
-        $start = $edit['start_line'] ?? null;
-        $end = $edit['end_line'] ?? null;
-        $replacement = $edit['replace'] ?? null;
-        if (!is_int($start) || !is_int($end) || !is_string($replacement)) {
-            return ['ok' => false, 'error' => "edit #{$number} has an invalid line-range replacement"];
-        }
+        ['start_line' => $start, 'end_line' => $end, 'replace' => $replacement] = $edit;
         $lines = preg_split('/(?<=\n)/', $content, -1, PREG_SPLIT_NO_EMPTY);
-        if ($lines === false || $end > count($lines)) {
+        if ($lines === false) {
+            return ['ok' => false, 'error' => "edit #{$number} could not read the staging lines"];
+        }
+        if ($end > count($lines)) {
             return ['ok' => false, 'error' => "edit #{$number} line range {$start}-{$end} exceeds CURRENT staging's "
                 . count($lines) . ' lines'];
         }
@@ -232,20 +193,5 @@ final class StagingAmendment
                 . $replacement
                 . implode('', array_slice($lines, $end)),
         ];
-    }
-
-    /**
-     * Refuse replacement, redirection or hardlinks to the opened regular staging inode.
-     *
-     * @phpstan-impure
-     *
-     * @param array<string|int, int> $opened
-     */
-    private static function sameFile(string $path, array $opened): bool
-    {
-        clearstatcache(true, $path);
-        $current = lstat($path);
-        return $current !== false && ($current['mode'] & 0o170000) === 0o100000
-            && $current['nlink'] === 1 && $current['dev'] === $opened['dev'] && $current['ino'] === $opened['ino'];
     }
 }

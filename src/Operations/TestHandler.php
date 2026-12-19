@@ -18,7 +18,7 @@ use Milpa\DevTools\Support\ProcessRunner;
 use Milpa\DevTools\Support\SecretFiles;
 use Milpa\DevTools\Support\SourcePath;
 use Milpa\DevTools\Test\HouseWrites;
-use Milpa\DevTools\Test\TemporaryCache;
+use Milpa\DevTools\Test\PhpUnitRun;
 use Milpa\DevTools\Support\RootResolver;
 
 /**
@@ -57,9 +57,6 @@ use Milpa\DevTools\Support\RootResolver;
  */
 final class TestHandler
 {
-    /** Cuánta salida se devuelve. Lo que importa —el resumen y los fallos— vive al final. */
-    private const MAX_OUTPUT = 12000;
-
     /**
      * @param ProcessRunner $runner costura para las pruebas de ESTE paquete: correr PHPUnit de verdad
      *                              desde dentro de PHPUnit es una recursión que no se quiere depurar.
@@ -94,18 +91,7 @@ final class TestHandler
             );
         }
 
-        // No result cache, and PHPUnit's cache directory outside the house (it creates it even when told not to
-        // cache): a test run leaves nothing behind in the house, which is what lets it declare an `ephemeral`
-        // mutation (greenhouse decisions/0523).
-        $cache = TemporaryCache::create();
-        $comando = [\PHP_BINARY, $binario, '--colors=never', '--do-not-cache-result', '--cache-directory', $cache];
-
-        $filtro = \is_string($input['filter'] ?? null) ? trim($input['filter']) : '';
-        if ($filtro !== '') {
-            $comando[] = '--filter';
-            $comando[] = $filtro;
-        }
-
+        $absoluta = null;
         $ruta = \is_string($input['path'] ?? null) ? trim($input['path']) : '';
         if ($ruta === '' && \is_string($input['plugin'] ?? null) && trim($input['plugin']) !== '') {
             $plugin = trim($input['plugin']);
@@ -135,21 +121,9 @@ final class TestHandler
             if (SecretFiles::holds($absoluta, $root)) {
                 return $this->falla("«path» must be a test under tests/ — «{$ruta}» is not one");
             }
-            $comando[] = $absoluta;
         }
 
-        $plazo = \is_int($input['timeout'] ?? null) ? $input['timeout'] : 300;
-        $plazo = max(1, min(3600, $plazo));
-
-        $antes = $this->witness->digest($root);
-        try {
-            $resultado = $this->runner->run($comando, $root, $plazo);
-        } finally {
-            TemporaryCache::remove($cache);
-        }
-        $escrito = $this->witness->between($antes, $this->witness->digest($root));
-
-        $salida = $this->recortar($resultado['output']);
+        [$resultado, $comando, $escrito] = PhpUnitRun::execute($this->runner, $this->witness, $root, $input, $absoluta);
         $conteos = PhpUnitSummary::counts($resultado['output']);
 
         return [
@@ -162,22 +136,11 @@ final class TestHandler
             'assertions' => $conteos['assertions'],
             'failures' => $conteos['failures'],
             'errors' => $conteos['errors'],
-            'output' => $salida,
-            'command' => implode(' ', $comando),
+            'output' => PhpUnitRun::trim($resultado['output']),
+            'command' => $comando,
             // What the app's own tests wrote into the house — the declaration's witness (decisions/0523).
             'house_writes' => $escrito,
         ];
-    }
-
-    /** Se conserva el FINAL: ahí están el resumen y los fallos, que es lo que se fue a buscar. */
-    private function recortar(string $salida): string
-    {
-        if (\strlen($salida) <= self::MAX_OUTPUT) {
-            return $salida;
-        }
-
-        return "[…output trimmed, keeping the last " . self::MAX_OUTPUT . " characters…]\n"
-            . substr($salida, -self::MAX_OUTPUT);
     }
 
     /** La ruta absoluta si existe y cae dentro de la raíz; `null` si no. */

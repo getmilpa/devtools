@@ -18,7 +18,7 @@ use Milpa\DevTools\Support\ProcessRunner;
 use Milpa\DevTools\Support\RootResolver;
 use Milpa\DevTools\Test\HouseWrites;
 use Milpa\DevTools\Test\JUnitParser;
-use Milpa\DevTools\Test\TemporaryCache;
+use Milpa\DevTools\Test\PhpUnitRun;
 use Milpa\DevTools\Test\TestDelta;
 
 /**
@@ -45,9 +45,6 @@ use Milpa\DevTools\Test\TestDelta;
  */
 final class TestBaselineHandler
 {
-    /** How much captured output is echoed back; the summary and failures live at the end. */
-    private const MAX_OUTPUT = 12000;
-
     /** The baseline's name when the caller does not give one. */
     private const DEFAULT_SNAPSHOT = 'baseline';
 
@@ -102,7 +99,7 @@ final class TestBaselineHandler
             'snapshot' => $snapshot,
             'tests' => \count($run['results']),
             'failures' => $failures,
-            'output' => $this->trim($run['output']),
+            'output' => PhpUnitRun::trim($run['output']),
             'command' => $run['command'],
             // What the app's own tests wrote into the house — the declaration's witness (decisions/0523).
             'house_writes' => $run['house_writes'] ?? null,
@@ -154,7 +151,7 @@ final class TestBaselineHandler
             'unchanged_failures' => $comparison['unchanged_failures'],
             'baseline_failures' => $comparison['baseline_failures'],
             'current_failures' => $comparison['current_failures'],
-            'output' => $this->trim($run['output']),
+            'output' => PhpUnitRun::trim($run['output']),
             'command' => $run['command'],
             'house_writes' => $run['house_writes'] ?? null,
         ];
@@ -175,41 +172,26 @@ final class TestBaselineHandler
         }
 
         $junit = (string) tempnam(sys_get_temp_dir(), 'milpa-junit-');
-        // No result cache, and PHPUnit's cache directory outside the house: the run leaves nothing behind in it
-        // (decisions/0523).
-        $cache = TemporaryCache::create();
-        $command = [\PHP_BINARY, $binary, '--colors=never', '--do-not-cache-result', '--cache-directory', $cache, '--log-junit', $junit];
-
-        $filter = \is_string($input['filter'] ?? null) ? trim($input['filter']) : '';
-        if ($filter !== '') {
-            $command[] = '--filter';
-            $command[] = $filter;
-        }
-
-        $timeout = \is_int($input['timeout'] ?? null) ? $input['timeout'] : 300;
-        $timeout = max(1, min(3600, $timeout));
-
-        $before = $this->witness->digest($root);
         try {
-            $result = $this->runner->run($command, $root, $timeout);
+            [$result, $command, $writes] = PhpUnitRun::execute($this->runner, $this->witness, $root, $input, junit: $junit);
+            $report = is_file($junit) ? (string) file_get_contents($junit) : '';
         } finally {
-            TemporaryCache::remove($cache);
+            if (is_file($junit)) {
+                unlink($junit);
+            }
         }
-        $writes = $this->witness->between($before, $this->witness->digest($root));
-        $report = is_file($junit) ? (string) file_get_contents($junit) : '';
-        @unlink($junit);
 
         if (trim($report) === '') {
-            return ['ran' => false, 'results' => [], 'output' => $this->trim($result['output']), 'command' => implode(' ', $command), 'error' => 'phpunit produced no JUnit report — the suite could not be measured'];
+            return ['ran' => false, 'results' => [], 'output' => PhpUnitRun::trim($result['output']), 'command' => $command, 'error' => 'phpunit produced no JUnit report — the suite could not be measured'];
         }
 
         try {
             $results = $this->parser->parse($report);
         } catch (\InvalidArgumentException $e) {
-            return ['ran' => false, 'results' => [], 'output' => $this->trim($result['output']), 'command' => implode(' ', $command), 'error' => 'could not read the JUnit report: ' . $e->getMessage()];
+            return ['ran' => false, 'results' => [], 'output' => PhpUnitRun::trim($result['output']), 'command' => $command, 'error' => 'could not read the JUnit report: ' . $e->getMessage()];
         }
 
-        return ['ran' => true, 'results' => $results, 'output' => $result['output'], 'command' => implode(' ', $command), 'house_writes' => $writes];
+        return ['ran' => true, 'results' => $results, 'output' => $result['output'], 'command' => $command, 'house_writes' => $writes];
     }
 
     /**
@@ -250,15 +232,5 @@ final class TestBaselineHandler
 
         return "«snapshot» names a baseline (letters, digits, «.», «_», «-»), not a path — got «{$given}». "
             . 'A baseline lives outside the house, under ' . $this->baselineDirectory() . ', so recording one changes nothing the house keeps';
-    }
-
-    /** Keeps the END of the output, where the summary and failures are. */
-    private function trim(string $output): string
-    {
-        if (\strlen($output) <= self::MAX_OUTPUT) {
-            return $output;
-        }
-
-        return '[…output trimmed, keeping the last ' . self::MAX_OUTPUT . " characters…]\n" . substr($output, -self::MAX_OUTPUT);
     }
 }

@@ -14,8 +14,6 @@ declare(strict_types=1);
 
 namespace Milpa\DevTools\Doctor;
 
-use Milpa\DevTools\Support\ProcessRunner;
-
 /**
  * Aplicar la reparación que {@see AppDoctor} recomendó — sin necesitar que la app arranque.
  *
@@ -100,14 +98,7 @@ final class Repair
             return ['ok' => true, 'package' => $paquete, 'command' => $comando, 'dry_run' => true];
         }
 
-        $runner = new ProcessRunner();
-        $correr = $corredor ?? static function (string $cmd) use ($raiz, $runner): array {
-            $timeout = str_starts_with($cmd, 'composer ') ? 180 : 60;
-            $result = $runner->run(['sh', '-c', $cmd], $raiz, $timeout);
-            $lines = $result['output'] === '' ? [] : (preg_split('/\R/', rtrim($result['output'], "\r\n")) ?: []);
-
-            return [$result['exit'], $lines];
-        };
+        $correr = $corredor ?? DoctorCommand::runner($raiz);
 
         [$codigo, $salida] = $correr($comando . ' --no-interaction');
 
@@ -133,24 +124,15 @@ final class Repair
             ];
         }
 
-        [$codigoArranque, $salidaArranque] = $correr(escapeshellarg(PHP_BINARY) . ' bin/coa doctor');
-
-        if ($codigoArranque === 0) {
-            return ['ok' => true, 'package' => $paquete, 'command' => $comando, 'boots' => true];
-        }
-
         // UNA REPARACIÓN QUE DEJA LA APP SIN ARRANCAR NO ES UNA REPARACIÓN. Los dos hechos se dicen
         // por separado porque son distintos y quien lea esto necesita los dos: el paquete SÍ llegó, y
         // aun así el grafo dejó de cerrar.
-        return [
-            'ok' => false,
-            'package' => $paquete,
-            'command' => $comando,
-            'boots' => false,
-            'error' => "the package arrived and this app no longer boots — «{$paquete}» stayed installed",
-            'boot_error' => implode("\n", \array_slice($salidaArranque, -12)),
-            'hint' => 'run `coa doctor` for the detail, or `composer remove ' . $paquete . '` to undo it',
-        ];
+        return DoctorCommand::checkBoot(
+            $correr,
+            ['package' => $paquete, 'command' => $comando],
+            "the package arrived and this app no longer boots — «{$paquete}» stayed installed",
+            'run `coa doctor` for the detail, or `composer remove ' . $paquete . '` to undo it',
+        );
     }
 
     /**

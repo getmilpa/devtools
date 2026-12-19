@@ -1,0 +1,140 @@
+<?php
+
+/** Apache-2.0 · (c) Rodrigo Vicente - TeamX Agency */
+
+declare(strict_types=1);
+
+namespace Milpa\DevTools\Operations;
+
+use Milpa\DevTools\Make\Generators\OperationGenerator;
+
+/** Exercise only the class's own test and preserve the selector identity for a failed judgment.
+ *
+ * @internal
+ */
+final class ImplementBehavior
+{
+    /** An unavailable judge is declared explicitly. A failed test retains its own evidence.
+     * @return string|array<string,mixed>
+     */
+    public static function judge(ImplementStaging $target, ?string $runner, string $content): string|array
+    {
+        $test = self::testFor($target->root, $target->plugin, $target->class);
+        if ($test === null) {
+            return '; behavior unjudged — no test declares what this class must do';
+        }
+        $runner ??= self::defaultBehaviorRunner($target->root);
+        if ($runner === null) {
+            return '; behavior unjudged — a test exists but this app ships no phpunit';
+        }
+        $judged = hash_file('sha256', $target->file);
+        $selector = hash_file('sha256', $test);
+        exec($runner . ' ' . escapeshellarg($test) . ' 2>&1', $lines, $exit);
+        if ($exit === 0) {
+            return ', behavior (' . basename($test, '.php') . ' green)';
+        }
+        // A red judge can name an unfilled collaborator. Surface the specific scaffolds
+        // alongside the verdict, without treating a missing count as diagnostic credit (1156).
+        $scaffolds = self::scaffoldsNamedBy($target->root, $target->plugin, $target->class, (string) file_get_contents($test));
+        $verdict = implode("\n", $lines);
+        $judge = basename($test, '.php');
+        return [
+            'phase' => 'behavior',
+            'error' => 'refused: the class\'s own test judges this behavior red — ' . $judge . " said:\n"
+                . self::behaviorExcerpt($lines)
+                . self::overScaffolds($target->plugin, $target->class, $judge, $scaffolds)
+                . (str_contains($verdict, 'testDeclareWhatItMustDo')
+                    ? "\nHint: {$judge} still contains the untouched placeholder testDeclareWhatItMustDo; replace it with real assertions via implement before editing {$target->class}."
+                    : ''),
+            'judged' => $judged,
+            'stable' => $judged === hash('sha256', $content) && $selector === hash_file('sha256', $test),
+            'selector' => ['selector' => substr($test, strlen($target->root) + 1), 'selector_sha256' => $selector],
+            'result' => ['exit' => $exit, ...PhpUnitSummary::counts($verdict)],
+            'context' => ['scaffolds' => $scaffolds],
+        ];
+    }
+
+    /**
+     * The other operations of the plugin that are still scaffolds and that the judge names — by their class, or by
+     * the operation they declare. The class being landed is the proposal, never its own obstacle.
+     *
+     * @return list<string>
+     */
+    private static function scaffoldsNamedBy(string $root, string $plugin, string $class, string $judge): array
+    {
+        $dir = $root . '/src/Plugins/' . $plugin;
+        $named = [];
+        foreach (OperationGenerator::unfilledIn($dir) as $scaffold) {
+            if ($scaffold === $class) {
+                continue;
+            }
+            $declares = preg_match(
+                "/#\\[Operation\\(name: '([^']+)'/",
+                (string) file_get_contents($dir . '/Operations/' . $scaffold . '.php'),
+                $name,
+            ) === 1 ? $name[1] : null;
+            if (preg_match('/(?<![A-Za-z0-9_])' . preg_quote($scaffold, '/') . '(?![A-Za-z0-9_])/', $judge) === 1
+                || ($declares !== null && str_contains($judge, $declares))) {
+                $named[] = $scaffold;
+            }
+        }
+
+        return $named;
+    }
+
+    /**
+     * What a red judge is told when it names scaffolds: that they are, and the order that gets past them.
+     *
+     * @param list<string> $scaffolds
+     */
+    private static function overScaffolds(string $plugin, string $class, string $judge, array $scaffolds): string
+    {
+        if ($scaffolds === []) {
+            return '';
+        }
+        $one = \count($scaffolds) === 1;
+
+        return "\n{$judge} names " . implode(', ', $scaffolds) . ', and in this copy of the house '
+            . ($one ? 'it is still a scaffold: its run() answers' : 'they are still scaffolds: their run() answers')
+            . " «not implemented», and no judge goes green over that. Whatever else this body needs, in this order:\n"
+            . "1. implement plugin={$plugin} class={$scaffolds[0]}, and promote it"
+            . ($one ? '.' : '; then the same for ' . implode(', ', \array_slice($scaffolds, 1)) . '.') . "\n"
+            . "2. Then send this same implement plugin={$plugin} class={$class} again.";
+    }
+
+    /** The class's behavioral test under `tests/Plugins/<plugin>/`, or `null` when none declares it. */
+    private static function testFor(string $root, string $plugin, string $class): ?string
+    {
+        foreach (ImplementStaging::named($root . '/tests/Plugins/' . $plugin, $class . 'Test') as $path => $label) {
+            return $path;
+        }
+        return null;
+    }
+
+    /** The runner this app ships, or `null` — and `null` is SAID in the result, never silent. */
+    private static function defaultBehaviorRunner(string $root): ?string
+    {
+        $phpunit = $root . '/vendor/bin/phpunit';
+
+        return is_file($phpunit) ? 'timeout 120 ' . escapeshellarg($phpunit) : null;
+    }
+
+    /**
+     * Extracts the diagnostic excerpt from a red behavioral PHPUnit run without discarding the
+     * failing test name and exception message under deep stack traces (such as `TestApp::boot()`).
+     *
+     * @param list<string> $verdictLines
+     */
+    private static function behaviorExcerpt(array $verdictLines): string
+    {
+        $nonEmpty = array_values(array_filter(
+            $verdictLines,
+            static fn (string $l): bool => trim($l) !== '',
+        ));
+        $start = array_key_first(preg_grep('/^There (?:was|were) \d+ (?:error|errors|failure|failures):/', $nonEmpty) ?: []);
+        $slice = array_slice($nonEmpty, is_int($start) ? $start : -24);
+        return implode("\n", count($slice) <= 24 ? $slice : [
+            ...array_slice($slice, 0, 18), '...', ...array_slice($slice, -4),
+        ]);
+    }
+}

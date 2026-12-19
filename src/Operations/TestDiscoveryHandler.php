@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\DevTools\Operations;
 
+use Milpa\DevTools\Support\DeclarationScanner;
 use Milpa\DevTools\Support\RootResolver;
 
 /**
@@ -175,35 +176,12 @@ final class TestDiscoveryHandler
         }
 
         $tokens = token_get_all($source);
-        $namespace = '';
         $tests = [];
-        $count = \count($tokens);
-
-        for ($index = 0; $index < $count; ++$index) {
-            $token = $tokens[$index];
-            if (\is_array($token) && $token[0] === T_NAMESPACE) {
-                $namespace = '';
-                for (++$index; $index < $count; ++$index) {
-                    $part = $tokens[$index];
-                    if ($part === ';' || $part === '{') {
-                        break;
-                    }
-                    if (\is_array($part) && \in_array($part[0], [T_STRING, T_NAME_QUALIFIED, T_NS_SEPARATOR], true)) {
-                        $namespace .= $part[1];
-                    }
-                }
+        $end = -1;
+        foreach (DeclarationScanner::declarations($tokens) as $nameIndex => $type) {
+            if ($type['kind'] !== 'class' || $nameIndex < $end) {
                 continue;
             }
-
-            if (!\is_array($token) || $token[0] !== T_CLASS) {
-                continue;
-            }
-            $nameIndex = $this->nextSignificant($tokens, $index + 1);
-            $nameToken = $nameIndex !== null ? $tokens[$nameIndex] : null;
-            if (!\is_array($nameToken) || $nameToken[0] !== T_STRING) {
-                continue;
-            }
-
             $open = $this->nextToken($tokens, $nameIndex + 1, '{');
             $close = $open !== null ? $this->matchingBrace($tokens, $open) : null;
             if ($open === null || $close === null) {
@@ -212,18 +190,18 @@ final class TestDiscoveryHandler
 
             $methods = $this->testMethods($tokens, $open, $close);
             if ($methods !== []) {
-                $name = $nameToken[1];
+                $name = $type['name'];
                 $path = $this->relativePath($file, $root);
                 $tests[] = [
                     'name' => $name,
-                    'fqcn' => $namespace !== '' ? $namespace . '\\' . $name : $name,
+                    'fqcn' => $type['fqcn'],
                     'plugin' => preg_match('#^tests/Plugins/([^/]+)/#', $path, $match) === 1 ? $match[1] : null,
                     'artifact' => str_ends_with($name, 'Test') ? substr($name, 0, -4) : $name,
                     'path' => $path,
                     'methods' => $methods,
                 ];
             }
-            $index = $close;
+            $end = $close;
         }
 
         return $tests;
@@ -275,7 +253,7 @@ final class TestDiscoveryHandler
                 continue;
             }
 
-            $nameIndex = $this->nextSignificant($tokens, $index + 1);
+            $nameIndex = DeclarationScanner::significant($tokens, $index + 1);
             $nameToken = $nameIndex !== null ? $tokens[$nameIndex] : null;
             if (!\is_array($nameToken) || $nameToken[0] !== T_STRING) {
                 continue;
@@ -369,8 +347,8 @@ final class TestDiscoveryHandler
             if (preg_match('/^(?:assert|expect)/i', $token[1]) !== 1 && strcasecmp($token[1], 'fail') !== 0) {
                 continue;
             }
-            $before = $this->previousSignificant($tokens, $index - 1);
-            $after = $this->nextSignificant($tokens, $index + 1);
+            $before = DeclarationScanner::significant($tokens, $index - 1, backwards: true);
+            $after = DeclarationScanner::significant($tokens, $index + 1);
             $beforeToken = $before !== null ? $tokens[$before] : null;
             if (!\is_array($beforeToken)
                 || !\in_array($beforeToken[0], [T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON], true)
@@ -402,40 +380,6 @@ final class TestDiscoveryHandler
         $criterion = str_replace('_', ' ', $criterion);
 
         return preg_replace('/(?<!^)([A-Z])/', ' $1', $criterion) ?? $criterion;
-    }
-
-    /**
-     * Finds the next token that is not whitespace or a comment.
-     *
-     * @param array<int, string|array{0: int, 1: string, 2: int}> $tokens
-     */
-    private function nextSignificant(array $tokens, int $from): ?int
-    {
-        for ($index = $from, $count = \count($tokens); $index < $count; ++$index) {
-            $token = $tokens[$index];
-            if (!\is_array($token) || !\in_array($token[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
-                return $index;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Finds the previous token that is not whitespace or a comment.
-     *
-     * @param array<int, string|array{0: int, 1: string, 2: int}> $tokens
-     */
-    private function previousSignificant(array $tokens, int $from): ?int
-    {
-        for ($index = $from; $index >= 0; --$index) {
-            $token = $tokens[$index];
-            if (!\is_array($token) || !\in_array($token[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
-                return $index;
-            }
-        }
-
-        return null;
     }
 
     /**

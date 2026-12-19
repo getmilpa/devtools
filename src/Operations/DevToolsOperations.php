@@ -288,6 +288,11 @@ final class DevToolsOperations implements CommandProvider
                                 . 'reset (replace staging with an exact copy of live PHP; promote before editing), '
                                 . 'finish (verify and judge the assembled file — only finish claims any green)',
                         ],
+                        'replace_staging_sha256' => [
+                            'type' => 'string', 'pattern' => '^[a-f0-9]{64}$',
+                            'description' => 'Only for a complete file with mode omitted and existing staging. Outside a trial, '
+                                . 'supply its current SHA-256 to replace it. A mismatched hash always refuses the write.',
+                        ],
                         'expected_sha256' => [
                             'type' => 'string',
                             'pattern' => '^[a-f0-9]{64}$',

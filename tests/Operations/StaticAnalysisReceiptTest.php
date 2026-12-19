@@ -102,8 +102,10 @@ final class StaticAnalysisReceiptTest extends TestCase
             self::assertSame(self::SCAFFOLD, file_get_contents($this->root . '/' . self::SUBJECT));
         }
         $result = $this->call($this->analyzer(mutation: 'file_put_contents($file, "changed during analysis");'));
+        self::assertFalse($result['ok']);
         self::assertArrayNotHasKey('diagnostic', $result);
-        self::assertSame(self::SCAFFOLD, file_get_contents($this->root . '/' . self::SUBJECT));
+        self::assertTrue($result['restoration_incomplete']);
+        self::assertSame('changed during analysis', file_get_contents($this->root . '/' . self::SUBJECT));
     }
 
     public function testAnObstructedRestoreIsExplicitAndCannotEmitAReceipt(): void

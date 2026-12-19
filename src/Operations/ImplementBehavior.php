@@ -132,7 +132,7 @@ final class ImplementBehavior
             static fn (string $l): bool => trim($l) !== '',
         ));
         $start = array_key_first(preg_grep('/^There (?:was|were) \d+ (?:error|errors|failure|failures):/', $nonEmpty) ?: []);
-        $slice = array_slice($nonEmpty, $start ?? -24);
+        $slice = array_slice($nonEmpty, is_int($start) ? $start : -24);
         return implode("\n", count($slice) <= 24 ? $slice : [
             ...array_slice($slice, 0, 18), '...', ...array_slice($slice, -4),
         ]);

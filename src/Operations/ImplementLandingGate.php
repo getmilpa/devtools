@@ -27,7 +27,7 @@ final readonly class ImplementLandingGate
      *
      * @return array<string,mixed>
      */
-    public function land(string $content): array
+    public function land(string $content, VerifiedStagingLanding $step): array
     {
         $class = $this->target->class;
         if (!str_contains($content, 'declare(strict_types=1)')) {
@@ -53,16 +53,18 @@ final readonly class ImplementLandingGate
         if (!str_ends_with($content, "\n") && preg_match('/\}\s*\z/', $content) === 1) {
             $content .= "\n";
         }
-        $file = $this->target->file;
-        $previous = (string) file_get_contents($file);
-        if (!ImplementStaging::replace($file, $content, fileperms($file))) {
-            return ['ok' => false, 'error' => "verified clean but could not write {$file}"];
+        if (!$step->publish($content)) {
+            return $step->abort("verified clean but could not write {$this->target->relative} safely");
         }
         $fqcn = $expected . '\\' . $class;
-        $verdict = $this->judge($fqcn, $content);
+        try {
+            $verdict = $this->judge($fqcn, $content);
+        } catch (\Throwable $error) {
+            return $step->abort('verification failed: ' . $error->getMessage());
+        }
         return is_string($verdict)
-            ? ['ok' => true, 'file' => $this->target->relative, 'class' => $fqcn, 'verified' => $verdict]
-            : $this->reject($verdict, $previous, $submitted, hash('sha256', $content));
+            ? $step->complete(['ok' => true, 'file' => $this->target->relative, 'class' => $fqcn, 'verified' => $verdict])
+            : $this->reject($verdict, $step, $submitted, hash('sha256', $content));
     }
 
     /** Parse the exact staged bytes and run the compiler without installing an invalid class.
@@ -73,11 +75,10 @@ final readonly class ImplementLandingGate
     {
         $preserved = $this->regularFileHash($this->target->file);
         $stream = tmpfile();
-        if ($stream === false) {
+        if ($stream === false || ($staged = stream_get_meta_data($stream)['uri'] ?? null) === null) {
             return ['ok' => false, 'error' => 'could not stage the content for verification'];
         }
         try {
-            $staged = stream_get_meta_data($stream)['uri'];
             if (fwrite($stream, $content) !== strlen($content) || !fflush($stream)) {
                 return ['ok' => false, 'error' => 'could not stage the content for verification'];
             }
@@ -102,7 +103,7 @@ final readonly class ImplementLandingGate
         }
     }
 
-    /** @param array<string,mixed> $finding
+    /** @param array{parser:string,message:string,line:int,fingerprint:string} $finding
      * @return array<string,mixed>
      */
     private function syntaxFailure(array $finding, string $staged, string $content, string $submitted, string|false $preserved): array
@@ -160,12 +161,12 @@ final readonly class ImplementLandingGate
     private function analyze(string $analyzer): ?array
     {
         $stderr = tmpfile();
-        if ($stderr === false) {
+        if ($stderr === false || ($stderrPath = stream_get_meta_data($stderr)['uri'] ?? null) === null) {
             return ['phase' => 'static-analysis', 'detail' => 'could not capture static analysis', 'result' => null];
         }
         try {
             $file = $this->target->file;
-            exec($analyzer . ' ' . escapeshellarg($file) . ' 2>' . escapeshellarg(stream_get_meta_data($stderr)['uri']), $output, $exit);
+            exec($analyzer . ' ' . escapeshellarg($file) . ' 2>' . escapeshellarg($stderrPath), $output, $exit);
             if ($exit === 0) {
                 return null;
             }
@@ -249,14 +250,15 @@ final readonly class ImplementLandingGate
      *
      * @return array<string,mixed>
      */
-    private function reject(array $failure, string $previous, string $submitted, string $judged): array
+    private function reject(array $failure, VerifiedStagingLanding $step, string $submitted, string $judged): array
     {
-        $file = $this->target->file;
-        $stable = $this->regularFileHash($file) === $judged && ($failure['stable'] ?? true);
-        $restored = ImplementStaging::replace($file, $previous, @fileperms($file))
-            && $this->regularFileHash($file) === hash('sha256', $previous);
+        $stable = $step->current() && ($failure['stable'] ?? true);
+        $restored = $step->restore();
         $error = self::rejectionMessage($failure, $restored);
-        if (self::incompleteAnalysis($failure, $stable, $restored)) {
+        if (!$restored) {
+            return ['ok' => false, 'error' => $error, 'restoration_incomplete' => true];
+        }
+        if (!$stable || ($failure['phase'] === 'static-analysis' && $failure['result'] === null)) {
             return ['ok' => false, 'error' => $error];
         }
         return [
@@ -265,20 +267,12 @@ final readonly class ImplementLandingGate
             'diagnostic' => [
                 'schema' => 'milpa.authoring-diagnostic/v1', 'phase' => $failure['phase'],
                 'subject' => $this->target->relative, 'submitted_sha256' => $submitted,
-                'judged_sha256' => $failure['judged'] ?? $judged, 'restored_sha256' => hash('sha256', $previous),
+                'judged_sha256' => $failure['judged'] ?? $judged, 'restored_sha256' => $step->live->sha256(),
                 ...($failure['selector'] ?? []),
                 'stable_subject' => $stable, 'rolled_back' => $restored, 'result' => $failure['result'],
                 ...($failure['context'] ?? []),
             ],
         ];
-    }
-
-    /** A partial or unstable analyzer result carries an error message only.
-     * @param array<string,mixed> $failure
-     */
-    private static function incompleteAnalysis(array $failure, bool $stable, bool $restored): bool
-    {
-        return $failure['phase'] === 'static-analysis' && (!$restored || !$stable || $failure['result'] === null);
     }
 
     /** @param array<string,mixed> $failure */

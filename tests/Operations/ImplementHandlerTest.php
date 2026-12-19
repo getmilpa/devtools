@@ -506,10 +506,18 @@ final class ImplementHandlerTest extends TestCase
             $input = ['plugin' => 'Demo', 'class' => 'GreeterService', 'content' => $content];
             if ($mode !== null) {
                 $input['mode'] = $mode;
+            } else {
+                $input['replace_staging_sha256'] = hash_file('sha256', $this->staging());
             }
             $r = $this->handler()->handle($input);
             self::assertTrue($r['ok'], $r['error'] ?? '');
             self::assertSame($mode === null ? $content : $before, file_get_contents($this->archivo()));
+            if ($mode === null) {
+                self::assertSame('replaced', $r['staging_cleanup']['action']);
+                self::assertFileDoesNotExist($this->staging());
+                // Re-arm the same guarded replacement to prove that 8193 bytes preserve both files.
+                file_put_contents($this->staging(), 'previous stage');
+            }
             $stage = (string) file_get_contents($this->staging());
             self::assertSame(match ($mode) {
                 'start' => $content,
@@ -610,8 +618,12 @@ final class ImplementHandlerTest extends TestCase
         $fin = $h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'finish']);
 
         file_put_contents($this->archivo(), $this->cascaron());
-        $solo = $h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'content' => $falso]);
+        self::assertSame($falso, file_get_contents($this->staging()));
+        $solo = $h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'content' => $falso,
+            'replace_staging_sha256' => hash_file('sha256', $this->staging())]);
 
+        self::assertSame($falso, file_get_contents($this->staging()));
+        self::assertSame($this->cascaron(), file_get_contents($this->archivo()));
         self::assertFalse($fin['ok']);
         self::assertFalse($solo['ok']);
         self::assertStringContainsString('behavior', $fin['error']);

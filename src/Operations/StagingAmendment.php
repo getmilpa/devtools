@@ -59,9 +59,8 @@ final class StagingAmendment
     /**
      * Amend only a confined, existing staging file with the expected current bytes.
      *
-     * The lock coordinates amend calls on the opened inode. Recheck that inode and its bytes
-     * before atomic replacement. This is not a cross-writer transaction: callers must serialize
-     * start/append/finish and external writes, as the governed trial runtime already does.
+     * Direct callers use the same destination lock as every other writer. Acquire
+     * the additional inode lock second and keep it through atomic replacement.
      *
      * @param array<string, mixed> $input
      *
@@ -73,55 +72,30 @@ final class StagingAmendment
         if ($error !== null) {
             return ['ok' => false, 'error' => $error];
         }
-        $root = rtrim($root, '/');
-        $relative = substr($file, strlen($root) + 1);
-        $canonicalRoot = realpath($root);
-        if ($canonicalRoot === false || !str_starts_with($file, $root . '/')
-            || !preg_match('~^(?:src|tests)/Plugins/[A-Za-z_][A-Za-z0-9_]*/~', $relative)
-            || realpath($file) !== $canonicalRoot . '/' . $relative) {
-            return ['ok' => false, 'error' => 'amend requires a scaffold inside its plugin tree without symlink redirection'];
-        }
-        $staging = $file . ImplementHandler::STAGING_SUFFIX;
-        if (is_link($staging)) {
-            return ['ok' => false, 'error' => 'amend refuses a symlink staging file'];
-        }
-        if (!is_file($staging)) {
-            return ['ok' => false, 'error' => 'nothing to amend: no staged work; open it with mode=start first'];
-        }
-        $handle = @fopen($staging, 'rb');
-        if ($handle === false) {
-            return ['ok' => false, 'error' => 'could not read staging for amendment'];
-        }
-        try {
-            if (!flock($handle, LOCK_EX | LOCK_NB)) {
-                return ['ok' => false, 'error' => 'staging is busy; read its current bytes and hash after the other writer finishes'];
-            }
-            return self::amend($handle, $staging, $relative, $input);
-        } finally {
-            fclose($handle);
-        }
+        $target = ImplementStaging::forFile(rtrim($root, '/'), $file, $input['plugin'] ?? null);
+        return is_array($target) ? $target : VerifiedStagingLanding::run(
+            $target,
+            'amend',
+            $input,
+            static fn (VerifiedStagingLanding $step): array => self::amend($step, $input)
+        );
     }
 
-    /** Hold the lock until the original inode and bytes have been checked at the replacement point.
-     *
-     * @param resource            $handle
-     * @param array<string,mixed> $input
-     *
+    /** @param array<string,mixed> $input
      * @return array<string,mixed>
      */
-    private static function amend($handle, string $staging, string $relative, array $input): array
+    private static function amend(VerifiedStagingLanding $step, array $input): array
     {
-        $stat = fstat($handle);
-        $before = stream_get_contents($handle);
-        if ($stat === false || $before === false || !self::sameFile($staging, $stat)) {
-            return ['ok' => false, 'error' => 'staging changed identity or is linked; read its current state before amending'];
+        $staging = $step->lockForAmendment();
+        if ($staging === null) {
+            return ['ok' => false, 'error' => 'staging is busy or changed; read its current bytes and hash after the other writer finishes'];
         }
-        $digest = hash('sha256', $before);
+        $digest = $staging->sha256();
         if ($digest !== $input['expected_sha256']) {
             return ['ok' => false, 'error' => 'staging hash mismatch; read the current staging before rebuilding your edits',
                 'sha256' => $digest];
         }
-        $content = $before;
+        $content = $staging->bytes;
         foreach ($input['edits'] as $index => $edit) {
             $patch = self::patch($content, $edit, $index + 1);
             if (!$patch['ok']) {
@@ -129,8 +103,8 @@ final class StagingAmendment
             }
             $content = $patch['content'];
         }
-        $current = static fn (): bool => self::sameFile($staging, $stat) && rewind($handle) && stream_get_contents($handle) === $before;
-        if (!ImplementStaging::replace($staging, $content, $stat['mode'], $current)) {
+        $relative = $step->target->relative;
+        if (!$step->stage($content)) {
             return ['ok' => false, 'error' => 'could not replace staging; read the current candidate before retrying'];
         }
         return [
@@ -184,7 +158,7 @@ final class StagingAmendment
         // The counts above prove both positions in this immutable string.
         $start = strpos($content, $before) + strlen($before);
         $end = strpos($content, $after);
-        if ($end < $start) {
+        if ($end === false || $end < $start) {
             return ['ok' => false, 'error' => "edit #{$number} anchors are reversed; `before` must precede `after`"];
         }
 
@@ -205,7 +179,10 @@ final class StagingAmendment
     {
         ['start_line' => $start, 'end_line' => $end, 'replace' => $replacement] = $edit;
         $lines = preg_split('/(?<=\n)/', $content, -1, PREG_SPLIT_NO_EMPTY);
-        if ($lines === false || $end > count($lines)) {
+        if ($lines === false) {
+            return ['ok' => false, 'error' => "edit #{$number} could not read the staging lines"];
+        }
+        if ($end > count($lines)) {
             return ['ok' => false, 'error' => "edit #{$number} line range {$start}-{$end} exceeds CURRENT staging's "
                 . count($lines) . ' lines'];
         }
@@ -216,20 +193,5 @@ final class StagingAmendment
                 . $replacement
                 . implode('', array_slice($lines, $end)),
         ];
-    }
-
-    /**
-     * Refuse replacement, redirection or hardlinks to the opened regular staging inode.
-     *
-     * @phpstan-impure
-     *
-     * @param array<string|int, int> $opened
-     */
-    private static function sameFile(string $path, array $opened): bool
-    {
-        clearstatcache(true, $path);
-        $current = lstat($path);
-        return $current !== false && ($current['mode'] & 0o170000) === 0o100000
-            && $current['nlink'] === 1 && $current['dev'] === $opened['dev'] && $current['ino'] === $opened['ino'];
     }
 }

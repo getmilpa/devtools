@@ -145,7 +145,7 @@ final class ImplementHandler
         if (preg_match(self::CLASS_NAME_PATTERN, $class) !== 1) {
             return ['ok' => false, 'error' => "«{$class}» is not a class name — use a bare identifier or namespace-qualified class (e.g. <Subdir>\\<Class>), no paths"];
         }
-        if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $plugin) !== 1) {
+        if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) !== 1) {
             return ['ok' => false, 'error' => "«{$plugin}» is not a plugin directory name"];
         }
         if ($mode !== null && !\in_array($mode, self::MODES, true)) {
@@ -170,20 +170,15 @@ final class ImplementHandler
             return $target;
         }
         if ($mode === 'amend') {
-            return StagingAmendment::apply($root, $target->file, $input);
+            return StagingAmendment::apply($target->root, $target->file, $input);
         }
-        if ($mode !== null && $mode !== 'finish') {
-            return $target->write($mode, $content);
-        }
-
-        // Finish and inline content face exactly the same judge. A red assembly stays
-        // beside the scaffold so the author can repair it without losing earlier work.
-        $finish = $mode === 'finish';
-        $result = $this->gate($target)->land($finish ? (string) file_get_contents($target->part) : $content);
-        if ($finish && $result['ok']) {
-            @unlink($target->part);
-        }
-        return $result;
+        return VerifiedStagingLanding::run($target, $mode, $input, function (VerifiedStagingLanding $step) use ($target, $mode, $content): array {
+            return match ($mode) {
+                null => $this->gate($target)->land($content, $step),
+                'finish' => $this->gate($target)->land($step->stagedBytes(), $step),
+                default => $target->write($step, $mode, $content),
+            };
+        });
     }
 
     /** Each mode defines which bytes are obligatory and which ones would be silently ignored.
@@ -262,7 +257,7 @@ final class ImplementHandler
                     . self::MAX_INLINE_BYTES . '); split the edits into smaller calls'];
             }
         }
-        if (preg_match(self::CLASS_NAME_PATTERN, $class) !== 1 || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $plugin) !== 1) {
+        if (preg_match(self::CLASS_NAME_PATTERN, $class) !== 1 || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) !== 1) {
             return ['ok' => false, 'error' => 'plugin must be a bare identifier and class a bare or namespace-qualified identifier (e.g. <Subdir>\\<Class>), no paths'];
         }
         $root = rtrim($this->roots->resolve(), '/');
@@ -273,12 +268,14 @@ final class ImplementHandler
         if (is_array($target)) {
             return $target;
         }
-        $edited = EditPairs::apply((string) file_get_contents($target->file), $edits);
-        if (!$edited['ok']) {
-            return $edited;
-        }
-        $landed = $this->gate($target)->land($edited['content']);
-        return $landed['ok'] ? [...$landed, 'edits_applied' => $edited['edits_applied']] : $landed;
+        return VerifiedStagingLanding::run($target, 'edit', $input, function (VerifiedStagingLanding $step) use ($edits, $target): array {
+            $edited = EditPairs::apply($step->live->bytes, $edits);
+            if (!$edited['ok']) {
+                return $edited;
+            }
+            $landed = $this->gate($target)->land($edited['content'], $step);
+            return $landed['ok'] ? [...$landed, 'edits_applied' => $edited['edits_applied']] : $landed;
+        });
     }
 
     /**
@@ -306,7 +303,7 @@ final class ImplementHandler
      */
     public static function resolveScaffold(string $root, string $plugin, string $class): array
     {
-        if (preg_match(self::CLASS_NAME_PATTERN, $class) !== 1 || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $plugin) !== 1) {
+        if (preg_match(self::CLASS_NAME_PATTERN, $class) !== 1 || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) !== 1) {
             return ['file' => null, 'ambiguous' => []];
         }
 

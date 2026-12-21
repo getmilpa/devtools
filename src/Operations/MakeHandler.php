@@ -75,7 +75,7 @@ use Milpa\Plugin\Operations\PluginManagementPlugin;
  * written only if it booted. A refusal writes nothing and says why (`unwritten`, `house_boots`,
  * `reason`); a host with no witness writes as it always did.
  *
- * @phpstan-type MakeResult array<string, mixed>&array{ok: bool, files: list<array{path: string, action: string}>, verify: array{ok: bool, output: string}|null, guidance: string|null, postconditions?: array{ok: bool, checks: list<array{name: string, ok: bool, required: bool, detail: string}>, missing: list<string>}, incomplete?: bool, error?: string}
+ * @phpstan-type MakeResult array<string, mixed>&array{ok: bool, files: list<array{path: string, action: string}>, verify: array{ok: bool, output: string}|null, guidance: string|null, postconditions?: array{ok: bool, checks: list<array{name: string, ok: bool, required: bool, detail: string}>, missing: list<string>}, incomplete?: bool, error?: string, generated_test_warning?: array{code: string, file: string, sha256: string, message: string}}
  */
 final class MakeHandler
 {
@@ -416,12 +416,15 @@ final class MakeHandler
         // artefacto que parece terminado y no lo está. Se omite cuando se deshizo lo escrito: decirle a
         // alguien cómo seguir con archivos que ya no existen es mandarlo a un lugar vacío. Un
         // `incomplete` SÍ la conserva: ahí la guía es justo lo que falta por hacer.
+        $warning = $que === 'test' && !$ensayo && $verifyOk && isset($resultado->files[0])
+            ? TestGenerator::warning($resultado->files[0], $resultado->files[0]->path) : null;
         return array_replace([
             'ok' => $verifyOk && ($report?->ok() ?? true),
             'files' => $archivos,
             'verify' => $verify,
             'guidance' => $verifyOk ? $resultado->guidance : null,
         ] + $said, [
+            ...($warning === null ? [] : ['generated_test_warning' => $warning]),
             ...($surface === null ? [] : ['surface' => $surface]),
             ...($report === null ? [] : ['postconditions' => $report->toArray()]),
             ...($report?->ok() === false ? ['incomplete' => true] : []),

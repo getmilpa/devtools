@@ -73,7 +73,7 @@ final class ARedJudgeNamesTheScaffoldsItRunsOverTest extends TestCase
         self::assertSame(['GuardarCaja'], $r['diagnostic']['scaffolds']);
         self::assertStringContainsString('ListarCajasTest names GuardarCaja, and in this copy of the house it is still a scaffold', $r['error']);
         self::assertStringContainsString('its run() answers «not implemented»', $r['error']);
-        self::assertStringContainsString("1. implement plugin={$this->plugin} class=GuardarCaja, and promote it.", $r['error']);
+        self::assertStringContainsString("1. implement plugin={$this->plugin} class=GuardarCaja.", $r['error']);
         self::assertStringContainsString("2. Then send this same implement plugin={$this->plugin} class=ListarCajas again.", $r['error']);
         self::assertSame($before, (string) file_get_contents($this->operation('ListarCajas')), 'and the scaffold is back, byte for byte');
     }
@@ -136,7 +136,7 @@ final class ARedJudgeNamesTheScaffoldsItRunsOverTest extends TestCase
 
         self::assertSame(['BorrarCaja', 'GuardarCaja'], $r['diagnostic']['scaffolds']);
         self::assertStringContainsString('ListarCajasTest names BorrarCaja, GuardarCaja, and in this copy of the house they are still scaffolds', $r['error']);
-        self::assertStringContainsString("1. implement plugin={$this->plugin} class=BorrarCaja, and promote it; then the same for GuardarCaja.", $r['error']);
+        self::assertStringContainsString("1. implement plugin={$this->plugin} class=BorrarCaja; then the same for GuardarCaja.", $r['error']);
     }
 
     /** A judge reaches an operation by the name it declares too. */

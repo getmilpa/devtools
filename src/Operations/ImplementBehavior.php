@@ -6,7 +6,9 @@ declare(strict_types=1);
 
 namespace Milpa\DevTools\Operations;
 
+use Milpa\DevTools\Make\GenerationContext;
 use Milpa\DevTools\Make\Generators\OperationGenerator;
+use Milpa\DevTools\Make\Generators\TestGenerator;
 
 /** Exercise only the class's own test and preserve the selector identity for a failed judgment.
  *
@@ -38,14 +40,15 @@ final class ImplementBehavior
         $scaffolds = self::scaffoldsNamedBy($target->root, $target->plugin, $target->class, (string) file_get_contents($test));
         $verdict = implode("\n", $lines);
         $judge = basename($test, '.php');
+        $warning = str_contains($verdict, 'testDeclareWhatItMustDo')
+            ? TestGenerator::warning((new TestGenerator())->generate(new GenerationContext($target->plugin, $judge, [], $target->root))->files[0], $test)
+            : null;
         return [
             'phase' => 'behavior',
             'error' => 'refused: the class\'s own test judges this behavior red — ' . $judge . " said:\n"
                 . self::behaviorExcerpt($lines)
                 . self::overScaffolds($target->plugin, $target->class, $judge, $scaffolds)
-                . (str_contains($verdict, 'testDeclareWhatItMustDo')
-                    ? "\nHint: {$judge} still contains the untouched placeholder testDeclareWhatItMustDo; replace it with real assertions via implement before editing {$target->class}."
-                    : ''),
+                . ($warning === null ? '' : "\n" . $warning['message']),
             'judged' => $judged,
             'stable' => $judged === hash('sha256', $content) && $selector === hash_file('sha256', $test),
             'selector' => ['selector' => substr($test, strlen($target->root) + 1), 'selector_sha256' => $selector],
@@ -97,7 +100,7 @@ final class ImplementBehavior
         return "\n{$judge} names " . implode(', ', $scaffolds) . ', and in this copy of the house '
             . ($one ? 'it is still a scaffold: its run() answers' : 'they are still scaffolds: their run() answers')
             . " «not implemented», and no judge goes green over that. Whatever else this body needs, in this order:\n"
-            . "1. implement plugin={$plugin} class={$scaffolds[0]}, and promote it"
+            . "1. implement plugin={$plugin} class={$scaffolds[0]}"
             . ($one ? '.' : '; then the same for ' . implode(', ', \array_slice($scaffolds, 1)) . '.') . "\n"
             . "2. Then send this same implement plugin={$plugin} class={$class} again.";
     }

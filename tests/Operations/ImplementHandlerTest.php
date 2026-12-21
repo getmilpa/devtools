@@ -14,6 +14,8 @@ declare(strict_types=1);
 
 namespace Milpa\DevTools\Tests\Operations;
 
+use Milpa\DevTools\Make\GenerationContext;
+use Milpa\DevTools\Make\Generators\TestGenerator;
 use Milpa\DevTools\Operations\ImplementHandler;
 use Milpa\DevTools\Support\RootResolver;
 use PHPUnit\Framework\TestCase;
@@ -632,9 +634,7 @@ final class ImplementHandlerTest extends TestCase
     }
 
     /**
-     * A partial file is not valid PHP, so a partial landing PROVES nothing — and claims nothing:
-     * no `verified` key, no green a caller could quote. The work-protocol doctrine at the key
-     * level: only finish judges.
+     * Partial bytes are explicitly unverified. Only finish judges the whole file.
      */
     public function testStartAndAppendCarryNoVerificationClaims(): void
     {
@@ -643,13 +643,13 @@ final class ImplementHandlerTest extends TestCase
         $r = $h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'start',
             'content' => "<?php\n\ndeclare(strict_types=1);\n"]);
         self::assertTrue($r['ok'], $r['error'] ?? '');
-        self::assertArrayNotHasKey('verified', $r);
+        self::assertFalse($r['verified']);
         self::assertStringContainsString('nothing verified', $r['partial']);
 
         $r = $h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'append',
             'content' => "\n// one more section\n"]);
         self::assertTrue($r['ok'], $r['error'] ?? '');
-        self::assertArrayNotHasKey('verified', $r);
+        self::assertFalse($r['verified']);
         self::assertStringContainsString('nothing verified', $r['partial']);
         self::assertStringContainsString('finish', $r['partial']);
     }
@@ -730,7 +730,7 @@ final class ImplementHandlerTest extends TestCase
         self::assertSame($live, file_get_contents($this->staging()));
         self::assertSame(hash('sha256', $live), $reset['sha256']);
         self::assertSame(0o640, fileperms($this->staging()) & 0o777);
-        self::assertArrayNotHasKey('verified', $reset);
+        self::assertFalse($reset['verified']);
         self::assertStringContainsString('nothing verified', $reset['partial']);
         self::assertFileExists($this->staging(), 'reset must remain staged until finish');
 
@@ -837,7 +837,7 @@ final class ImplementHandlerTest extends TestCase
         $amend = $handler->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'amend',
             'expected_sha256' => $start['sha256'], 'edits' => [['find' => "'bye '", 'replace' => "'still wrong '"]]]);
         self::assertTrue($amend['ok']);
-        self::assertArrayNotHasKey('verified', $amend);
+        self::assertFalse($amend['verified']);
         self::assertSame($this->cascaron(), file_get_contents($this->archivo()));
         $finish = $handler->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'finish']);
         self::assertFalse($finish['ok']);
@@ -1019,7 +1019,7 @@ final class ImplementHandlerTest extends TestCase
      * A deep stack trace (such as `TestApp::boot()` failing during plugin boot) must NEVER push the
      * exception message or the `testDeclareWhatItMustDo` placeholder hint out of the refusal excerpt.
      */
-    public function testDeepBehaviorStackTracePreservesExceptionMessageAndPlaceholderHint(): void
+    public function testDeepBehaviorStackTracePreservesTheErrorWithoutMislabelingAReplacedJudge(): void
     {
         $this->conJuezConductual();
         $fakeOutput = implode("\n", [
@@ -1062,7 +1062,12 @@ final class ImplementHandlerTest extends TestCase
 
         self::assertFalse($result['ok']);
         self::assertStringContainsString('Service "Milpa\\Jobs\\JobStoreInterface" is not registered', $result['error']);
-        self::assertStringContainsString('untouched placeholder testDeclareWhatItMustDo', $result['error']);
+        self::assertStringNotContainsString('untouched placeholder', $result['error']);
+        $plan = (new TestGenerator())->generate(new GenerationContext('Demo', 'GreeterServiceTest', [], $this->raiz))->files[0];
+        file_put_contents($this->raiz . '/' . $plan->path, $plan->contents);
+        $red = $handler->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'content' => $this->contenidoValido()]);
+        self::assertFalse($red['ok']);
+        self::assertStringContainsString('untouched placeholder testDeclareWhatItMustDo', $red['error']);
         self::assertStringContainsString('Tests: 1, Assertions: 0, Errors: 1.', $result['error']);
     }
 }

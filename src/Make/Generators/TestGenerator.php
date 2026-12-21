@@ -54,6 +54,30 @@ final class TestGenerator implements GeneratorInterface
         return 'test';
     }
 
+    /**
+     * Compare the actual test with this generator's plan. A method name or
+     * PHPUnit failure alone cannot establish that the scaffold is intact.
+     *
+     * @return array{code: string, file: string, sha256: string, message: string}|null
+     *
+     * @internal
+     */
+    public static function warning(PlannedFile $plan, string $file): ?array
+    {
+        if (($file !== $plan->path && !str_ends_with($file, '/' . $plan->path))
+            || !str_contains($plan->contents, 'testDeclareWhatItMustDo') || !str_contains($plan->contents, 'self::fail(')
+            || is_link($file) || !is_file($file) || @file_get_contents($file) !== $plan->contents) {
+            return null;
+        }
+        return [
+            'code' => 'untouched_test_scaffold',
+            'file' => $plan->path,
+            'sha256' => hash('sha256', $plan->contents),
+            'message' => 'The generated test still fails by design. Replace the untouched placeholder testDeclareWhatItMustDo '
+                . 'and its self::fail with behavioral assertions before delivery.',
+        ];
+    }
+
     /** Renders the judge scaffold and points the next step at the REAL target — never a cycle. */
     public function generate(GenerationContext $context): GenerationResult
     {

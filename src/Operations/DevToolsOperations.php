@@ -259,7 +259,7 @@ final class DevToolsOperations implements CommandProvider
                 ),
                 description: 'Write the body of a class that make scaffolded, verified before it lands. '
                     . 'Inline content is capped (MAX_INLINE_BYTES = ' . ImplementHandler::MAX_INLINE_BYTES
-                    . ' bytes); over it, write in parts: '
+                    . ' bytes). For large files, write in parts, one small section at a time. '
                     . 'mode=start with the first section, mode=append per section, mode=finish to verify and judge. '
                     . 'Repair staging with mode=amend, or restore it from live PHP with mode=reset; '
                     . 'nothing live or verified yet',
@@ -284,8 +284,8 @@ final class DevToolsOperations implements CommandProvider
                             'enum' => ['start', 'append', 'amend', 'reset', 'finish'],
                             'description' => 'Omit to land the complete file in one call. To land in parts: start '
                                 . '(write the header and first section), append (each next section, verbatim), '
-                                . 'amend (exact, anchored or line-range edits to current staging by hash; promote before finish), '
-                                . 'reset (replace staging with an exact copy of live PHP; promote before editing), '
+                                . 'amend (exact, anchored or line-range edits to the draft by hash), '
+                                . 'reset (replace the draft with an exact copy of live PHP), '
                                 . 'finish (verify and judge the assembled file — only finish claims any green)',
                         ],
                         'replace_staging_sha256' => [
@@ -296,7 +296,7 @@ final class DevToolsOperations implements CommandProvider
                         'expected_sha256' => [
                             'type' => 'string',
                             'pattern' => '^[a-f0-9]{64}$',
-                            'description' => 'Required only for mode=amend: current staging SHA-256, returned by start/append/amend. '
+                            'description' => 'Required only for mode=amend: current staging SHA-256, returned by start/append/amend/reset. '
                                 . 'A stale hash refuses without writing; read the current staging before rebuilding edits',
                         ],
                         'edits' => [

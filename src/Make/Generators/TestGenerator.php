@@ -225,8 +225,7 @@ PHP;
 
 PHP;
         }
-        sort($uses);
-        $uses = implode("\n", array_map(static fn (string $class): string => "use {$class};", $uses));
+        $uses = self::imports($uses);
         $input = implode(', ', $operation['input']);
         $hands = implode(', ', $operation['hands']);
         $optional = $operation['optional'] === [] ? '' : "        // Left out of that call because it is optional: " . implode(', ', $operation['optional']) . ".\n";
@@ -309,8 +308,7 @@ PHP;
             $props[] = "    /** @var RepositoryInterface<{$entity}> */\n    private RepositoryInterface \${$prop};";
             $setupLines[] = "        \$this->{$prop} = new InMemoryRepository({$entity}::class);";
         }
-        sort($uses);
-        $usesBlock = implode("\n", array_map(static fn (string $class): string => "use {$class};", $uses));
+        $usesBlock = self::imports($uses);
         $propsBlock = implode("\n\n", $props);
         $setupBlock = implode("\n", $setupLines);
         $entityList = implode(', ', $entities);
@@ -371,8 +369,7 @@ PHP;
             'Milpa\\Testing\\TestApp',
             'PHPUnit\\Framework\\TestCase',
         ];
-        sort($uses);
-        $usesBlock = implode("\n", array_map(static fn (string $class): string => "use {$class};", $uses));
+        $usesBlock = self::imports($uses);
 
         $contents = <<<PHP
 <?php
@@ -423,36 +420,26 @@ PHP;
         ];
     }
 
-    /**
-     * Checks purely from files on disk (without autoloading) whether `milpa/testing` is installed or required in `$root`.
-     */
+    /** @param list<string> $classes */
+    private static function imports(array $classes): string
+    {
+        sort($classes);
+        return implode("\n", array_map(static fn (string $class): string => "use {$class};", $classes));
+    }
+
+    /** Only the installed package list and the two dependency sections count. */
     private function hasTestingPackage(string $root): bool
     {
         $root = rtrim($root, '/');
         $installed = $root . '/vendor/composer/installed.json';
-        if (is_file($installed)) {
-            $json = json_decode((string) file_get_contents($installed), true);
-            $packages = \is_array($json) && \is_array($json['packages'] ?? null) ? $json['packages'] : [];
-            foreach ($packages as $pkg) {
-                if (\is_array($pkg) && ($pkg['name'] ?? null) === 'milpa/testing') {
-                    return true;
-                }
-            }
+        $packages = is_file($installed) ? (json_decode((string) file_get_contents($installed), true)['packages'] ?? []) : [];
+        if (is_array($packages) && in_array('milpa/testing', array_column($packages, 'name'), true)) {
+            return true;
         }
-
         $composer = $root . '/composer.json';
-        if (is_file($composer)) {
-            $manifest = json_decode((string) file_get_contents($composer), true);
-            if (\is_array($manifest)) {
-                foreach (['require', 'require-dev'] as $section) {
-                    if (\is_array($manifest[$section] ?? null) && \array_key_exists('milpa/testing', $manifest[$section])) {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        return false;
+        $manifest = is_file($composer) ? json_decode((string) file_get_contents($composer), true) : null;
+        return (is_array($manifest['require'] ?? null) && array_key_exists('milpa/testing', $manifest['require']))
+            || (is_array($manifest['require-dev'] ?? null) && array_key_exists('milpa/testing', $manifest['require-dev']));
     }
 
     /**
@@ -466,10 +453,7 @@ PHP;
      */
     private function judgeAndTarget(string $name): array
     {
-        $target = $name;
-        if ($name !== 'Test' && str_ends_with($name, 'Test')) {
-            $target = substr($name, 0, -\strlen('Test'));
-        }
+        $target = $name !== 'Test' && str_ends_with($name, 'Test') ? substr($name, 0, -4) : $name;
 
         return [$target . 'Test', $target];
     }

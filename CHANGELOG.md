@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.55.5](https://github.com/getmilpa/devtools/compare/v0.55.4...v0.55.5) (2026-12-21)
+
+
+### Bug Fixes
+
+* **devtools:** report draft facts and flag untouched test stubs ([#214](https://github.com/getmilpa/devtools/issues/214)) ([160122d](https://github.com/getmilpa/devtools/commit/160122dc7fd99cf5a505c4a62509d5df91a38b96))
+
 ## [0.55.4](https://github.com/getmilpa/devtools/compare/v0.55.3...v0.55.4) (2026-12-19)
 
 ### Bug Fixes

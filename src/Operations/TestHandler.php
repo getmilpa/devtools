@@ -114,7 +114,7 @@ final class TestHandler
             // A test only a COPY of the house holds is code nobody applied: it runs in its trial, confined, never here as
             // the house process with the house's environment and files (greenhouse decisions/0632).
             if (SourcePath::inACopy($absoluta, $root)) {
-                return $this->falla("«path» is a test only a copy of the house holds — «{$ruta}» runs in its trial, or once it is promoted");
+                return $this->falla("«path» is a test only a copy of the house holds — «{$ruta}» runs in its trial");
             }
             // A path that is, by identity, one of the house's secret files (an operator hardlink under tests/) is
             // not run: the same rule the readers ask ({@see SecretFiles}, greenhouse decisions/0618, F3).

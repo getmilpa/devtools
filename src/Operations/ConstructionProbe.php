@@ -170,15 +170,15 @@ final class ConstructionProbe
             $entity = \count($entities) === 1 ? $entities[0] : '<Entity>';
             $byEntity = \Milpa\DevTools\Make\Generators\OperationGenerator::entry($fqcn, $namespace . '\\Entities\\' . $entity);
             if ($entities === []) {
-                $steps[] = "Scaffold the entity it stores — make what=entity plugin={$plugin} name=<Entity> fields=… — and promote it.";
+                $steps[] = "Scaffold the entity it stores — make what=entity plugin={$plugin} name=<Entity> fields=….";
             }
             $steps[] = str_contains($source, $byClass)
-                ? "Make its entry say which entity — edit plugin={$plugin} class={$plugin} with one {find, replace} pair, and promote it:\n   find: {$byClass}\n   replace: {$byEntity}"
+                ? "Make its entry say which entity — edit plugin={$plugin} class={$plugin} with one {find, replace} pair:\n   find: {$byClass}\n   replace: {$byEntity}"
                 : "Make the entry that lists it in operations() of {$plugin} resolve " . self::REPOSITORY . " to its entity's repository — the resolver `make` writes is:\n   {$byEntity}";
         }
         foreach ($others as $type) {
             $steps[] = "Register «{$type}» in boot() of {$plugin} — \$this->container->registerService(\\" . ltrim($type, '\\')
-                . '::class, <how it is built>); — or take a concrete class the container can build; and promote it.';
+                . '::class, <how it is built>); — or take a concrete class the container can build.';
         }
         $steps[] = $again;
 

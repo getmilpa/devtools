@@ -100,35 +100,24 @@ final readonly class ImplementStaging
         if (!$step->stage($bytes)) {
             return ['ok' => false, 'error' => "could not {$mode} staging beside {$this->relative}"];
         }
-        if ($mode === 'reset') {
-            return $this->partial(
-                hash('sha256', $bytes),
-                'reset staging to an exact copy of live PHP — nothing verified, nothing judged; '
-                . 'live PHP is untouched. Apply this staged change through the host promotion flow, '
-                . 'then mode=amend can make bounded edits and mode=finish verifies and judges them.'
-            );
-        }
-        return $this->partial(hash('sha256', $bytes), $mode === 'start'
-            ? 'started (staged, nothing live) — nothing verified, nothing judged: a partial file '
-                . 'is not valid PHP, and the live scaffold stays untouched. Send each next section with '
-                . 'mode=append (each at or below ' . ImplementHandler::MAX_INLINE_BYTES
-                . ' bytes), then mode=finish to verify, judge, and publish.'
-            : 'appended verbatim to staging — nothing verified, nothing judged, live scaffold '
-                . 'untouched. More sections go through mode=append; mode=finish verifies, judges, and '
-                . 'publishes the assembled file.');
+        return $this->partial($mode, $bytes);
     }
 
-    /** No verification key can be quoted from a partial result.
-     * @return array<string,mixed>
+    /** Report local evidence only. The host owns the trial state (0661).
+     * @return array<string, mixed>
      */
-    private function partial(string $sha, string $note): array
+    public function partial(string $phase, string $bytes): array
     {
         return [
             'ok' => true,
             'file' => $this->relative,
             'staging' => $this->relative . ImplementHandler::STAGING_SUFFIX,
-            'sha256' => $sha,
-            'partial' => $note,
+            'sha256' => hash('sha256', $bytes),
+            'staged' => true,
+            'verified' => false,
+            'phase' => $phase,
+            'max_inline_bytes' => ImplementHandler::MAX_INLINE_BYTES,
+            'partial' => 'Draft only, nothing verified. Live PHP is unchanged. Only finish judges the assembled file.',
         ];
     }
 }

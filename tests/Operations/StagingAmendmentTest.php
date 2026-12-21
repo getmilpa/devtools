@@ -62,7 +62,7 @@ final class StagingAmendmentTest extends TestCase
         self::assertSame(2, $result['edits_applied']);
         self::assertSame('src/Plugins/Demo/Services/Demo.php.milpa-part', $result['staging']);
         self::assertSame(0o640, fileperms($this->staging) & 0o777);
-        self::assertArrayNotHasKey('verified', $result);
+        self::assertFalse($result['verified']);
         self::assertArrayNotHasKey('diagnostic', $result);
         self::assertStringContainsString('nothing verified', $result['partial']);
         self::assertFalse($this->handler->handle($args)['ok'], 'Reusing the old hash must refuse.');
@@ -86,7 +86,7 @@ final class StagingAmendmentTest extends TestCase
         self::assertTrue($result['ok'], $result['error'] ?? '');
         self::assertSame('prefix /* START */ bounded replacement /* END */ finished', file_get_contents($this->staging));
         self::assertSame(2, $result['edits_applied']);
-        self::assertArrayNotHasKey('verified', $result);
+        self::assertFalse($result['verified']);
         self::assertSame('<?php // active scaffold', file_get_contents($this->file));
     }
 
@@ -144,7 +144,9 @@ final class StagingAmendmentTest extends TestCase
         yield 'no scaffold' => [['class' => 'Absent'], 'no scaffold'];
     }
 
-    /** A refusal must preserve both artifacts, including when an earlier pair would succeed. */
+    /** A refusal must preserve both artifacts, including when an earlier pair would succeed.
+     * @param array<string, mixed> $overrides
+     */
     #[DataProvider('refusals')]
     public function testRefusedAmendmentsLeaveBothFilesIntact(array $overrides, string $error): void
     {
@@ -234,7 +236,8 @@ final class StagingAmendmentTest extends TestCase
     public function testBusyStagingRefusesWithoutWriting(): void
     {
         $handle = fopen($this->staging, 'rb');
-        flock($handle, LOCK_EX);
+        self::assertIsResource($handle);
+        self::assertTrue(flock($handle, LOCK_EX));
         try {
             $result = $this->handler->handle($this->arguments());
             self::assertFalse($result['ok']);

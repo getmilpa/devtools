@@ -103,19 +103,12 @@ final class StagingAmendment
             }
             $content = $patch['content'];
         }
-        $relative = $step->target->relative;
         if (!$step->stage($content)) {
             return ['ok' => false, 'error' => 'could not replace staging; read the current candidate before retrying'];
         }
-        return [
-            'ok' => true,
-            'file' => $relative,
-            'staging' => $relative . ImplementHandler::STAGING_SUFFIX,
+        return $step->target->partial('amend', $content) + [
             'before_sha256' => $digest,
-            'sha256' => hash('sha256', $content),
             'edits_applied' => count($input['edits']),
-            'partial' => 'amended staging only — nothing verified, nothing judged; live PHP is untouched. '
-                . 'Apply this staged change through the host promotion flow, then mode=finish verifies and judges it.',
         ];
     }
 

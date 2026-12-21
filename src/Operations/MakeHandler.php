@@ -74,6 +74,8 @@ use Milpa\Plugin\Operations\PluginManagementPlugin;
  * `plugins.register` asks): the house is booted in a copy with the files written, and the live tree is
  * written only if it booted. A refusal writes nothing and says why (`unwritten`, `house_boots`,
  * `reason`); a host with no witness writes as it always did.
+ *
+ * @phpstan-type MakeResult array<string, mixed>&array{ok: bool, files: list<array{path: string, action: string}>, verify: array{ok: bool, output: string}|null, guidance: string|null, postconditions?: array{ok: bool, checks: list<array{name: string, ok: bool, required: bool, detail: string}>, missing: list<string>}, incomplete?: bool, error?: string, generated_test_warning?: array{code: string, file: string, sha256: string, message: string}}
  */
 final class MakeHandler
 {
@@ -156,7 +158,7 @@ final class MakeHandler
      * The witness speaks in the answer too: `house_boots` after a write it let through; with a refusal, `unwritten`
      * (or `rolled_back`), `house_boots` and `reason` — every file's action then says which (decisions/0527).
      *
-     * @return array<string, mixed>&array{ok: bool, files: list<array{path: string, action: string}>, verify: array{ok: bool, output: string}|null, guidance: string|null, postconditions?: array{ok: bool, checks: list<array{name: string, ok: bool, required: bool, detail: string}>, missing: list<string>}, incomplete?: bool, error?: string}
+     * @return MakeResult
      */
     public function handle(array $input): array
     {
@@ -266,46 +268,16 @@ final class MakeHandler
             }
         }
 
-        $contexto = new GenerationContext($plugin, $nombre, [
-            'fields' => $input['fields'] ?? null,
-            'route' => $input['route'] ?? null,
-            // Los generadores de runtime leen `path` donde los de legacy leen `route` — el mismo
-            // concepto con dos nombres, de cuando cada sabor se escribió por su lado. Quien pasa
-            // `route` en una app de runtime merece que se le haga caso en vez de que se le ignore en
-            // silencio, así que uno cae en el otro.
-            'path' => $input['path'] ?? $input['route'] ?? null,
-            'methods' => $input['methods'] ?? null,
-            'table' => $input['table'] ?? null,
-            // THE DECLARED VISIBILITY, forwarded. It travelled no further than the schema at first:
-            // the generator read it, the unit tests built their context by hand and passed, and the
-            // CLI path produced a controller that withheld nothing. A generator option that this
-            // whitelist does not name is an option that does not exist (greenhouse decisions/0460).
-            'public-when' => $input['public_when'] ?? null,
-            'flavor' => $input['flavor'] ?? null,
-            'provides' => $input['provides'] ?? null,
-            'requires' => $input['requires'] ?? null,
-            'interface' => $input['interface'] ?? null,
-            'needs' => $input['needs'] ?? null,
-            'tool-name' => $input['tool_name'] ?? null,
-            'description' => $input['description'] ?? null,
-            // What an operation declares about itself (greenhouse decisions/0591): its name, and that it only reads.
-            'operation' => $input['operation'] ?? null,
-            'reads' => $input['reads'] ?? null,
-            'entity' => $input['entity'] ?? null,
-            // `force` NO viaja, y es a propósito.
-            //
-            // Los generadores compuestos lo leen para otra cosa: reinsertar en un marcador que ya
-            // tiene el fragmento. `MarkerInserter` es idempotente por defecto —compara contra la forma
-            // ya indentada y no repite—, y forzarlo sólo sirve para duplicar. Pasar el mismo `--force`
-            // de la guarda de escritura los ataba: rehacer una entity con `--force` dejaba el plugin
-            // registrando el mismo servicio dos veces, sin que nadie lo pidiera. Medido: cuatro
-            // `registerService` donde había dos.
-            //
-            // Así que este átomo alcanza cinco de las seis opciones de los generadores y deja ésta
-            // fuera. No es un olvido de los que este handler acaba de arreglar: es que sobrescribir un
-            // archivo y duplicar una inserción son dos intenciones, y la segunda no tiene caso de uso
-            // que valga romper la primera.
-        ], $root);
+        // Forward only declared generator options (0460, 0591). Runtime path falls back
+        // to route. Force belongs to WriteGuard alone: forwarding it to a generator
+        // could duplicate an existing insertion even when the file may be overwritten.
+        $options = ['fields', 'route', 'path', 'methods', 'table', 'public-when', 'flavor', 'provides',
+            'requires', 'interface', 'needs', 'tool-name', 'description', 'operation', 'reads', 'entity'];
+        $values = array_map(
+            static fn (string $key): mixed => $input[str_replace('-', '_', $key)] ?? ($key === 'path' ? ($input['route'] ?? null) : null),
+            $options
+        );
+        $contexto = new GenerationContext($plugin, $nombre, array_combine($options, $values), $root);
 
         $ensayo = ($input['dry_run'] ?? false) === true;
         $forzar = ($input['force'] ?? false) === true;
@@ -431,20 +403,9 @@ final class MakeHandler
         // son válidos, sólo les falta el cableado, así que borrarlos sería castigar al que casi llegó—.
         // Corre bajo la misma compuerta que el verify: `dry_run` y `no_verify` la saltan, porque quien
         // pidió no verificar pidió no verificar.
-        $postcondiciones = null;
-        $incompleto = false;
-        if (
-            $verifyOk
-            && !$ensayo
-            && ($input['no_verify'] ?? false) !== true
-            && ($que === 'crud' || $que === 'entity' || $que === 'resource' || $que === 'operation')
-        ) {
-            $reporte = (new PostconditionVerifier())->verify($que, $contexto, $resultado->flavor ?? Flavor::Runtime);
-            $postcondiciones = $reporte->toArray();
-            $incompleto = !$reporte->ok();
-        }
-
-        $ok = $verifyOk && !$incompleto;
+        $report = $verifyOk && !$ensayo && ($input['no_verify'] ?? false) !== true
+            && in_array($que, ['crud', 'entity', 'resource', 'operation'], true)
+            ? (new PostconditionVerifier())->verify($que, $contexto, $resultado->flavor ?? Flavor::Runtime) : null;
 
         // La GUÍA sí llega a quien llamó.
         //
@@ -455,20 +416,19 @@ final class MakeHandler
         // artefacto que parece terminado y no lo está. Se omite cuando se deshizo lo escrito: decirle a
         // alguien cómo seguir con archivos que ya no existen es mandarlo a un lugar vacío. Un
         // `incomplete` SÍ la conserva: ahí la guía es justo lo que falta por hacer.
-        $guia = $verifyOk ? $resultado->guidance : null;
-
-        $salida = ['ok' => $ok, 'files' => $archivos, 'verify' => $verify, 'guidance' => $guia] + $said;
-        if ($surface !== null) {
-            $salida['surface'] = $surface;
-        }
-        if ($postcondiciones !== null) {
-            $salida['postconditions'] = $postcondiciones;
-        }
-        if ($incompleto) {
-            $salida['incomplete'] = true;
-        }
-
-        return $salida;
+        $warning = $que === 'test' && !$ensayo && $verifyOk && isset($resultado->files[0])
+            ? TestGenerator::warning($resultado->files[0], $resultado->files[0]->path) : null;
+        return array_replace([
+            'ok' => $verifyOk && ($report?->ok() ?? true),
+            'files' => $archivos,
+            'verify' => $verify,
+            'guidance' => $verifyOk ? $resultado->guidance : null,
+        ] + $said, [
+            ...($warning === null ? [] : ['generated_test_warning' => $warning]),
+            ...($surface === null ? [] : ['surface' => $surface]),
+            ...($report === null ? [] : ['postconditions' => $report->toArray()]),
+            ...($report?->ok() === false ? ['incomplete' => true] : []),
+        ]);
     }
 
     /**
@@ -478,7 +438,7 @@ final class MakeHandler
      *
      * @param array<string, mixed> $input
      *
-     * @return array<string, mixed>
+     * @return MakeResult
      */
     private function page(array $input, string $root, string $plugin, string $screen, ?string $route): array
     {

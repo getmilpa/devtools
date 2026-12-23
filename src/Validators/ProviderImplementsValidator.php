@@ -23,7 +23,7 @@ namespace Milpa\DevTools\Validators;
  * Requires the host's Composer autoloader to already be active (it reflects real, loaded types), so
  * an unresolved FQCN surfaces as a violation rather than a fatal.
  *
- * Ported 1:1 from `scripts/library/validate-provider-implements.php` (B5 / T013).
+ * Originally ported from `scripts/library/validate-provider-implements.php` (B5 / T013).
  */
 final class ProviderImplementsValidator
 {
@@ -34,8 +34,6 @@ final class ProviderImplementsValidator
      */
     public function validate(array $manifestFiles): ProviderImplementsResult
     {
-        $typeExists = static fn (string $fqcn): bool => interface_exists($fqcn) || class_exists($fqcn) || trait_exists($fqcn);
-
         $violations = [];
         $checked = 0;
 
@@ -50,47 +48,60 @@ final class ProviderImplementsValidator
                 continue;
             }
 
-            $records = $manifest['capabilities']['provides'] ?? [];
-            if (is_array($records)) {
-                foreach ($records as $record) {
-                    if (!is_array($record)) {
-                        continue;
-                    }
-                    $interface = is_string($record['interface'] ?? null) ? ltrim($record['interface'], '\\') : null;
-                    $service = is_string($record['service'] ?? null) ? ltrim($record['service'], '\\') : null;
-                    if ($interface === null || $service === null) {
-                        continue;
-                    }
-
-                    $checked++;
-                    if (!$typeExists($interface)) {
-                        $violations[] = "{$file}: interface does not autoload — {$interface}";
-                        continue;
-                    }
-                    if (!class_exists($service)) {
-                        $violations[] = "{$file}: service does not autoload — {$service}";
-                        continue;
-                    }
-                    if (!is_a($service, $interface, true)) {
-                        $violations[] = "{$file}: {$service} does not implement {$interface}";
-                    }
-                }
-            }
-
-            $legacy = $manifest['contracts']['provides'] ?? [];
-            if (is_array($legacy)) {
-                foreach ($legacy as $fqcn) {
-                    if (!is_string($fqcn)) {
-                        continue;
-                    }
-                    $checked++;
-                    if (!$typeExists(ltrim($fqcn, '\\'))) {
-                        $violations[] = "{$file}: declared provider interface does not autoload — {$fqcn}";
-                    }
+            foreach (self::providers($manifest) as [$name, $service]) {
+                ++$checked;
+                $failure = self::failure($name, $service);
+                if ($failure !== null) {
+                    $violations[] = "{$file}: {$failure}";
                 }
             }
         }
 
         return new ProviderImplementsResult($checked, $violations);
+    }
+
+    /** Check the declared type first, then its implementation if one was specified. */
+    private static function failure(string $name, ?string $service): ?string
+    {
+        $interface = ltrim($name, '\\');
+        $exists = interface_exists($interface) || class_exists($interface) || trait_exists($interface);
+
+        return match (true) {
+            !$exists => $service === null
+                ? "declared provider interface does not autoload — {$name}"
+                : "interface does not autoload — {$interface}",
+            $service === null => null,
+            !class_exists($service) => "service does not autoload — {$service}",
+            !is_a($service, $interface, true) => "{$service} does not implement {$interface}",
+            default => null,
+        };
+    }
+
+    /**
+     * Shape diagnostics belong to PluginManifestValidator. Count only complete pairs
+     * and legacy names, preserving the original spelling of a legacy declaration.
+     *
+     * @param array<mixed> $manifest
+     *
+     * @return iterable<array{string, ?string}>
+     */
+    private static function providers(array $manifest): iterable
+    {
+        foreach (self::entries($manifest['capabilities'] ?? null) as $record) {
+            if (is_string($record['interface'] ?? null) && is_string($record['service'] ?? null)) {
+                yield [$record['interface'], ltrim($record['service'], '\\')];
+            }
+        }
+        foreach (self::entries($manifest['contracts'] ?? null) as $name) {
+            if (is_string($name)) {
+                yield [$name, null];
+            }
+        }
+    }
+
+    /** @return array<mixed> */
+    private static function entries(mixed $group): array
+    {
+        return is_array($group['provides'] ?? null) ? $group['provides'] : [];
     }
 }

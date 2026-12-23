@@ -124,98 +124,46 @@ final class PostconditionVerifier
      */
     public function verify(string $kind, GenerationContext $context, Flavor $flavor): PostconditionReport
     {
-        if ($kind === 'operation') {
-            return $this->verifyOperation($context);
-        }
-        if ($kind !== 'entity' && $kind !== 'crud' && $kind !== 'resource') {
-            return new PostconditionReport([]);
-        }
-
-        if ($flavor === Flavor::Legacy) {
-            return new PostconditionReport([$this->legacyEntityFile($context)]);
-        }
-
-        return match ($kind) {
-            'crud' => $this->verifyCrud($context),
-            'resource' => $this->verifyResource($context),
-            default => $this->verifyEntity($context),
+        return match (true) {
+            $kind === 'operation' => $this->verifyOperation($context),
+            !\in_array($kind, ['entity', 'crud', 'resource'], true) => new PostconditionReport([]),
+            $flavor === Flavor::Legacy => new PostconditionReport([$this->legacyEntityFile($context)]),
+            default => $this->verifyRuntime($kind, $context),
         };
     }
 
     /**
-     * Checks a runtime `make:entity`: the entity file, every enum a field referenced, and that the
-     * entity actually reached a booting repository registration in its plugin.
+     * Runtime scaffolds build on the same entity. Keep the report in dependency order.
+     * The generated files come first, then field declarations, container registrations,
+     * the five CRUD routes with their access checks and finally plugin activation.
+     *
+     * A resource also generates a service and a behavioral judge. Each relation which became
+     * a scalar id needs its own advisory check in the same order as the field declaration.
      */
-    private function verifyEntity(GenerationContext $context): PostconditionReport
+    private function verifyRuntime(string $kind, GenerationContext $context): PostconditionReport
     {
-        [$appNamespace, $appDir] = $this->appLayout($context->root);
+        [$namespace, $dir] = $this->appLayout($context->root);
+        $routed = $kind !== 'entity';
+        $resource = $kind === 'resource';
+        $fields = $this->fields($context);
+        $plugin = $this->pluginDir($context, $dir);
 
-        $checks = [$this->entityFile($context, $appDir)];
-        foreach ($this->enumChecks($context, $appDir) as $check) {
-            $checks[] = $check;
-        }
-        $checks[] = $this->repositoryRegistered($context, $appDir);
-        $checks[] = $this->pluginRegistered($context, $appNamespace, $appDir);
-
-        return new PostconditionReport($checks);
-    }
-
-    /**
-     * Checks a runtime `make:crud`: the entity and controller files, every referenced enum, the
-     * repository AND controller registrations, and that all five REST routes were declared.
-     */
-    private function verifyCrud(GenerationContext $context): PostconditionReport
-    {
-        [$appNamespace, $appDir] = $this->appLayout($context->root);
-
-        $checks = [
-            $this->entityFile($context, $appDir),
-            $this->controllerFile($context, $appDir),
-        ];
-        foreach ($this->enumChecks($context, $appDir) as $check) {
-            $checks[] = $check;
-        }
-        $checks[] = $this->repositoryRegistered($context, $appDir);
-        $checks[] = $this->controllerRegistered($context, $appDir);
-        $checks[] = $this->routesDeclared($context, $appDir);
-        $checks[] = $this->writesAreGated($context, $appDir);
-        $checks[] = $this->readsAreBounded($context, $appDir);
-        $checks[] = $this->pluginRegistered($context, $appNamespace, $appDir);
-
-        return new PostconditionReport($checks);
-    }
-
-    /**
-     * Checks a runtime `make:resource`: every `make:crud` consequence PLUS the service class and its
-     * registration, the behavioral judge's file, and one ADVISORY check per `belongsTo` relation the
-     * `--fields` DSL declared — the degradation to a scalar id column is deliberate (the runtime
-     * convention has no relation concept) but it must be NAMED in the verdict, never silent.
-     */
-    private function verifyResource(GenerationContext $context): PostconditionReport
-    {
-        [$appNamespace, $appDir] = $this->appLayout($context->root);
-
-        $checks = [
-            $this->entityFile($context, $appDir),
-            $this->controllerFile($context, $appDir),
-            $this->serviceFile($context, $appDir),
-            $this->testFile($context),
-        ];
-        foreach ($this->enumChecks($context, $appDir) as $check) {
-            $checks[] = $check;
-        }
-        foreach ($this->relationChecks($context) as $check) {
-            $checks[] = $check;
-        }
-        $checks[] = $this->repositoryRegistered($context, $appDir);
-        $checks[] = $this->controllerRegistered($context, $appDir);
-        $checks[] = $this->serviceRegistered($context, $appDir);
-        $checks[] = $this->routesDeclared($context, $appDir);
-        $checks[] = $this->writesAreGated($context, $appDir);
-        $checks[] = $this->readsAreBounded($context, $appDir);
-        $checks[] = $this->pluginRegistered($context, $appNamespace, $appDir);
-
-        return new PostconditionReport($checks);
+        return new PostconditionReport([
+            self::classFile(self::ENTITY_FILE, 'entity', "{$plugin}/Entities/{$context->name}.php"),
+            ...($routed ? [self::classFile(self::CONTROLLER_FILE, 'controller', "{$plugin}/Controllers/{$context->name}Controller.php")] : []),
+            ...($resource ? [self::classFile(self::SERVICE_FILE, 'service', "{$plugin}/Services/{$context->name}Service.php"), $this->testFile($context)] : []),
+            ...$this->enumChecks($context, $dir, $fields),
+            ...($resource ? $this->relationChecks($fields) : []),
+            $this->registration($context, $dir, self::REPOSITORY_REGISTERED),
+            ...($routed ? [$this->registration($context, $dir, self::CONTROLLER_REGISTERED)] : []),
+            ...($resource ? [$this->registration($context, $dir, self::SERVICE_REGISTERED)] : []),
+            ...($routed ? [
+                $this->routesDeclared($context, $dir),
+                $this->writesAreGated($context, $dir),
+                $this->readsAreBounded($context, $dir),
+            ] : []),
+            $this->pluginRegistered($context, $namespace, $dir),
+        ]);
     }
 
     /**
@@ -248,17 +196,6 @@ final class PostconditionVerifier
         ]);
     }
 
-    /** The `<Name>Service` class file the resource run promised, checked on disk. */
-    private function serviceFile(GenerationContext $context, string $appDir): PostconditionCheck
-    {
-        $path = $this->pluginDir($context, $appDir) . '/Services/' . $context->name . 'Service.php';
-
-        return new PostconditionCheck(
-            self::SERVICE_FILE,
-            is_file($path),
-            is_file($path) ? "service written at {$path}" : "service file missing: {$path}",
-        );
-    }
 
     /** The behavioral judge the resource run promised — `tests/Plugins/<Plugin>/<Name>Test.php` under the app root. */
     private function testFile(GenerationContext $context): PostconditionCheck
@@ -274,23 +211,20 @@ final class PostconditionVerifier
         );
     }
 
-    /** Whether the `<Name>Service` was registered into the container in the wiring plugin. */
-    private function serviceRegistered(GenerationContext $context, string $appDir): PostconditionCheck
+    /**
+     * Read the generator's field declarations once for both enum and relation checks.
+     * Generation already rejected malformed input. A later check on its own cannot infer
+     * an enum or a relation from an unparseable field list.
+     *
+     * @return list<FieldSpec>
+     */
+    private function fields(GenerationContext $context): array
     {
-        $source = $this->pluginSource($context, $appDir);
-        $needle = $context->name . 'Service::class';
-        $ok = $source !== null && str_contains($source, $needle);
-        $pluginPath = $this->pluginPath($context, $appDir);
-
-        return new PostconditionCheck(
-            self::SERVICE_REGISTERED,
-            $ok,
-            $ok
-                ? "{$context->name}Service registered in {$pluginPath}"
-                : "{$context->name}Service is NOT registered — register it in the plugin's boot() "
-                    . '(or add a // {coa:services} marker so make can wire it)'
-                    . $this->autoWireObstacle($context, $appDir),
-        );
+        try {
+            return $this->parser->parse($context->option('fields') ?? '');
+        } catch (\InvalidArgumentException) {
+            return [];
+        }
     }
 
     /**
@@ -299,16 +233,12 @@ final class PostconditionVerifier
      * the generator used ({@see ResourceGenerator::relationColumn()}), so report and emission cannot
      * drift apart.
      *
+     * @param list<FieldSpec> $fields
+     *
      * @return list<PostconditionCheck>
      */
-    private function relationChecks(GenerationContext $context): array
+    private function relationChecks(array $fields): array
     {
-        try {
-            $fields = $this->parser->parse($context->option('fields') ?? '');
-        } catch (\InvalidArgumentException) {
-            return [];
-        }
-
         $checks = [];
         foreach ($fields as $field) {
             if ($field->kind !== 'belongsTo') {
@@ -347,29 +277,7 @@ final class PostconditionVerifier
             : '; ' . $this->pluginPath($context, $appDir) . ' could not be auto-wired: ' . $reason;
     }
 
-    /** The entity class file the run promised, checked on disk. */
-    private function entityFile(GenerationContext $context, string $appDir): PostconditionCheck
-    {
-        $path = $this->pluginDir($context, $appDir) . '/Entities/' . $context->name . '.php';
 
-        return new PostconditionCheck(
-            self::ENTITY_FILE,
-            is_file($path),
-            is_file($path) ? "entity written at {$path}" : "entity file missing: {$path}",
-        );
-    }
-
-    /** The REST controller file the CRUD run promised, checked on disk. */
-    private function controllerFile(GenerationContext $context, string $appDir): PostconditionCheck
-    {
-        $path = $this->pluginDir($context, $appDir) . '/Controllers/' . $context->name . 'Controller.php';
-
-        return new PostconditionCheck(
-            self::CONTROLLER_FILE,
-            is_file($path),
-            is_file($path) ? "controller written at {$path}" : "controller file missing: {$path}",
-        );
-    }
 
     /**
      * A check per enum a `--fields` entry referenced: the enum class must resolve to a file on disk,
@@ -377,18 +285,12 @@ final class PostconditionVerifier
      * made elsewhere (`enum:Status`). A referenced enum with no file is the dangling reference this
      * whole layer exists to catch.
      *
+     * @param list<FieldSpec> $fields
+     *
      * @return list<PostconditionCheck>
      */
-    private function enumChecks(GenerationContext $context, string $appDir): array
+    private function enumChecks(GenerationContext $context, string $appDir, array $fields): array
     {
-        try {
-            $fields = $this->parser->parse($context->option('fields') ?? '');
-        } catch (\InvalidArgumentException) {
-            // Generation already parsed these successfully to get here; an unparseable DSL is not a
-            // postcondition to report, so surface no enum checks rather than a confusing failure.
-            return [];
-        }
-
         $checks = [];
         foreach ($fields as $field) {
             if ($field->kind !== 'enum') {
@@ -408,43 +310,32 @@ final class PostconditionVerifier
     }
 
     /**
-     * Whether the entity's repository was actually registered — either in the plugin `make` generated
-     * or auto-wired, or (the guidance-only case) not at all, which leaves the entity with nothing to
-     * persist it.
+     * All three registrations live in the same plugin. The repository key is composed
+     * from the entity class, while services and controllers use the class directly.
+     * Keep the specific guidance and any structural obstacle attached to each failure.
+     *
+     * @param self::REPOSITORY_REGISTERED|self::CONTROLLER_REGISTERED|self::SERVICE_REGISTERED $check
      */
-    private function repositoryRegistered(GenerationContext $context, string $appDir): PostconditionCheck
+    private function registration(GenerationContext $context, string $appDir, string $check): PostconditionCheck
     {
-        $source = $this->pluginSource($context, $appDir);
-        $needle = $context->name . "::class . 'Repository'";
-        $ok = $source !== null && str_contains($source, $needle);
-        $pluginPath = $this->pluginPath($context, $appDir);
+        $repository = $check === self::REPOSITORY_REGISTERED;
+        $class = $context->name . match ($check) {
+            self::REPOSITORY_REGISTERED => '',
+            self::CONTROLLER_REGISTERED => 'Controller',
+            self::SERVICE_REGISTERED => 'Service',
+        };
+        $needle = $class . ($repository ? "::class . 'Repository'" : '::class');
+        $ok = str_contains($this->pluginSource($context, $appDir) ?? '', $needle);
+        $name = $class . ($repository ? ' repository' : '');
 
         return new PostconditionCheck(
-            self::REPOSITORY_REGISTERED,
+            $check,
             $ok,
             $ok
-                ? "{$context->name} repository registered in {$pluginPath}"
-                : "{$context->name} repository is NOT registered — the wiring landed as guidance, not code; "
+                ? "{$name} registered in " . $this->pluginPath($context, $appDir)
+                : "{$name} is NOT registered — "
+                    . ($repository ? "the wiring landed as guidance, not code; " : '')
                     . "register it in the plugin's boot() (or add a // {coa:services} marker so make can wire it)"
-                    . $this->autoWireObstacle($context, $appDir),
-        );
-    }
-
-    /** Whether the CRUD controller was registered into the container in the wiring plugin. */
-    private function controllerRegistered(GenerationContext $context, string $appDir): PostconditionCheck
-    {
-        $source = $this->pluginSource($context, $appDir);
-        $needle = $context->name . 'Controller::class';
-        $ok = $source !== null && str_contains($source, $needle);
-        $pluginPath = $this->pluginPath($context, $appDir);
-
-        return new PostconditionCheck(
-            self::CONTROLLER_REGISTERED,
-            $ok,
-            $ok
-                ? "{$context->name}Controller registered in {$pluginPath}"
-                : "{$context->name}Controller is NOT registered — register it in the plugin's boot() "
-                    . '(or add a // {coa:services} marker so make can wire it)'
                     . $this->autoWireObstacle($context, $appDir),
         );
     }
@@ -454,14 +345,10 @@ final class PostconditionVerifier
     {
         $source = $this->pluginSource($context, $appDir);
         $table = $context->option('table') ?? strtolower($context->name) . 's';
-        $expected = ['index', 'show', 'create', 'update', 'delete'];
-
-        $missing = [];
-        foreach ($expected as $verb) {
-            if ($source === null || !str_contains($source, "{$table}_{$verb}")) {
-                $missing[] = "{$table}_{$verb}";
-            }
-        }
+        $missing = array_filter(
+            array_map(static fn (string $verb): string => "{$table}_{$verb}", ['index', 'show', 'create', 'update', 'delete']),
+            static fn (string $name): bool => !str_contains($source ?? '', $name),
+        );
         $pluginPath = $this->pluginPath($context, $appDir);
 
         return new PostconditionCheck(
@@ -491,27 +378,16 @@ final class PostconditionVerifier
         $table = $context->option('table') ?? strtolower($context->name) . 's';
         $gate = $context->name . 'WritesGate';
 
-        $ungated = [];
-        foreach (['create', 'update', 'delete'] as $verb) {
-            $name = "{$table}_{$verb}";
-            if ($source === null) {
-                $ungated[] = $name;
+        // The generator writes a short, named entry per route. Only inspect the window
+        // following that route's quoted name, never a middleware elsewhere in the file.
+        $ungated = array_filter(
+            ["{$table}_create", "{$table}_update", "{$table}_delete"],
+            static function (string $name) use ($source): bool {
+                $at = strpos($source ?? '', "'{$name}'");
 
-                continue;
-            }
-            // The route's own entry, from its name to the end of that declaration: the middleware
-            // has to be on THAT route and not merely somewhere in the file.
-            $at = strpos($source, "'{$name}'");
-            if ($at === false) {
-                $ungated[] = $name;
-
-                continue;
-            }
-            $entry = substr($source, $at, 400);
-            if (! str_contains($entry, 'middleware')) {
-                $ungated[] = $name;
-            }
-        }
+                return $at === false || !str_contains(substr((string) $source, $at, 400), 'middleware');
+            },
+        );
 
         $gateFile = $context->root . '/' . $appDir . '/Plugins/' . $context->plugin . '/Http/' . $gate . '.php';
         $gateOnDisk = is_file($gateFile);
@@ -539,9 +415,8 @@ final class PostconditionVerifier
      */
     private function readsAreBounded(GenerationContext $context, string $appDir): PostconditionCheck
     {
-        $source = $this->controllerSource($context, $appDir);
-        $declared = $context->option('public-when');
-        $declared = $declared === null || trim($declared) === '' ? null : trim($declared);
+        $source = $this->source($this->pluginDir($context, $appDir) . '/Controllers/' . $context->name . 'Controller.php');
+        $declared = trim($context->option('public-when') ?? '');
 
         if ($source === null) {
             return new PostconditionCheck(self::READS_BOUNDED, false, 'the controller could not be read');
@@ -553,13 +428,13 @@ final class PostconditionVerifier
         if (substr_count($source, '$this->visibleTo($request)') < 2) {
             $missing[] = 'one of the two read actions does not ask visibleTo()';
         }
-        if ($declared !== null) {
+        if ($declared !== '') {
             // BOTH HALVES of one declaration (greenhouse decisions/0462): the entity says which field
             // decides, and the seam reads it from there instead of repeating it.
             if (! str_contains($source, '::PUBLIC_WHEN => true')) {
                 $missing[] = 'the seam does not read the entity\'s PUBLIC_WHEN';
             }
-            $entity = $this->entitySource($context, $appDir);
+            $entity = $this->source($this->pluginDir($context, $appDir) . '/Entities/' . $context->name . '.php');
             if ($entity === null || ! str_contains($entity, "public const PUBLIC_WHEN = '{$declared}';")) {
                 $missing[] = "the entity does not declare PUBLIC_WHEN = «{$declared}»";
             }
@@ -569,7 +444,7 @@ final class PostconditionVerifier
             self::READS_BOUNDED,
             $missing === [],
             $missing === []
-                ? ($declared === null
+                ? ($declared === ''
                     ? 'both reads ask one visibility seam; nothing was declared, so nothing is withheld'
                     : "both reads ask one visibility seam, bounded by «{$declared}» for a stranger")
                 : implode('; ', $missing) . ' (greenhouse decisions/0460)',
@@ -585,8 +460,8 @@ final class PostconditionVerifier
     {
         $configPath = $context->root . '/config/plugins.php';
         $fqcn = $appNamespace . '\\Plugins\\' . $context->plugin . '\\' . $context->plugin;
-        $source = is_file($configPath) ? file_get_contents($configPath) : false;
-        $ok = $source !== false
+        $source = $this->source($configPath);
+        $ok = $source !== null
             && (str_contains($source, $fqcn) || str_contains($source, $context->plugin . '::class'));
 
         return new PostconditionCheck(
@@ -599,43 +474,21 @@ final class PostconditionVerifier
         );
     }
 
-    /** The source of the wiring plugin, or `null` when no plugin file exists yet. */
-    /** The generated entity's source, or null when it is not on disk. */
-    private function entitySource(GenerationContext $context, string $appDir): ?string
+    /** The same on-disk read serves the entity, controller and wiring plugin. */
+    private function source(string $path): ?string
     {
-        $path = $this->pluginDir($context, $appDir) . '/Entities/' . $context->name . '.php';
-        if (!is_file($path)) {
-            return null;
-        }
-        $source = file_get_contents($path);
+        $source = is_file($path) ? file_get_contents($path) : false;
 
         return $source === false ? null : $source;
     }
 
-    /** The generated controller's source, or null when it is not on disk. */
-    private function controllerSource(GenerationContext $context, string $appDir): ?string
-    {
-        $path = $this->pluginDir($context, $appDir) . '/Controllers/' . $context->name . 'Controller.php';
-        if (!is_file($path)) {
-            return null;
-        }
-        $source = file_get_contents($path);
-
-        return $source === false ? null : $source;
-    }
-
+    /** The source of the wiring plugin, or null when its file is absent or unreadable. */
     private function pluginSource(GenerationContext $context, string $appDir): ?string
     {
-        $path = $this->pluginPath($context, $appDir);
-        if (!is_file($path)) {
-            return null;
-        }
-        $source = file_get_contents($path);
-
-        return $source === false ? null : $source;
+        return $this->source($this->pluginPath($context, $appDir));
     }
 
-    /** The conventional path of the plugin file for this context. */
+    /** The class registered as this plugin's entry point. */
     private function pluginPath(GenerationContext $context, string $appDir): string
     {
         return $this->pluginDir($context, $appDir) . '/' . $context->plugin . '.php';
@@ -660,15 +513,19 @@ final class PostconditionVerifier
         return [$appNamespace, trim($appDir, '/')];
     }
 
+    /** Generated entity, controller and service classes all have the same on-disk check. */
+    private static function classFile(string $check, string $kind, string $path): PostconditionCheck
+    {
+        $exists = is_file($path);
+
+        return new PostconditionCheck($check, $exists, $exists ? "{$kind} written at {$path}" : "{$kind} file missing: {$path}");
+    }
+
     /** The entity file check for the LEGACY convention, whose entities live under `plugins/`. */
     private function legacyEntityFile(GenerationContext $context): PostconditionCheck
     {
         $path = $context->root . '/plugins/' . $context->plugin . '/Entities/' . $context->name . '.php';
 
-        return new PostconditionCheck(
-            self::ENTITY_FILE,
-            is_file($path),
-            is_file($path) ? "entity written at {$path}" : "entity file missing: {$path}",
-        );
+        return self::classFile(self::ENTITY_FILE, 'entity', $path);
     }
 }

@@ -18,7 +18,9 @@ use Milpa\DevTools\Make\ConventionDetector;
 use Milpa\DevTools\Make\FieldParser;
 use Milpa\DevTools\Make\Flavor;
 use Milpa\DevTools\Make\GenerationContext;
+use Milpa\DevTools\Make\GenerationResult;
 use Milpa\DevTools\Make\GeneratorInterface;
+use Milpa\DevTools\Make\PlannedFile;
 use Milpa\DevTools\Make\Generators\ControllerGenerator;
 use Milpa\DevTools\Make\Generators\CrudGenerator;
 use Milpa\DevTools\Make\Generators\EntityGenerator;
@@ -30,6 +32,7 @@ use Milpa\DevTools\Make\Generators\ResourceGenerator;
 use Milpa\DevTools\Make\Generators\ServiceGenerator;
 use Milpa\DevTools\Make\Generators\TestGenerator;
 use Milpa\DevTools\Make\Generators\ToolGenerator;
+use Milpa\DevTools\Make\PostconditionReport;
 use Milpa\DevTools\Make\PostconditionVerifier;
 use Milpa\DevTools\Make\Surface;
 use Milpa\DevTools\Make\VerifyRunner;
@@ -162,112 +165,150 @@ final class MakeHandler
      */
     public function handle(array $input): array
     {
-        $que = \is_string($input['what'] ?? null) ? $input['what'] : '';
-        if (!isset($this->generadores[$que]) && $que !== self::PAGE) {
-            return $this->falla("unknown artifact «{$que}» — valid: " . implode(', ', $this->kinds()));
+        $kind = self::argument($input, 'what');
+        $plugin = self::argument($input, 'plugin');
+        $name = self::argument($input, 'name');
+        $error = $this->inputError($input, $kind, $plugin, $name);
+        if ($error !== null) {
+            return $this->falla($error);
         }
 
-        // A FORM IS NOT A VALUE (greenhouse decisions/0594 §5). The contract shows each argument by its form
-        // — <Entity>, /<path>, <name>:string, domain:verb — and an example gets copied letter for letter
-        // (evidence/1071, B11). A form that arrives as it was shown is answered by name, before anything is
-        // scaffolded: further down it would be refused too, for a reason that says something else.
+        // Legacy generators write inside an existing plugin. Runtime generators create a
+        // missing plugin as part of the scaffold. Creating the plugin itself needs neither.
+        $root = $this->roots->resolve();
+        $detector = new ConventionDetector();
+        if ($kind !== 'plugin' && $detector->detect($root) === Flavor::Legacy && !is_dir($root . '/plugins/' . $plugin)) {
+            return $this->falla("there is no plugin directory «{$plugin}» under plugins/ — create it before scaffolding inside it");
+        }
+        $runtime = $detector->detect($root, \is_string($input['flavor'] ?? null) ? $input['flavor'] : null) === Flavor::Runtime;
+        if ($kind === self::PAGE || ($runtime && \in_array($kind, ['controller', 'crud'], true))) {
+            return $this->routed($input, $kind, $root, $plugin, $name);
+        }
+
+        return $this->generate($input, $kind, $this->context($input, $root, $plugin, $name));
+    }
+
+    /** @param array<string, mixed> $input */
+    private static function argument(array $input, string $key): string
+    {
+        return \is_string($input[$key] ?? null) ? $input[$key] : '';
+    }
+
+    /**
+     * Keep the diagnostic order. A copied contract example should name the offending
+     * field before the filesystem identifier checks run (0594 §5).
+     *
+     * @param array<string, mixed> $input
+     */
+    private function inputError(array $input, string $kind, string $plugin, string $name): ?string
+    {
+        if (!isset($this->generadores[$kind]) && $kind !== self::PAGE) {
+            return "unknown artifact «{$kind}» — valid: " . implode(', ', $this->kinds());
+        }
+        $form = self::placeholder($input);
+        if ($form !== null) {
+            return $form;
+        }
+        $identifier = '/^[A-Za-z_][A-Za-z0-9_]*$/';
+        if (preg_match($identifier, $plugin) !== 1 || preg_match($identifier, $name) !== 1) {
+            return '«plugin» and «name» must match ^[A-Za-z_][A-Za-z0-9_]*$ — no slashes, no dots';
+        }
+
+        // Creating a plugin requires both positionals to agree. Repeat the argument the
+        // scope gate has already judged so the corrective call stays inside the grant (0496).
+        return $kind === 'plugin' && $plugin !== $name
+            ? "for 'plugin' both arguments name the same artifact — call: make plugin {$plugin} {$plugin}" : null;
+    }
+
+    /** @param array<string, mixed> $input */
+    private static function placeholder(array $input): ?string
+    {
         foreach (['plugin', 'name', 'entity', 'route', 'path', 'fields', 'columns', 'public_when', 'operation'] as $argument) {
-            $given = \is_string($input[$argument] ?? null) ? $input[$argument] : '';
+            $given = self::argument($input, $argument);
             if (preg_match('/<[^<>\s]+>/', $given, $form) === 1 || $given === 'domain:verb') {
                 $shown = $form[0] ?? $given;
 
-                return $this->falla("«{$given}» is the form the contract shows for «{$argument}», not a value: write the name itself where «{$shown}» is");
+                return "«{$given}» is the form the contract shows for «{$argument}», not a value: write the name itself where «{$shown}» is";
             }
         }
 
-        $plugin = \is_string($input['plugin'] ?? null) ? $input['plugin'] : '';
-        $nombre = \is_string($input['name'] ?? null) ? $input['name'] : '';
-        $identificador = '/^[A-Za-z_][A-Za-z0-9_]*$/';
-        if (preg_match($identificador, $plugin) !== 1 || preg_match($identificador, $nombre) !== 1) {
-            return $this->falla('«plugin» and «name» must match ^[A-Za-z_][A-Za-z0-9_]*$ — no slashes, no dots');
+        return null;
+    }
+
+    /**
+     * Resolve what the route will serve before any generation or write (0567).
+     *
+     * @param array<string, mixed> $input
+     *
+     * @return MakeResult
+     */
+    private function routed(array $input, string $kind, string $root, string $plugin, string $name): array
+    {
+        $typed = $input['route'] ?? self::argument($input, 'path');
+        try {
+            $route = \is_string($typed) && trim($typed) !== '' ? Surface::route($typed) : null;
+        } catch (\InvalidArgumentException $e) {
+            return $this->falla($e->getMessage());
+        }
+        if ($kind === self::PAGE) {
+            return $this->page($input, $root, $plugin, $name, $route);
+        }
+        if ($kind === 'controller') {
+            $screen = strtolower(str_replace('Controller', '', $name));
+
+            return $this->controller($input, $root, $plugin, $name, $screen, $route ?? '/' . $screen);
         }
 
-        // `plugin` es el artefacto DESTINO en cinco de los seis; en `plugin` el destino ES el artefacto,
-        // así que los dos nombran la misma clase y se exige que coincidan. No es ceremonia gratuita: el
-        // esquema no puede decir «obligatorio salvo para este `what`» —lo que la terminal traduce a
-        // posicionales sale de `required`, y aflojarlo haría que `make entity MiPlugin Cosa` perdiera un
-        // argumento en silencio, que es peor que escribir el nombre dos veces—. Ignorar el que sobra
-        // tampoco: una entrada declarada que no se usa es una mentira del esquema.
-        //
-        // The corrective line repeats `plugin`, never `name`: `plugin` is the argument the host's scope
-        // gate already judged, so the call it dictates stays inside the grant the caller holds. It
-        // repeated `name` once, and walked a resident granted `plugins.Blog:write` into a refusal for
-        // `BlogPlugin` (greenhouse evidence/1024, B5; decisions/0496).
-        if ($que === 'plugin' && $plugin !== $nombre) {
-            return $this->falla(
-                "for 'plugin' both arguments name the same artifact — call: make plugin {$plugin} {$plugin}",
-            );
+        $table = self::argument($input, 'table');
+        $input['route'] = $route ?? '/' . ($table !== '' ? $table : strtolower($name) . 's');
+
+        return $this->dataRoute($input, $kind, $root, $plugin, $name);
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     *
+     * @return MakeResult
+     */
+    private function controller(array $input, string $root, string $plugin, string $name, string $screen, string $route): array
+    {
+        $returns = $input['returns'] ?? null;
+        if ($returns === null || $returns === '') {
+            return $this->falla("«{$name}» would serve GET {$route}, and `make` does not know what that route returns. Say it: "
+                . 'returns=page for a page a visitor reads — it is declared as a screen, with the house\'s look and no HTML of yours — '
+                . 'or returns=data for an API.') + ['surface' => Surface::undeclared($route)];
+        }
+        if (!\in_array($returns, Surface::RETURNS, true)) {
+            return $this->falla('«returns» is page or data');
+        }
+        if ($returns === 'page') {
+            return $this->page($input, $root, $plugin, $screen, $route);
         }
 
-        $root = $this->roots->resolve();
+        $input['route'] = $input['path'] = $route;
 
-        // El plugin destino tiene que existir SÓLO en la convención legacy, donde el generador
-        // escribe dentro de un `plugins/<Nombre>/` que alguien ya creó. En la convención de runtime
-        // el generador crea el plugin de paso —es su trabajo: un controller huérfano no enruta
-        // nada—, y exigir el directorio ahí bloqueaba justo el caso que este paquete existe para
-        // resolver.
-        //
-        // La primera versión de este handler hardcodeaba `plugins/` porque lo estrenó un host legacy.
-        // Le preguntamos al detector, que es quien decide el sabor y a quien los generadores ya le
-        // hacen caso.
-        //
-        // `plugin` queda fuera de esa exigencia: andamiar el plugin ES crear ese directorio, y pedirlo
-        // de antemano sería negarse a hacer lo único que hace. (En legacy el generador se niega solo,
-        // con su propio motivo, que es más específico que éste.)
-        if (
-            $que !== 'plugin'
-            && (new ConventionDetector())->detect($root) === Flavor::Legacy
-            && !is_dir($root . '/plugins/' . $plugin)
-        ) {
-            return $this->falla("there is no plugin directory «{$plugin}» under plugins/ — create it before scaffolding inside it");
-        }
+        return $this->dataRoute($input, 'controller', $root, $plugin, $name);
+    }
 
-        // WHAT THE ROUTE SERVES IS ASKED BEFORE ANYTHING IS SCAFFOLDED (greenhouse decisions/0567, slice BV-2).
-        $runtime = (new ConventionDetector())->detect($root, \is_string($input['flavor'] ?? null) ? $input['flavor'] : null) === Flavor::Runtime;
-        $surface = null;
-        if ($que === self::PAGE || ($runtime && \in_array($que, ['controller', 'crud'], true))) {
-            $typed = $input['route'] ?? $input['path'] ?? null;
-            try {
-                $route = \is_string($typed) && trim($typed) !== '' ? Surface::route($typed) : null;
-            } catch (\InvalidArgumentException $e) {
-                return $this->falla($e->getMessage());
-            }
-            if ($que === self::PAGE) {
-                return $this->page($input, $root, $plugin, $nombre, $route);
-            }
-            if ($que === 'controller') {
-                $route ??= '/' . strtolower(str_replace('Controller', '', $nombre));
-                $returns = $input['returns'] ?? null;
-                if ($returns === null || $returns === '') {
-                    return $this->falla("«{$nombre}» would serve GET {$route}, and `make` does not know what that route returns. Say it: "
-                        . 'returns=page for a page a visitor reads — it is declared as a screen, with the house\'s look and no HTML of yours — '
-                        . 'or returns=data for an API.') + ['surface' => Surface::undeclared($route)];
-                }
-                if (!\in_array($returns, Surface::RETURNS, true)) {
-                    return $this->falla('«returns» is page or data');
-                }
-                if ($returns === 'page') {
-                    return $this->page($input, $root, $plugin, strtolower(str_replace('Controller', '', $nombre)), $route);
-                }
-                $surface = Surface::data($route);
-            } else {
-                $route ??= '/' . (\is_string($input['table'] ?? null) && $input['table'] !== '' ? $input['table'] : strtolower($nombre) . 's');
-            }
-            $taken = $this->screenMountedAt($root, $route);
-            if ($taken !== null) {
-                return $this->falla($this->mountedRefusal($route, $taken));
-            }
-            $input['route'] = $route;
-            if ($que === 'controller') {
-                $input['path'] = $route;
-            }
-        }
+    /**
+     * Screens own their paths. Only a controller gets an explicit data surface descriptor.
+     *
+     * @param array<string, mixed>&array{route:string} $input
+     *
+     * @return MakeResult
+     */
+    private function dataRoute(array $input, string $kind, string $root, string $plugin, string $name): array
+    {
+        $taken = $this->screenMountedAt($root, $input['route']);
 
+        return $taken !== null
+            ? $this->falla($this->mountedRefusal($input['route'], $taken))
+            : $this->generate($input, $kind, $this->context($input, $root, $plugin, $name), $kind === 'controller' ? Surface::data($input['route']) : null);
+    }
+
+    /** @param array<string, mixed> $input */
+    private function context(array $input, string $root, string $plugin, string $name): GenerationContext
+    {
         // Forward only declared generator options (0460, 0591). Runtime path falls back
         // to route. Force belongs to WriteGuard alone: forwarding it to a generator
         // could duplicate an existing insertion even when the file may be overwritten.
@@ -277,158 +318,180 @@ final class MakeHandler
             static fn (string $key): mixed => $input[str_replace('-', '_', $key)] ?? ($key === 'path' ? ($input['route'] ?? null) : null),
             $options
         );
-        $contexto = new GenerationContext($plugin, $nombre, array_combine($options, $values), $root);
 
-        $ensayo = ($input['dry_run'] ?? false) === true;
-        $forzar = ($input['force'] ?? false) === true;
-        $guarda = new WriteGuard();
+        return new GenerationContext($plugin, $name, array_combine($options, $values), $root);
+    }
+
+    /**
+     * Validate all writes before touching the first file. A dry run still computes the
+     * complete file plan, but performs neither the boot check nor the verification.
+     *
+     * @param array<string, mixed>       $input
+     * @param array<string, string>|null $surface
+     *
+     * @return MakeResult
+     */
+    private function generate(array $input, string $kind, GenerationContext $context, ?array $surface = null): array
+    {
+        $dry = ($input['dry_run'] ?? false) === true;
+        $guard = new WriteGuard();
 
         try {
-            $resultado = $this->generadores[$que]->generate($contexto);
-            foreach ($resultado->files as $archivo) {
-                if (!$ensayo) {
-                    // `$archivo->merge` dice que ese contenido NO es un reemplazo sino el mismo archivo
-                    // con una inserción en su marcador — la promesa del generador de que reaplicarlo no
-                    // duplica nada. `WriteGuard` sabe honrarlo desde que existe; este handler lo tiraba,
-                    // y con eso `make crud` sobre un plugin que ya existe —el caso normal, porque el
-                    // plugin se crea primero— moría diciendo «already exists (use --force to overwrite)».
-                    // Contestarle eso a alguien que sólo quiere agregar un CRUD es empujarlo a pasar
-                    // `--force` sobre un archivo que no quería sobrescribir.
-                    $guarda->assertWritable($archivo->path, $forzar, $archivo->merge);
+            $result = $this->generadores[$kind]->generate($context);
+            if (!$dry) {
+                foreach ($result->files as $file) {
+                    // Preserve the generator's promise of an idempotent merge into an existing plugin.
+                    $guard->assertWritable($file->path, ($input['force'] ?? false) === true, $file->merge);
                 }
             }
         } catch (\Throwable $e) {
             return $this->falla($e->getMessage());
         }
 
-        $archivos = [];
-        // Los que NO existían antes de esta corrida. Si el verify falla, se borran ÉSOS y sólo ésos:
-        // de un archivo sobrescrito con --force nunca hubo copia previa que restaurar, así que
-        // «limpiar» sería destruir lo que había.
-        $nuevos = [];
-        foreach ($resultado->files as $archivo) {
-            $existia = is_file($archivo->path);
-            // `merged` no es `overwritten`: lo que había sigue ahí y se le agregó el cableado. Llamarle
-            // sobrescrito a una inserción asusta por lo que no pasó, y quien lee el reporte para
-            // decidir si revisa un diff merece saber cuál de las dos fue.
-            $accion = match (true) {
-                $ensayo => 'would-create',
-                $existia && $archivo->merge => 'merged',
-                $existia => 'overwritten',
-                default => 'created',
-            };
-            if (!$ensayo && !$existia) {
-                $nuevos[] = $archivo->path;
-            }
-            $archivos[] = ['path' => $archivo->path, 'action' => $accion];
+        $files = array_map(static fn (PlannedFile $file): array => [
+            'path' => $file->path,
+            'action' => self::action($file, $dry),
+        ], $result->files);
+        $boot = $dry ? ['refused' => null, 'said' => []] : $this->write($context->root, $result->files, $guard);
+        if ($boot['refused'] !== null) {
+            $action = isset($boot['said']['rolled_back']) ? 'rolled-back' : 'unwritten';
+
+            return array_replace($this->falla($boot['refused']), [
+                'files' => array_map(static fn (array $file): array => ['path' => $file['path'], 'action' => $action], $files),
+            ]) + $boot['said'];
         }
 
-        $said = [];
-        if (!$ensayo) {
-            $escribir = static function () use ($resultado, $guarda): void {
-                foreach ($resultado->files as $archivo) {
-                    $guarda->write($archivo->path, $archivo->contents);
-                }
-            };
-            // THE HOUSE BOOTS WITH IT FIRST (decisions/0527): the witness is shown every byte this run writes.
-            $bytes = $this->houseRelative($root, $resultado->files);
-            $testigo = $bytes === null ? null : ($this->witnessFor)($root);
-            if ($testigo === null) {
-                $escribir();
-            } else {
-                $boot = $testigo->writeIfItBoots($bytes, $escribir);
-                if ($boot['refused'] !== null) {
-                    return [
-                        'ok' => false,
-                        // Refused before writing, or written and put back by the net the house keeps after it (0506).
-                        'files' => array_map(static fn (array $f): array => ['path' => $f['path'], 'action' => isset($boot['said']['rolled_back']) ? 'rolled-back' : 'unwritten'], $archivos),
-                        'verify' => null,
-                        'guidance' => null,
-                        'error' => $boot['refused'],
-                    ] + $boot['said'];
-                }
-                $said = $boot['said'];
+        return $this->report($kind, $context, $result, $files, $boot['said'], $surface, $dry, ($input['no_verify'] ?? false) === true);
+    }
+
+    /** Distinguish merging into an existing file from overwriting it. */
+    private static function action(PlannedFile $file, bool $dry): string
+    {
+        return match (true) {
+            $dry => 'would-create',
+            !is_file($file->path) => 'created',
+            $file->merge => 'merged',
+            default => 'overwritten',
+        };
+    }
+
+    /**
+     * The witness sees every byte before committing the plan (0527). Keep the direct
+     * writer for hosts without a witness and for files outside the copyable root.
+     *
+     * @param list<PlannedFile> $files
+     *
+     * @return array{refused: ?string, said: array<string, mixed>}
+     */
+    private function write(string $root, array $files, WriteGuard $guard): array
+    {
+        $commit = static function () use ($files, $guard): void {
+            foreach ($files as $file) {
+                $guard->write($file->path, $file->contents);
             }
+        };
+        $bytes = $this->houseRelative($root, $files);
+        $witness = $bytes === null ? null : ($this->witnessFor)($root);
+        if ($witness !== null) {
+            return $witness->writeIfItBoots($bytes, $commit);
         }
+        $commit();
 
-        $verify = null;
-        if (!$ensayo && ($input['no_verify'] ?? false) !== true && $resultado->verifyKind !== null && $resultado->verifyTarget !== null) {
-            // CON el sabor que produjo el archivo. `VerifyRunner` lo acepta y su docblock dice que lo
-            // típico es pasarle el de la misma llamada a `generate()`; este handler lo omitía, así que
-            // los verificadores caían a su default —legacy— y en una app de runtime pedían Doctrine
-            // para revisar una entity que no lo usa (la de runtime implementa `Milpa\Data\EntityInterface`
-            // y no toca un solo atributo de ORM). El verify fallaba SIEMPRE, y como un verify fallido
-            // borra lo recién escrito, andamiar no servía de nada sin `--no-verify`: la compuerta que
-            // existe para que el agente pruebe lo que escribe era justo la que se lo impedía.
-            //
-            // Cuarto valor producido y tirado en este archivo, después de `merge`, `guidance` y el
-            // flavor mismo. El patrón ya tiene nombre en el tablero.
-            $verify = (new VerifyRunner())->run(
-                $resultado->verifyKind,
-                $resultado->verifyTarget,
-                $root,
-                $resultado->flavor,
-            );
-        }
+        return ['refused' => null, 'said' => []];
+    }
 
-        $verifyOk = $verify === null || $verify['ok'];
+    /**
+     * Shape verification must use the generator's own flavor. A failed shape check
+     * takes back newly created files only. A missing postcondition leaves valid files
+     * in place with their guidance, so that the caller can finish the wiring.
+     *
+     * @param list<array{path: string, action: string}> $files
+     * @param array<string, mixed>                      $said
+     * @param array<string, string>|null                $surface
+     *
+     * @return MakeResult
+     */
+    private function report(
+        string $kind,
+        GenerationContext $context,
+        GenerationResult $result,
+        array $files,
+        array $said,
+        ?array $surface,
+        bool $dry,
+        bool $skip,
+    ): array {
+        $check = !$dry && !$skip;
+        $verify = $check ? $this->verifyShape($context, $result) : null;
+        $ok = $verify['ok'] ?? true;
+        $report = $ok && $check ? $this->postconditions($kind, $context, $result) : null;
+        $warning = $this->warning($kind, $result, $dry, $ok);
 
-        if (!$verifyOk) {
-            $borrados = [];
-            foreach ($nuevos as $ruta) {
-                if (is_file($ruta)) {
-                    unlink($ruta);
-                    $borrados[$ruta] = true;
-                }
-            }
-
-            // Y el REPORTE dice que se borraron. Decía `created` sobre archivos que este mismo bloque
-            // acababa de deshacer: el veredicto era `ok: false` y la lista contaba otra historia. Un
-            // humano cruza las dos y se da cuenta; un agente lee la lista y anuncia que creó archivos
-            // que no existen —pasó, contra el Ollama de la LAN, en la primera corrida real.
-            foreach ($archivos as $i => $entrada) {
-                if (isset($borrados[$entrada['path']])) {
-                    $archivos[$i]['action'] = 'rolled-back';
-                }
-            }
-        }
-
-        // POSTCONDICIONES: que `ok:true` SIGNIFIQUE que las consecuencias prometidas existen.
-        //
-        // El verify de forma dice que la clase producida cumple su convención; no dice nada de lo que
-        // esa clase NECESITA para no colgar —el enum que un campo nombró, el registro del repositorio,
-        // las rutas—. Un agente real molió ~18 ediciones y 20 negativas por referencias colgadas que
-        // `make` reportaba como PASS. Aquí se le pregunta al disco por cada consecuencia; si falta una
-        // OBLIGATORIA, el veredicto es `incomplete`, no PASS —y NO se deshace lo escrito: los archivos
-        // son válidos, sólo les falta el cableado, así que borrarlos sería castigar al que casi llegó—.
-        // Corre bajo la misma compuerta que el verify: `dry_run` y `no_verify` la saltan, porque quien
-        // pidió no verificar pidió no verificar.
-        $report = $verifyOk && !$ensayo && ($input['no_verify'] ?? false) !== true
-            && in_array($que, ['crud', 'entity', 'resource', 'operation'], true)
-            ? (new PostconditionVerifier())->verify($que, $contexto, $resultado->flavor ?? Flavor::Runtime) : null;
-
-        // La GUÍA sí llega a quien llamó.
-        //
-        // Los seis generadores la producen —«registra este plugin en config/plugins.php», «agrega el
-        // servicio al boot»— y este handler la tiraba: `GenerationResult::$guidance` no lo leía nadie
-        // en todo el paquete. Con `plugin` cableado eso pasa de desperdicio a defecto: un plugin recién
-        // andamiado que el kernel no bootea hasta que alguien lo declara, y nada que lo diga, es un
-        // artefacto que parece terminado y no lo está. Se omite cuando se deshizo lo escrito: decirle a
-        // alguien cómo seguir con archivos que ya no existen es mandarlo a un lugar vacío. Un
-        // `incomplete` SÍ la conserva: ahí la guía es justo lo que falta por hacer.
-        $warning = $que === 'test' && !$ensayo && $verifyOk && isset($resultado->files[0])
-            ? TestGenerator::warning($resultado->files[0], $resultado->files[0]->path) : null;
         return array_replace([
-            'ok' => $verifyOk && ($report?->ok() ?? true),
-            'files' => $archivos,
+            'ok' => $ok && ($report?->ok() ?? true),
+            'files' => $ok ? $files : $this->rollback($files),
             'verify' => $verify,
-            'guidance' => $verifyOk ? $resultado->guidance : null,
-        ] + $said, [
+            'guidance' => $ok ? $result->guidance : null,
+        ] + $said, $this->details($warning, $surface, $report));
+    }
+
+    /** @return array{ok: bool, output: string}|null */
+    private function verifyShape(GenerationContext $context, GenerationResult $result): ?array
+    {
+        return $result->verifyKind !== null && $result->verifyTarget !== null
+            ? (new VerifyRunner())->run($result->verifyKind, $result->verifyTarget, $context->root, $result->flavor) : null;
+    }
+
+    /** Inspect promised consequences on disk only for generators which declare them. */
+    private function postconditions(string $kind, GenerationContext $context, GenerationResult $result): ?PostconditionReport
+    {
+        return \in_array($kind, ['crud', 'entity', 'resource', 'operation'], true)
+            ? (new PostconditionVerifier())->verify($kind, $context, $result->flavor ?? Flavor::Runtime) : null;
+    }
+
+    /** @return array{code: string, file: string, sha256: string, message: string}|null */
+    private function warning(string $kind, GenerationResult $result, bool $dry, bool $ok): ?array
+    {
+        return !$dry && $ok && $kind === 'test' && isset($result->files[0])
+            ? TestGenerator::warning($result->files[0], $result->files[0]->path) : null;
+    }
+
+    /**
+     * @param array{code: string, file: string, sha256: string, message: string}|null $warning
+     * @param array<string, string>|null                                              $surface
+     *
+     * @return array<string, mixed>
+     */
+    private function details(?array $warning, ?array $surface, ?PostconditionReport $report): array
+    {
+        return [
             ...($warning === null ? [] : ['generated_test_warning' => $warning]),
             ...($surface === null ? [] : ['surface' => $surface]),
             ...($report === null ? [] : ['postconditions' => $report->toArray()]),
             ...($report?->ok() === false ? ['incomplete' => true] : []),
-        ]);
+        ];
+    }
+
+    /**
+     * A failed shape check may remove only new files. Report each rollback accurately,
+     * even when a path appears in more than one entry of the plan.
+     *
+     * @param list<array{path: string, action: string}> $files
+     *
+     * @return list<array{path: string, action: string}>
+     */
+    private function rollback(array $files): array
+    {
+        $removed = [];
+        foreach ($files as $file) {
+            if ($file['action'] === 'created' && is_file($file['path'])) {
+                unlink($file['path']);
+                $removed[$file['path']] = true;
+            }
+        }
+
+        return array_map(static fn (array $file): array => isset($removed[$file['path']])
+            ? ['path' => $file['path'], 'action' => 'rolled-back'] : $file, $files);
     }
 
     /**
@@ -442,49 +505,26 @@ final class MakeHandler
      */
     private function page(array $input, string $root, string $plugin, string $screen, ?string $route): array
     {
-        if (preg_match('/^[a-z][a-z0-9]*$/D', $screen) !== 1) {
-            return $this->falla("a page is named like its screen: lowercase letters and digits, starting with a letter — «{$screen}» is not");
-        }
-        if ($route === null) {
-            return $this->falla('a page needs a route: route=/' . $screen);
-        }
-        $entity = \is_string($input['entity'] ?? null) ? trim($input['entity']) : '';
-        if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $entity) !== 1) {
-            return $this->falla('a page needs «entity»: the entity whose public rows it lists, e.g. entity=<Entity>');
+        $entity = trim(self::argument($input, 'entity'));
+        try {
+            $route = $this->pageRoute($screen, $route, $entity);
+        } catch (\InvalidArgumentException $e) {
+            return $this->falla($e->getMessage());
         }
         $taken = $this->screenMountedAt($root, $route);
         if ($taken !== null && $taken !== $screen) {
             return $this->falla($this->mountedRefusal($route, $taken));
         }
-        $columns = array_values(array_filter(array_map('trim', explode(',', \is_string($input['columns'] ?? null) ? $input['columns'] : '')), static fn (string $c): bool => $c !== ''));
-        $made = ['ok' => true, 'files' => [], 'verify' => null];
-
-        if (\is_string($input['fields'] ?? null) && trim($input['fields']) !== '') {
+        $columns = array_values(array_filter(
+            array_map('trim', explode(',', self::argument($input, 'columns'))),
+            static fn (string $column): bool => $column !== '',
+        ));
+        $fields = self::argument($input, 'fields');
+        if (trim($fields) !== '') {
             try {
-                $fields = (new FieldParser())->parse($input['fields'], false);
+                $columns = $this->pageColumns($fields, $entity, trim(self::argument($input, 'public_when')), $columns);
             } catch (\Throwable $e) {
                 return $this->falla($e->getMessage());
-            }
-            $kinds = [];
-            foreach ($fields as $field) {
-                $kinds[$field->name] = $field->phpType;
-            }
-            $publicWhen = \is_string($input['public_when'] ?? null) ? trim($input['public_when']) : '';
-            if ($publicWhen === '') {
-                return $this->falla("a page needs «public_when»: the bool field of {$entity} that decides a row is public — a page shows only those rows");
-            }
-            if (($kinds[$publicWhen] ?? null) !== 'bool') {
-                return $this->falla("«{$publicWhen}» is not a bool field of {$entity}; its bool fields are: "
-                    . (implode(', ', array_keys($kinds, 'bool', true)) ?: 'none'));
-            }
-            foreach ($columns as $column) {
-                if (!isset($kinds[$column])) {
-                    return $this->falla("«{$column}» is not a field of {$entity}; its fields are: " . implode(', ', array_keys($kinds)));
-                }
-            }
-            $columns = $columns !== [] ? $columns : array_keys(array_filter($kinds, static fn (string $kind): bool => $kind !== 'bool'));
-            if ($columns === []) {
-                return $this->falla("a page needs «columns»: {$entity} has no field to show besides its bools");
             }
             $made = $this->handle(['what' => 'entity', 'name' => $entity] + array_intersect_key($input, array_flip(
                 ['plugin', 'fields', 'table', 'public_when', 'flavor', 'dry_run', 'no_verify', 'force'],
@@ -493,18 +533,11 @@ final class MakeHandler
                 return $made;
             }
         } else {
-            [, $appDir] = ComposerAutoload::primaryNamespace($root) ?? ['App', 'src'];
-            $file = $root . '/' . trim($appDir, '/') . '/Plugins/' . $plugin . '/Entities/' . $entity . '.php';
-            if (!is_file($file)) {
-                return $this->falla("plugin {$plugin} has no entity «{$entity}»: name one it has, or pass fields=… and public_when=… to scaffold it");
+            $error = $this->existingEntity($root, $plugin, $entity, $columns);
+            if ($error !== null) {
+                return $this->falla($error);
             }
-            if ($columns === []) {
-                return $this->falla("a page needs «columns»: the fields of {$entity} it shows, in order, e.g. columns=\"<field>, <field>\"");
-            }
-            if (!str_contains((string) file_get_contents($file), 'const PUBLIC_WHEN')) {
-                return $this->falla("{$entity} declares no PUBLIC_WHEN, so nothing of it is public and no page can list it: "
-                    . 'scaffold it with public_when=<its bool field> (make what=entity … force=true), or add that constant');
-            }
+            $made = ['ok' => true, 'files' => [], 'verify' => null];
         }
         $next = Surface::next($screen, $route, $plugin, $entity, $columns);
 
@@ -512,6 +545,71 @@ final class MakeHandler
             . "{$next['operation']} declares the screen «{$screen}» and mounts it at GET {$route}, with the house's look and no HTML of yours."]
             + $made
             + ['surface' => Surface::visual($route, $screen, $taken === $screen), 'next' => $next];
+    }
+
+    /** Check the screen, then the required route and the underlying entity name. */
+    private function pageRoute(string $screen, ?string $route, string $entity): string
+    {
+        $error = match (true) {
+            preg_match('/^[a-z][a-z0-9]*$/D', $screen) !== 1 =>
+                "a page is named like its screen: lowercase letters and digits, starting with a letter — «{$screen}» is not",
+            $route === null => 'a page needs a route: route=/' . $screen,
+            preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $entity) !== 1 =>
+                'a page needs «entity»: the entity whose public rows it lists, e.g. entity=<Entity>',
+            default => null,
+        };
+        if ($error !== null) {
+            throw new \InvalidArgumentException($error);
+        }
+
+        return $route;
+    }
+
+    /**
+     * Validate the visibility predicate and columns before asking the entity generator
+     * to write anything. Without explicit columns, show every non-boolean field in order.
+     *
+     * @param list<string> $columns
+     *
+     * @return list<string>
+     */
+    private function pageColumns(string $fields, string $entity, string $publicWhen, array $columns): array
+    {
+        $kinds = array_column((new FieldParser())->parse($fields, false), 'phpType', 'name');
+        if ($publicWhen === '') {
+            throw new \InvalidArgumentException("a page needs «public_when»: the bool field of {$entity} that decides a row is public — a page shows only those rows");
+        }
+        if (($kinds[$publicWhen] ?? null) !== 'bool') {
+            throw new \InvalidArgumentException("«{$publicWhen}» is not a bool field of {$entity}; its bool fields are: "
+                . (implode(', ', array_keys($kinds, 'bool', true)) ?: 'none'));
+        }
+        foreach ($columns as $column) {
+            if (!isset($kinds[$column])) {
+                throw new \InvalidArgumentException("«{$column}» is not a field of {$entity}; its fields are: " . implode(', ', array_keys($kinds)));
+            }
+        }
+
+        return $columns ?: (array_keys(array_diff($kinds, ['bool']))
+            ?: throw new \InvalidArgumentException("a page needs «columns»: {$entity} has no field to show besides its bools"));
+    }
+
+    /** @param list<string> $columns */
+    private function existingEntity(string $root, string $plugin, string $entity, array $columns): ?string
+    {
+        [, $appDir] = ComposerAutoload::primaryNamespace($root) ?? ['App', 'src'];
+        $file = $root . '/' . trim($appDir, '/') . '/Plugins/' . $plugin . '/Entities/' . $entity . '.php';
+        if (!is_file($file)) {
+            return "plugin {$plugin} has no entity «{$entity}»: name one it has, or pass fields=… and public_when=… to scaffold it";
+        }
+        if ($columns === []) {
+            return "a page needs «columns»: the fields of {$entity} it shows, in order, e.g. columns=\"<field>, <field>\"";
+        }
+        if (!str_contains((string) file_get_contents($file), 'const PUBLIC_WHEN')) {
+            return "{$entity} declares no PUBLIC_WHEN, so nothing of it is public and no page can list it: "
+                . 'scaffold it with public_when=<its bool field> (make what=entity … force=true), or add that constant';
+        }
+
+        return null;
     }
 
     /** The screen mounted at a route in this house, or null. */

@@ -21,12 +21,19 @@ namespace Milpa\DevTools\Validators;
  * `version`, and the shape of every capability record (canonical `capabilities.*`) or legacy FQCN
  * (`contracts.*`).
  *
- * Ported 1:1 from `scripts/library/validate-plugin-manifest.php` (B5 / T011).
+ * Originally ported from `scripts/library/validate-plugin-manifest.php` (B5 / T011).
  */
 final class PluginManifestValidator
 {
     private const SEMVER = '/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/';
     private const FQCN = '/^\\\\?[A-Za-z_][A-Za-z0-9_]*(\\\\[A-Za-z_][A-Za-z0-9_]*)+$/';
+
+    private const PACKAGE = '#^[a-z0-9]([a-z0-9._-]*)/[a-z0-9]([a-z0-9._-]*)$#';
+    private const REQUIRED = [
+        'provides' => ['id', 'interface', 'contractVersion', 'service'],
+        'requires' => ['id', 'interface', 'constraint'],
+        'suggests' => ['id', 'interface', 'constraint'],
+    ];
 
     /** Validates the `milpa.json` manifest at `$path` and returns every shape error found. */
     public function validate(string $path): ManifestValidationResult
@@ -59,115 +66,94 @@ final class PluginManifestValidator
             return ['manifest root must be a JSON object'];
         }
 
-        $errors = [];
-
-        foreach (['name', 'version', 'type', 'namespace', 'entrypoint'] as $field) {
-            if (!isset($data[$field]) || !is_string($data[$field]) || trim($data[$field]) === '') {
-                $errors[] = "missing or empty required field: {$field}";
-            }
-        }
-
-        if (isset($data['name']) && is_string($data['name'])
-            && preg_match('#^[a-z0-9]([a-z0-9._-]*)/[a-z0-9]([a-z0-9._-]*)$#', $data['name']) !== 1) {
-            $errors[] = "name must be composer-style vendor/plugin (lowercase): '{$data['name']}'";
-        }
-
-        if (isset($data['version']) && is_string($data['version']) && preg_match(self::SEMVER, $data['version']) !== 1) {
-            $errors[] = "version must be semver: '{$data['version']}'";
-        }
-
-        if (isset($data['capabilities'])) {
-            if (!is_array($data['capabilities'])) {
-                $errors[] = 'capabilities must be an object';
-            } else {
-                $errors = [...$errors, ...$this->capabilityErrors($data['capabilities'])];
-            }
-        }
-
-        if (isset($data['contracts'])) {
-            if (!is_array($data['contracts'])) {
-                $errors[] = 'contracts must be an object';
-            } else {
-                $errors = [...$errors, ...$this->contractErrors($data['contracts'])];
-            }
-        }
-
-        return $errors;
-    }
-
-    /**
-     * @param array<mixed> $capabilities
-     *
-     * @return list<string>
-     */
-    private function capabilityErrors(array $capabilities): array
-    {
-        $errors = [];
-        $requiredByKind = [
-            'provides' => ['id', 'interface', 'contractVersion', 'service'],
-            'requires' => ['id', 'interface', 'constraint'],
-            'suggests' => ['id', 'interface', 'constraint'],
+        return [
+            ...self::missing($data, ['name', 'version', 'type', 'namespace', 'entrypoint'], static fn (string $field): string => "missing or empty required field: {$field}"),
+            ...self::format($data['name'] ?? null, self::PACKAGE, 'name must be composer-style vendor/plugin (lowercase)'),
+            ...self::format($data['version'] ?? null, self::SEMVER, 'version must be semver'),
+            ...self::section('capabilities', $data['capabilities'] ?? []),
+            ...self::section('contracts', $data['contracts'] ?? []),
         ];
+    }
 
-        foreach ($requiredByKind as $kind => $requiredKeys) {
-            if (!isset($capabilities[$kind])) {
+    /**
+     * Required fields are non-empty strings at both the document and capability levels.
+     *
+     * @param \Closure(string): string $message
+     * @param array<mixed>             $data
+     * @param list<string>             $keys
+     *
+     * @return list<string>
+     */
+    private static function missing(array $data, array $keys, \Closure $message): array
+    {
+        $missing = array_filter($keys, static fn (string $key): bool => !is_string($data[$key] ?? null) || trim($data[$key]) === '');
+
+        return array_values(array_map($message, $missing));
+    }
+
+    /**
+     * A non-string already has a required-field diagnostic. An empty string still gets
+     * both diagnostics in the established order.
+     *
+     * @return list<string>
+     */
+    private static function format(mixed $value, string $pattern, string $rule): array
+    {
+        return is_string($value) && preg_match($pattern, $value) !== 1 ? ["{$rule}: '{$value}'"] : [];
+    }
+
+    /**
+     * Both manifest generations group entries in the same order. Their leaf records
+     * differ, and malformed groups must leave the remaining diagnostics intact.
+     *
+     * @return list<string>
+     */
+    private static function section(string $section, mixed $groups): array
+    {
+        if (!is_array($groups)) {
+            return ["{$section} must be an object"];
+        }
+        $errors = [];
+        foreach (self::REQUIRED as $kind => $keys) {
+            $records = $groups[$kind] ?? [];
+            if (!is_array($records)) {
+                $errors[] = "{$section}.{$kind} must be an array";
+
                 continue;
             }
-            if (!is_array($capabilities[$kind])) {
-                $errors[] = "capabilities.{$kind} must be an array";
-                continue;
-            }
-            foreach ($capabilities[$kind] as $i => $record) {
-                $at = "capabilities.{$kind}[{$i}]";
-                if (!is_array($record)) {
-                    $errors[] = "{$at} must be an object";
-                    continue;
-                }
-                foreach ($requiredKeys as $key) {
-                    if (!isset($record[$key]) || !is_string($record[$key]) || trim($record[$key]) === '') {
-                        $errors[] = "{$at}: missing required key '{$key}'";
-                    }
-                }
-                if (isset($record['interface']) && is_string($record['interface']) && preg_match(self::FQCN, $record['interface']) !== 1) {
-                    $errors[] = "{$at}.interface is not a valid FQCN: '{$record['interface']}'";
-                }
-                if ($kind === 'provides') {
-                    if (isset($record['service']) && is_string($record['service']) && preg_match(self::FQCN, $record['service']) !== 1) {
-                        $errors[] = "{$at}.service is not a valid FQCN: '{$record['service']}'";
-                    }
-                    if (isset($record['contractVersion']) && is_string($record['contractVersion']) && preg_match(self::SEMVER, $record['contractVersion']) !== 1) {
-                        $errors[] = "{$at}.contractVersion must be semver: '{$record['contractVersion']}'";
-                    }
-                }
+            foreach ($records as $index => $record) {
+                $at = "{$section}.{$kind}[{$index}]";
+                array_push($errors, ...($section === 'contracts'
+                    ? self::contract($record, $at)
+                    : self::capability($record, $at, $keys, $kind === 'provides')));
             }
         }
 
         return $errors;
     }
 
+    /** @return list<string> */
+    private static function contract(mixed $value, string $at): array
+    {
+        return is_string($value) && preg_match(self::FQCN, $value) === 1 ? [] : ["{$at} is not a valid FQCN string"];
+    }
+
     /**
-     * @param array<mixed> $contracts
+     * @param list<string> $keys
      *
      * @return list<string>
      */
-    private function contractErrors(array $contracts): array
+    private static function capability(mixed $record, string $at, array $keys, bool $provided): array
     {
-        $errors = [];
-        foreach (['provides', 'requires', 'suggests'] as $kind) {
-            if (!isset($contracts[$kind])) {
-                continue;
-            }
-            if (!is_array($contracts[$kind])) {
-                $errors[] = "contracts.{$kind} must be an array";
-                continue;
-            }
-            foreach ($contracts[$kind] as $i => $fqcnEntry) {
-                if (!is_string($fqcnEntry) || preg_match(self::FQCN, $fqcnEntry) !== 1) {
-                    $errors[] = "contracts.{$kind}[{$i}] is not a valid FQCN string";
-                }
-            }
+        if (!is_array($record)) {
+            return ["{$at} must be an object"];
         }
 
-        return $errors;
+        return [
+            ...self::missing($record, $keys, static fn (string $key): string => "{$at}: missing required key '{$key}'"),
+            ...self::format($record['interface'] ?? null, self::FQCN, "{$at}.interface is not a valid FQCN"),
+            ...self::format($provided ? ($record['service'] ?? null) : null, self::FQCN, "{$at}.service is not a valid FQCN"),
+            ...self::format($provided ? ($record['contractVersion'] ?? null) : null, self::SEMVER, "{$at}.contractVersion must be semver"),
+        ];
     }
 }

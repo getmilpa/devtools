@@ -17,36 +17,36 @@ namespace Milpa\DevTools\Operations;
 use Milpa\DevTools\Support\RootResolver;
 use Milpa\Attributes\PluginMetadata;
 use Milpa\DevTools\Support\ComposerAutoload;
+use Milpa\DevTools\Validators\ControllerStubValidator;
 use Milpa\DevTools\Validators\MetadataParityValidator;
+use Milpa\DevTools\Validators\OpenApiRouteParityValidator;
 use Milpa\DevTools\Validators\PluginManifestValidator;
 use Milpa\Interfaces\Plugin\PluginInterface;
 use Milpa\DevTools\Validators\ProviderImplementsValidator;
 
 /**
- * Valida un plugin de punta a punta: la forma de su manifiesto y que los servicios que declara
- * realmente implementen sus interfaces.
+ * Validate a legacy manifest or a runtime plugin using the convention that produced it.
+ * The result remains structured so the CLI and other surfaces can present the same verdict.
  *
- * Es el mismo trabajo que hacía `coa:validate`, sin la mitad que pintaba. El comando anterior tenía
- * dos renderers adentro —una versión humana con marcas de color y una `--json` con su propia
- * forma— y decidía entre ellos con un `if` sobre una bandera. Eso es un comando que conoce a sus
- * consumidores: para agregar una superficie había que volver a este archivo.
- *
- * Aquí no hay formato. Devuelve estructura y quien materialice decide cómo se ve, que es la razón
- * por la que la bandera `--json` desapareció en vez de mudarse.
+ * A legacy plugin declares its providers in milpa.json. A runtime plugin supplies a metadata
+ * attribute and can also include generated controllers whose bodies still need implementation.
+ * Both conventions support optional comparison with a local OpenAPI 3.0 or 3.1 document.
+ * That check asks the booted router which methods and paths it actually serves.
  */
 final class ValidateHandler
 {
-    public function __construct(private readonly RootResolver $roots = new RootResolver())
-    {
+    /**
+     * @param null|\Closure(string): array{booted: bool, reason?: ?string, served: list<array{method: string, path: string, name: string}>} $surfaceProbe
+     */
+    public function __construct(
+        private readonly RootResolver $roots = new RootResolver(),
+        private readonly ?\Closure $surfaceProbe = null,
+    ) {
     }
 
     /**
-     * Corre los dos validadores sobre un manifiesto y reporta qué encontró cada uno.
-     *
-     * El manifiesto no encontrado NO es una excepción: es un resultado con `ok: false` y el motivo,
-     * porque «miré y no está» es una observación válida sobre el objetivo que se pidió. Lanzar
-     * obligaría a cada superficie a traducir la excepción a su forma, y sería la superficie
-     * decidiendo qué significa un archivo ausente.
+     * A missing target or invalid optional input gets a structured refusal before boot.
+     * Supplying an empty path must never silently drop a requested parity check.
      *
      * @param array<string, mixed> $input
      *
@@ -58,161 +58,167 @@ final class ValidateHandler
         if ($target === '') {
             return ['ok' => false, 'target' => '', 'manifest' => '', 'error' => 'missing `target`: a plugin name or the path to a milpa.json'];
         }
+        $openapi = $input['openapi'] ?? null;
+        if (\array_key_exists('openapi', $input) && !self::validPath($openapi)) {
+            return ['ok' => false, 'target' => $target, 'manifest' => '', 'error' => '`openapi` must be a file path inside the app root'];
+        }
 
         $root = $this->roots->resolve();
 
-        // LA CONVENCIÓN SE PREGUNTA, no se asume. Este handler hardcodeaba `plugins/<x>/milpa.json`,
-        // que es la ruta de un host legacy — así que en una app de runtime, la que sale de un
-        // `create-project`, `validate` era un comando que SIEMPRE fallaba: ningún plugin de ahí tiene
-        // manifiesto, porque su fuente de verdad es el atributo `#[PluginMetadata]`. Le pasó lo mismo
-        // que a `make` antes de que aprendiera a preguntar.
-        $manifest = is_file($target) ? $target : $this->manifestDe($root, $target);
-
-        if ($manifest === null) {
-            $clase = $this->claseDe($root, $target);
-            if ($clase !== null) {
-                // Un plugin de runtime SÍ se puede validar: lo que se revisa es el atributo, no un
-                // archivo que esa convención no tiene. Contestar «no hay manifiesto» sería exigirle a
-                // alguien un archivo que su convención no usa.
-                return $this->validarPorAtributo($target, $clase);
-            }
-
-            return [
-                'ok' => false,
-                'target' => $target,
-                'manifest' => '',
-                'error' => "plugin «{$target}» not found: neither plugins/{$target}/milpa.json nor a "
-                    . 'class with `#[PluginMetadata]` under src/Plugins/',
-            ];
+        $manifest = is_file($target) ? $target : $this->legacyManifest($root, $target);
+        if ($manifest !== null) {
+            return $this->validateLegacyManifest($root, $target, $manifest, $openapi);
         }
 
-        $forma = (new PluginManifestValidator())->validate($manifest);
-        $proveedores = (new ProviderImplementsValidator())->validate([$manifest]);
-
-        $checks = [
-            'manifest' => ['ok' => $forma->ok(), 'findings' => $forma->errors],
-            'providers' => ['ok' => $proveedores->ok(), 'findings' => $proveedores->violations],
-        ];
-
-        // PARIDAD: que el manifiesto y el atributo digan lo mismo. Estaba implementado y probado desde
-        // antes, y no lo alcanzaba nadie — la tercera vez esta semana que este paquete tenía escrita
-        // una capacidad sin la línea que la enchufa. Y es la que atrapa el desfase más caro: un
-        // `milpa.json` que promete una versión y una clase que declara otra pasan cada uno su propia
-        // revisión, y sólo se contradicen entre sí.
-        $clase = $this->claseDelManifiesto($manifest);
-        if ($clase !== null) {
-            $paridad = (new MetadataParityValidator())->validate($manifest, $clase);
-            $checks['parity'] = ['ok' => $paridad->ok(), 'findings' => $paridad->divergent];
-        }
-
-        $ok = true;
-        foreach ($checks as $check) {
-            $ok = $ok && $check['ok'];
+        $class = $this->runtimeClass($root, $target);
+        if ($class !== null) {
+            return $this->validateRuntime($root, $target, $class, $openapi);
         }
 
         return [
-            'ok' => $ok,
+            'ok' => false,
             'target' => $target,
-            'manifest' => $manifest,
-            'checks' => $checks,
+            'manifest' => '',
+            'error' => "plugin «{$target}» not found: neither plugins/{$target}/milpa.json nor a "
+                . 'class with `#[PluginMetadata]` under src/Plugins/',
         ];
     }
 
-    /**
-     * El `milpa.json` de un plugin en la convención legacy, o `null` si no lo hay.
-     */
-    private function manifestDe(string $root, string $target): ?string
+    /** @phpstan-assert-if-true non-empty-string $path */
+    private static function validPath(mixed $path): bool
     {
-        $ruta = $root . '/plugins/' . $target . '/milpa.json';
-
-        return is_file($ruta) ? $ruta : null;
+        return \is_string($path) && preg_match('/\S/u', $path) === 1 && !str_contains($path, "\0");
     }
 
     /**
-     * La clase de un plugin en la convención de runtime, o `null`.
+     * Validate a legacy plugin manifest, its declared providers, and attribute parity when loadable.
      *
-     * Se busca por convención de ruta y no autocargando a ciegas: `src/Plugins/<X>/<X>.php` es lo que
-     * los generadores de este mismo paquete escriben, así que preguntar por otra cosa sería validar
-     * una convención que nadie produce.
+     * @return array{ok: bool, target: string, manifest: string, checks: array<string, array{ok: bool, findings: list<string>}>}
      */
-    private function claseDe(string $root, string $target): ?string
+    private function validateLegacyManifest(string $root, string $target, string $manifest, ?string $openapi): array
+    {
+        $shape = (new PluginManifestValidator())->validate($manifest);
+        $providers = (new ProviderImplementsValidator())->validate([$manifest]);
+
+        $checks = [
+            'manifest' => ['ok' => $shape->ok(), 'findings' => $shape->errors],
+            'providers' => ['ok' => $providers->ok(), 'findings' => $providers->violations],
+        ];
+
+        $class = $this->manifestClass($manifest);
+        if ($class !== null) {
+            $parity = (new MetadataParityValidator())->validate($manifest, $class);
+            $checks['parity'] = ['ok' => $parity->ok(), 'findings' => $parity->divergent];
+        }
+
+        return $this->report($root, $target, $manifest, $checks, $openapi);
+    }
+
+    /**
+     * Look up the legacy manifest by the local plugin name.
+     */
+    private function legacyManifest(string $root, string $target): ?string
+    {
+        $path = $root . '/plugins/' . $target . '/milpa.json';
+
+        return is_file($path) ? $path : null;
+    }
+
+    /**
+     * Follow the runtime generator's PSR-4 convention. Check the file before attempting
+     * to load the entry point so an unrelated autoloadable class cannot act as a plugin.
+     */
+    private function runtimeClass(string $root, string $target): ?string
     {
         [$namespace, $dir] = ComposerAutoload::primaryNamespace($root) ?? ['App', 'src'];
-        $archivo = $root . '/' . trim($dir, '/') . '/Plugins/' . $target . '/' . $target . '.php';
+        $file = $root . '/' . trim($dir, '/') . '/Plugins/' . $target . '/' . $target . '.php';
 
-        return is_file($archivo) ? $namespace . '\\Plugins\\' . $target . '\\' . $target : null;
+        return is_file($file) ? $namespace . '\\Plugins\\' . $target . '\\' . $target : null;
     }
 
     /**
-     * La clase que un manifiesto dice ser, para poder confrontarla con él.
+     * Find the declared class to compare its metadata with the manifest.
      *
      * @return class-string|null
      */
-    private function claseDelManifiesto(string $manifest): ?string
+    private function manifestClass(string $manifest): ?string
     {
-        $datos = json_decode((string) file_get_contents($manifest), true);
-        if (!\is_array($datos)) {
+        $data = json_decode((string) file_get_contents($manifest), true);
+        $namespace = \is_string($data['namespace'] ?? null) ? trim($data['namespace'], '\\') : '';
+        $entry = \is_string($data['entrypoint'] ?? null) ? $data['entrypoint'] : '';
+        if ($namespace === '' || $entry === '') {
             return null;
         }
 
-        $namespace = \is_string($datos['namespace'] ?? null) ? trim($datos['namespace'], '\\') : '';
-        $entrada = \is_string($datos['entrypoint'] ?? null) ? $datos['entrypoint'] : '';
-        if ($namespace === '' || $entrada === '') {
-            return null;
-        }
+        $class = $namespace . '\\' . basename($entry, '.php');
 
-        /** @var class-string $clase */
-        $clase = $namespace . '\\' . basename($entrada, '.php');
-
-        return class_exists($clase) ? $clase : null;
+        return class_exists($class) ? $class : null;
     }
 
     /**
-     * Valida un plugin de la convención de runtime: su atributo es la fuente de verdad.
+     * Validate runtime metadata and inspect controllers only when present.
      *
      * @return array<string, mixed>
      */
-    private function validarPorAtributo(string $target, string $clase): array
+    private function validateRuntime(string $root, string $target, string $class, ?string $openapi): array
     {
-        if (!class_exists($clase)) {
+        if (!class_exists($class)) {
             return [
                 'ok' => false,
                 'target' => $target,
                 'manifest' => '',
-                'error' => "class «{$clase}» exists on disk and cannot be loaded (autoload? namespace?)",
+                'error' => "class «{$class}» exists on disk and cannot be loaded (autoload? namespace?)",
             ];
         }
 
-        $atributos = (new \ReflectionClass($clase))->getAttributes(PluginMetadata::class);
-        if ($atributos === []) {
+        $attributes = (new \ReflectionClass($class))->getAttributes(PluginMetadata::class);
+        if ($attributes === []) {
             return [
                 'ok' => false,
                 'target' => $target,
                 'manifest' => '',
-                'error' => "«{$clase}» declares no `#[PluginMetadata]`, so the kernel cannot boot it",
+                'error' => "«{$class}» declares no `#[PluginMetadata]`, so the kernel cannot boot it",
             ];
         }
 
-        $meta = $atributos[0]->newInstance();
-        $hallazgos = [];
-        if (trim($meta->name) === '') {
-            $hallazgos[] = 'the attribute declares no `name`';
+        $meta = $attributes[0]->newInstance();
+        $findings = array_values(array_filter([
+            trim($meta->name) === '' ? 'the attribute declares no `name`' : null,
+            preg_match('/^\d+\.\d+\.\d+/', $meta->version) !== 1 ? "`version` is not semver: «{$meta->version}»" : null,
+            !is_subclass_of($class, PluginInterface::class) ? "«{$class}» does not implement PluginInterface" : null,
+        ]));
+
+        $checks = [
+            'attribute' => ['ok' => $findings === [], 'findings' => $findings],
+        ];
+        $controllers = (new ControllerStubValidator())->validate($root, $target);
+        if ($controllers['checked']) {
+            $checks['controllers'] = ['ok' => $controllers['ok'], 'findings' => $controllers['findings']];
         }
-        if (preg_match('/^\d+\.\d+\.\d+/', $meta->version) !== 1) {
-            $hallazgos[] = "`version` is not semver: «{$meta->version}»";
-        }
-        if (!is_subclass_of($clase, PluginInterface::class)) {
-            $hallazgos[] = "«{$clase}» does not implement PluginInterface";
+
+        return $this->report($root, $target, '', $checks, $openapi);
+    }
+
+    /**
+     * Include parity in the aggregate verdict under either plugin convention. Omission
+     * preserves the original checks and does not start a child process.
+     *
+     * @param array<string, array{ok: bool, findings: list<string>}> $checks
+     *
+     * @return array{ok: bool, target: string, manifest: string, convention?: string, checks: array<string, array{ok: bool, findings: list<string>}>}
+     */
+    private function report(string $root, string $target, string $manifest, array $checks, ?string $openapi): array
+    {
+        if ($openapi !== null) {
+            $checks['openapi_parity'] = (new OpenApiRouteParityValidator())->validate($root, $openapi, $this->surfaceProbe);
         }
 
         return [
-            'ok' => $hallazgos === [],
+            'ok' => !\in_array(false, array_column($checks, 'ok'), true),
             'target' => $target,
-            'manifest' => '',
-            'convention' => 'runtime',
-            'checks' => [
-                'attribute' => ['ok' => $hallazgos === [], 'findings' => $hallazgos],
-            ],
+            'manifest' => $manifest,
+            ...($manifest === '' ? ['convention' => 'runtime'] : []),
+            'checks' => $checks,
         ];
     }
 }

@@ -116,4 +116,49 @@ final class Surface
             'source' => $arguments['source'],
         ]];
     }
+
+    /**
+     * Structured activation prerequisite when a booted house does not currently offer `screen:declare`.
+     *
+     * @return array{missing_operation: string, reason: string, plugin: string, config_file: string, action: string}
+     */
+    public static function screenPrerequisite(bool $livePluginAvailable): array
+    {
+        $plugin = 'Milpa\\AppRuntime\\Web\\LivePlugin';
+        if ($livePluginAvailable) {
+            return [
+                'missing_operation' => 'screen:declare',
+                'reason' => 'live_plugin_not_enabled',
+                'plugin' => $plugin,
+                'config_file' => 'config/plugins.php',
+                'action' => "Add {$plugin}::class to config/plugins.php (and configure live.secret for live HTTP routes) so this house offers screen:declare.",
+            ];
+        }
+
+        return [
+            'missing_operation' => 'screen:declare',
+            'reason' => 'live_plugin_not_installed',
+            'plugin' => $plugin,
+            'config_file' => 'config/plugins.php',
+            'action' => "Install milpa/app-runtime and milpa/live-web, then add {$plugin}::class to config/plugins.php so this house offers screen:declare.",
+        ];
+    }
+
+    /**
+     * Human- and agent-readable next-step guidance for `make what=page`, naming the LivePlugin prerequisite first
+     * whenever the booted house proves `screen:declare` is absent from its command catalogue.
+     *
+     * @param array{missing_operation: string, reason: string, plugin: string, config_file: string, action: string}|null $prerequisite
+     */
+    public static function pageGuidance(string $screen, string $route, string $operation, ?array $prerequisite = null): string
+    {
+        if ($prerequisite === null) {
+            return "The page is NOT served yet: `make` scaffolds, and a screen is declared by the house. Once what this call scaffolded has landed in the house, run `next` exactly as given — "
+                . "{$operation} declares the screen «{$screen}» and mounts it at GET {$route}, with the house's look and no HTML of yours.";
+        }
+
+        return "The page is NOT served yet, and `{$prerequisite['missing_operation']}` is NOT currently offered by this house ({$prerequisite['reason']}). "
+            . "First: {$prerequisite['action']} Once that and what this call scaffolded have landed in the house, run `next` exactly as given — "
+            . "{$operation} declares the screen «{$screen}» and mounts it at GET {$route}, with the house's look and no HTML of yours.";
+    }
 }

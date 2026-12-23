@@ -245,8 +245,8 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
         self::assertStringContainsString('construction (GET /blog', (string) $r['verified']);
     }
 
-    /** A constructor that throws is refused with its own message — the request would have died on it too. */
-    public function testAConstructorThatThrowsIsRefusedWithItsMessage(): void
+    /** A constructor failure names the stage and keeps the application message private. */
+    public function testAConstructorThatThrowsIsRefusedWithoutExposingItsMessage(): void
     {
         $content = str_replace(
             "final class BlogController\n{\n",
@@ -257,7 +257,8 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
         $r = $this->implement($content);
 
         self::assertFalse($r['ok']);
-        self::assertStringContainsString('no posts table yet', (string) $r['error']);
+        self::assertStringContainsString('controller construction failed', (string) $r['error']);
+        self::assertStringNotContainsString('no posts table yet', (string) $r['error']);
         self::assertSame([], $r['diagnostic']['result']['unresolvable'] ?? null);
     }
 
@@ -293,7 +294,8 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
 
         self::assertTrue($r['ok'], (string) ($r['error'] ?? ''));
         self::assertStringContainsString('construction unjudged', (string) $r['verified']);
-        self::assertStringContainsString('the store is not configured', (string) $r['verified']);
+        self::assertStringContainsString('house boot failed', (string) $r['verified']);
+        self::assertStringNotContainsString('the store is not configured', (string) $r['verified']);
         self::assertStringNotContainsString($this->root, (string) $r['verified'], 'an absolute path reached the answer');
     }
 

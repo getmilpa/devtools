@@ -83,13 +83,46 @@ final readonly class PhpSource
             if (!$token->is(T_CLASS) || ($index > 0 && $this->tokens[$index - 1]->is([T_DOUBLE_COLON, T_NEW]))) {
                 continue;
             }
-            $open = $this->find([ord('{')], $index, \count($this->tokens))
-                ?? throw new \RuntimeException('unbalanced braces after the class declaration');
-
-            return ['keyword' => $index, 'open' => $open, 'close' => $this->closing($open)];
+            return $this->bodyAt($index);
         }
 
         throw new \RuntimeException('no class declaration found');
+    }
+
+    /**
+     * Match the declaration from the controller's PSR-4 path. A file can include helper
+     * classes, bracketed namespaces and class constants in attributes.
+     *
+     * @return array{keyword: int, open: int, close: int}|null
+     */
+    private function namedClass(string $fqcn): ?array
+    {
+        $namespace = '';
+        for ($i = 0, $n = \count($this->tokens); $i < $n; ++$i) {
+            $token = $this->tokens[$i];
+            if ($token->is(T_NAMESPACE)) {
+                $namespace = $this->tokens[++$i]->is('{') ? '' : $this->tokens[$i]->text . '\\';
+                if ($namespace !== '') {
+                    ++$i; // Skip the semicolon or namespace opening brace.
+                }
+            } elseif ($token->id === ord('{')) {
+                $i = $this->closing($i);
+            } elseif ($token->is(T_CLASS) && $this->tokens[$i + 1]->is(T_STRING)
+                && strcasecmp($namespace . $this->tokens[$i + 1]->text, $fqcn) === 0) {
+                return $this->bodyAt($i);
+            }
+        }
+
+        return null;
+    }
+
+    /** @return array{keyword: int, open: int, close: int} */
+    private function bodyAt(int $index): array
+    {
+        $open = $this->find([ord('{')], $index, \count($this->tokens))
+            ?? throw new \RuntimeException('unbalanced braces after the class declaration');
+
+        return ['keyword' => $index, 'open' => $open, 'close' => $this->closing($open)];
     }
 
     /**
@@ -98,16 +131,23 @@ final readonly class PhpSource
      *
      * @return array{open: int, close: int}|null
      */
-    public function method(string $name): ?array
+    public function method(string $name, ?string $fqcn = null): ?array
     {
-        $body = $this->classBody();
-        for ($i = $body['open'] + 1; $i < $body['close']; ++$i) {
+        $body = $fqcn === null ? $this->classBody() : $this->namedClass($fqcn);
+
+        return $body === null ? null : $this->methodIn($name, $body['open'], $body['close']);
+    }
+
+    /** @return array{open: int, close: int}|null */
+    private function methodIn(string $name, int $begin, int $end): ?array
+    {
+        for ($i = $begin + 1; $i < $end; ++$i) {
             $token = $this->tokens[$i];
             if ($token->id === ord('{')) {
                 $i = $this->closing($i);
             } elseif ($token->is(T_FUNCTION) && $this->tokens[$i + 1]->is(T_STRING)
                 && strcasecmp($this->tokens[$i + 1]->text, $name) === 0) {
-                $open = $this->find([ord('{'), ord(';')], $i + 1, $body['close']);
+                $open = $this->find([ord('{'), ord(';')], $i + 1, $end);
                 if ($open !== null && $this->tokens[$open]->id === ord('{')) {
                     return ['open' => $open, 'close' => $this->closing($open)];
                 }

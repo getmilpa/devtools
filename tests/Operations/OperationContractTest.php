@@ -70,7 +70,7 @@ final class OperationContractTest extends TestCase
         $violations = [
             'identifier-shaped-names' => [
                 ['what' => 'entity', 'plugin' => '../evil', 'name' => 'Task'],
-                '^[A-Za-z_][A-Za-z0-9_]*$',
+                '\A[A-Za-z_][A-Za-z0-9_]*\z',
                 null,
             ],
             'plugin-directory-exists' => [
@@ -83,6 +83,10 @@ final class OperationContractTest extends TestCase
             ],
         ];
 
+        self::assertStringContainsString(
+            $violations['identifier-shaped-names'][1],
+            $this->operation('make')->preconditions[0]->description,
+        );
         $declared = array_map(
             static fn (DeclaredCondition $c): string => $c->name,
             $this->operation('make')->preconditions,

@@ -61,12 +61,11 @@ use Milpa\Plugin\Operations\PluginManagementPlugin;
  * Pedir firma para andamiar un controller convertiría la compuerta en trámite, y una compuerta que
  * se pide siempre se aprueba sin leer. Se reserva para lo que no se puede deshacer.
  *
- * ── LO QUE SÍ CUIDA ─────────────────────────────────────────────────────────────────────────────
+ * ── ARTIFACT IDENTIFIERS ───────────────────────────────────────────────────────────────────────
  *
- * `plugin` y `name` se interpolan directo en rutas del sistema de archivos, así que ambos tienen que
- * casar `^[A-Za-z_][A-Za-z0-9_]*$`. Un `name` como `../../../tmp/x` jamás llega a los generadores.
- * Esa guarda venía del comando y se conserva palabra por palabra: al volverse átomo la entrada deja
- * de venir sólo de una terminal, así que importa más, no menos.
+ * Both plugin and name become filesystem path components. Each must match the complete
+ * identifier pattern \A[A-Za-z_][A-Za-z0-9_]*\z, including the last byte. No generator
+ * sees an invalid identifier, regardless of which surface submitted it.
  *
  * ── WHAT IT WRITES BOOTS FIRST (greenhouse decisions/0527) ──────────────────────────────────────
  *
@@ -85,6 +84,9 @@ final class MakeHandler
     /** The one artifact no generator writes whole: a page is a screen, declared by the house ({@see Surface}). */
     private const PAGE = 'page';
 
+    /** Complete name grammar shared by validation, the contract and its refusal (0624). */
+    public const IDENTIFIER = '\A[A-Za-z_][A-Za-z0-9_]*\z';
+
     /** @var array<string, GeneratorInterface> */
     private array $generadores = [];
 
@@ -102,18 +104,24 @@ final class MakeHandler
     /** @var \Closure(string): ?BootWitnessInterface */
     private readonly \Closure $witnessFor;
 
-    /** @var \Closure(string): array<string, string> the routes declared screens are mounted at in a house, each with its screen */
-    private readonly \Closure $mounted;
+    /** @var \Closure(string): array{booted: bool, served?: list<array{method: string, path: string, name: string}>, commands: list<string>, livePluginAvailable: bool} */
+    private readonly \Closure $surface;
 
     /**
-     * @param null|\Closure(string): ?BootWitnessInterface $witnessFor the house's witness for a root — a test's seam;
-     *                                                                 null asks milpa/plugin for the host's by name
+     * @param null|\Closure(string): ?BootWitnessInterface                                                                                                                    $witnessFor The host's witness for the application root.
+     * @param null|\Closure(string): array<string, string>                                                                                                                    $mounted    A supplied screen map does not require booting the host.
+     * @param null|\Closure(string): array{booted: bool, served?: list<array{method: string, path: string, name: string}>, commands: list<string>, livePluginAvailable: bool} $surface    One boot answers both route and command questions.
      */
-    public function __construct(private readonly RootResolver $roots = new RootResolver(), ?\Closure $witnessFor = null, ?\Closure $mounted = null)
-    {
+    public function __construct(
+        private readonly RootResolver $roots = new RootResolver(),
+        ?\Closure $witnessFor = null,
+        private readonly ?\Closure $mounted = null,
+        ?\Closure $surface = null,
+    ) {
         $this->witnessFor = $witnessFor ?? static fn (string $root): ?BootWitnessInterface => PluginManagementPlugin::hostWitness($root);
-        // Route → screen mounted there, for a root. Null: the booted house is asked ({@see ServedRoutes}).
-        $this->mounted = $mounted ?? static fn (string $root): array => (new ServedRoutes())->mountedScreens($root);
+        $this->surface = $surface ?? ($mounted === null
+            ? (new ServedRoutes())->houseSurface(...)
+            : static fn (): array => ['booted' => false, 'commands' => [], 'livePluginAvailable' => false]);
         $generadores = [
             new ControllerGenerator(),
             new EntityGenerator(),
@@ -209,9 +217,9 @@ final class MakeHandler
         if ($form !== null) {
             return $form;
         }
-        $identifier = '/^[A-Za-z_][A-Za-z0-9_]*$/';
+        $identifier = '/' . self::IDENTIFIER . '/';
         if (preg_match($identifier, $plugin) !== 1 || preg_match($identifier, $name) !== 1) {
-            return '«plugin» and «name» must match ^[A-Za-z_][A-Za-z0-9_]*$ — no slashes, no dots';
+            return '«plugin» and «name» must match ' . self::IDENTIFIER . ' — no slashes, no dots';
         }
 
         // Creating a plugin requires both positionals to agree. Repeat the argument the
@@ -511,7 +519,8 @@ final class MakeHandler
         } catch (\InvalidArgumentException $e) {
             return $this->falla($e->getMessage());
         }
-        $taken = $this->screenMountedAt($root, $route);
+        $state = ($this->surface)($root);
+        $taken = $this->screenMountedAt($root, $route, $state);
         if ($taken !== null && $taken !== $screen) {
             return $this->falla($this->mountedRefusal($route, $taken));
         }
@@ -541,20 +550,36 @@ final class MakeHandler
         }
         $next = Surface::next($screen, $route, $plugin, $entity, $columns);
 
-        return ['guidance' => "The page is NOT served yet: `make` scaffolds, and a screen is declared by the house. Once what this call scaffolded has landed in the house, run `next` exactly as given — "
-            . "{$next['operation']} declares the screen «{$screen}» and mounts it at GET {$route}, with the house's look and no HTML of yours."]
+        $prerequisite = self::prerequisite($state);
+
+        return ['guidance' => Surface::pageGuidance($screen, $route, $next['operation'], $prerequisite)]
             + $made
-            + ['surface' => Surface::visual($route, $screen, $taken === $screen), 'next' => $next];
+            + ['surface' => Surface::visual($route, $screen, $taken === $screen)]
+            + ($prerequisite === null ? [] : ['prerequisite' => $prerequisite])
+            + ['next' => $next];
+    }
+
+    /**
+     * A failed boot says nothing about whether a house offers the declaration command.
+     *
+     * @param array{booted: bool, commands: list<string>, livePluginAvailable: bool} $state
+     *
+     * @return array{missing_operation: string, reason: string, plugin: string, config_file: string, action: string}|null
+     */
+    private static function prerequisite(array $state): ?array
+    {
+        return $state['booted'] && !\in_array('screen:declare', $state['commands'], true)
+            ? Surface::screenPrerequisite($state['livePluginAvailable']) : null;
     }
 
     /** Check the screen, then the required route and the underlying entity name. */
     private function pageRoute(string $screen, ?string $route, string $entity): string
     {
         $error = match (true) {
-            preg_match('/^[a-z][a-z0-9]*$/D', $screen) !== 1 =>
+            preg_match('/\A[a-z][a-z0-9]*\z/', $screen) !== 1 =>
                 "a page is named like its screen: lowercase letters and digits, starting with a letter — «{$screen}» is not",
             $route === null => 'a page needs a route: route=/' . $screen,
-            preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $entity) !== 1 =>
+            preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $entity) !== 1 =>
                 'a page needs «entity»: the entity whose public rows it lists, e.g. entity=<Entity>',
             default => null,
         };
@@ -613,9 +638,12 @@ final class MakeHandler
     }
 
     /** The screen mounted at a route in this house, or null. */
-    private function screenMountedAt(string $root, string $route): ?string
+    /** @param array{served?: list<array{method: string, path: string, name: string}>}|null $state */
+    private function screenMountedAt(string $root, string $route, ?array $state = null): ?string
     {
-        foreach (($this->mounted)($root) as $mounted => $screen) {
+        $screens = $this->mounted !== null ? ($this->mounted)($root)
+            : ServedRoutes::mountedScreensFrom(($state ?? ($this->surface)($root))['served'] ?? []);
+        foreach ($screens as $mounted => $screen) {
             if (Surface::key((string) $mounted) === Surface::key($route)) {
                 return $screen;
             }

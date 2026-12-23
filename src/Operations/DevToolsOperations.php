@@ -83,6 +83,10 @@ final class DevToolsOperations implements CommandProvider
                             'description' => 'Local plugin directory, or the path to a milpa.json manifest',
                             'x-milpa-source' => ['tool' => 'artifact:list', 'key' => 'plugin'],
                         ],
+                        'openapi' => [
+                            'type' => 'string',
+                            'description' => 'Optional OpenAPI 3.0.x or 3.1.x JSON path inside the app root to verify every declared HTTP route is mounted in the house router',
+                        ],
                     ],
                     'required' => ['target'],
                 ],
@@ -122,7 +126,7 @@ final class DevToolsOperations implements CommandProvider
                         ],
                         'plugin' => [
                             'type' => 'string',
-                            'description' => 'Target plugin directory: one identifier ^[A-Za-z_][A-Za-z0-9_]*$, no paths. Use an existing directory when adding artifacts. When scaffolding a NEW plugin, use exactly the name the task gives it: no suffix is added. Write scopes are granted per this name (plugins.<plugin>:write).',
+                            'description' => 'Target plugin directory: one identifier ' . MakeHandler::IDENTIFIER . ', no paths. Use an existing directory when adding artifacts. When scaffolding a NEW plugin, use exactly the name the task gives it: no suffix is added. Write scopes are granted per this name (plugins.<plugin>:write).',
                             'x-milpa-source' => ['tool' => 'artifact:list', 'key' => 'plugin'],
                         ],
                         'name' => ['type' => 'string', 'description' => 'The class to create. For what=plugin, the same name as plugin. For what=page, the screen: lowercase letters and digits, starting with a letter'],
@@ -172,7 +176,7 @@ final class DevToolsOperations implements CommandProvider
                 preconditions: [
                     new DeclaredCondition(
                         'identifier-shaped-names',
-                        '`plugin` and `name` match ^[A-Za-z_][A-Za-z0-9_]*$ — no slashes, no dots; '
+                        '`plugin` and `name` match ' . MakeHandler::IDENTIFIER . ' — no slashes, no dots; '
                             . 'a violating name is refused before any generator runs',
                     ),
                     new DeclaredCondition(

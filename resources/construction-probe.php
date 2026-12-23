@@ -33,12 +33,23 @@ $say = static function (array $answer): never {
     fwrite(\STDOUT, (string) json_encode($answer, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE));
     exit(0);
 };
-$relative = static fn (string $text): string => str_replace($root . '/', '', $text);
 
-register_shutdown_function(static function () use ($say, $relative): void {
+// A throwable or fatal can include application data even on its first line. Public reasons
+// identify only the stage. Use the same vocabulary on normal and shutdown paths.
+$phase = 'boot';
+$failed = static function () use ($say, &$phase): never {
+    $reason = match ($phase) {
+        'surface' => 'route and command inspection failed',
+        'collaborators' => 'operation collaborator inspection failed',
+        'construction' => 'controller construction failed',
+        default => 'house boot failed',
+    };
+    $say(['booted' => false, 'reason' => $reason]);
+};
+register_shutdown_function(static function () use ($failed): void {
     $error = error_get_last();
-    if ($error !== null && \in_array($error['type'], [\E_ERROR, \E_PARSE, \E_CORE_ERROR, \E_COMPILE_ERROR], true)) {
-        $say(['booted' => false, 'reason' => $relative($error['message'])]);
+    if ($error !== null && \in_array($error['type'], [\E_ERROR, \E_PARSE, \E_CORE_ERROR, \E_COMPILE_ERROR, \E_USER_ERROR], true)) {
+        $failed();
     }
 });
 
@@ -72,22 +83,36 @@ try {
         'container' => $boot['container'],
     ]);
     $boot['container']->registerService(\Milpa\Runtime\Kernel::class, $kernel);
-} catch (\Throwable $e) {
-    $say(['booted' => false, 'reason' => $relative($e::class . ': ' . $e->getMessage())]);
+} catch (\Throwable) {
+    $failed();
 }
 
 // WITH NO CLASS TO BUILD, THE HOUSE IS ASKED FOR ITS WHOLE ROUTE TABLE (greenhouse decisions/0567, slice BV-2):
 // what `make` needs to know before scaffolding a route — whether something already answers there.
 if ($class === '') {
-    $served = [];
-    foreach ($kernel->router()->routes() as $route) {
-        $served[] = [
-            'method' => implode('|', array_map(static fn (\Milpa\Http\HttpMethod $m): string => $m->value, $route->methods)),
-            'path' => $route->path,
-            'name' => (string) ($route->name ?? ''),
-        ];
+    $phase = 'surface';
+    try {
+        $served = [];
+        foreach ($kernel->router()->routes() as $route) {
+            $served[] = [
+                'method' => implode('|', array_map(static fn (\Milpa\Http\HttpMethod $m): string => $m->value, $route->methods)),
+                'path' => $route->path,
+                'name' => (string) ($route->name ?? ''),
+            ];
+        }
+        $commands = [];
+        foreach ($kernel->commands() as $command) {
+            $commands[] = (string) $command->name;
+        }
+        $say([
+            'booted' => true,
+            'served' => $served,
+            'commands' => array_values(array_unique($commands)),
+            'live_plugin_available' => class_exists('Milpa\\AppRuntime\\Web\\LivePlugin'),
+        ]);
+    } catch (\Throwable) {
+        $failed();
     }
-    $say(['booted' => true, 'served' => $served]);
 }
 
 // WHAT AN OPERATION'S run() WORKS THROUGH IS HANDED BY THE ENTRY THAT LISTS IT (greenhouse evidence/1154). The house
@@ -96,6 +121,7 @@ if ($class === '') {
 // hand landed green and failed at its first call. So the same act is done here, without running `run()`: the
 // resolver is asked for each type it would be asked for. It is closed over by the handler of the operation, and
 // that is where it is read.
+$phase = 'collaborators';
 $operation = null;
 foreach ($kernel->commands() as $command) {
     $handler = $command->handler ?? null;
@@ -116,8 +142,10 @@ foreach ($kernel->commands() as $command) {
             if (!$resolve instanceof \Closure || !\is_object($resolve($type))) {
                 $unhanded[] = ['type' => $type, 'error' => 'the entry that lists it gave nothing back'];
             }
-        } catch (\Throwable $e) {
-            $unhanded[] = ['type' => $type, 'error' => $relative($e->getMessage())];
+        } catch (\Milpa\Exceptions\ServiceNotFoundException) {
+            $unhanded[] = ['type' => $type, 'error' => 'the collaborator is not registered in the container'];
+        } catch (\Throwable) {
+            $unhanded[] = ['type' => $type, 'error' => 'operation collaborator resolution failed'];
         }
     }
     $operation = ['name' => (string) $command->name, 'handed' => $unhanded === [], 'unhanded' => $unhanded];
@@ -125,6 +153,7 @@ foreach ($kernel->commands() as $command) {
 }
 $asked = $operation === null ? [] : ['operation' => $operation];
 
+$phase = 'construction';
 $routes = [];
 foreach ($kernel->router()->routes() as $route) {
     if ($route->handler !== null && ltrim($route->handler->controller, '\\') === ltrim($class, '\\')) {
@@ -139,7 +168,7 @@ $container = $kernel->container();
 try {
     $built = $container->get($class);
     $say(['booted' => true, 'routes' => $routes, 'built' => \is_object($built)] + $asked);
-} catch (\Throwable $e) {
+} catch (\Throwable) {
     // What the container could not fill, named from the constructor: a parameter whose class-typed hint
     // nothing registered and PHP cannot `new`, with no default and no null to fall back on.
     $unresolvable = [];
@@ -156,15 +185,11 @@ try {
             $unresolvable[] = ['parameter' => '$' . $parameter->getName(), 'type' => $name];
         }
     }
-    $messages = [];
-    for ($cause = $e; $cause !== null; $cause = $cause->getPrevious()) {
-        $messages[] = $relative($cause->getMessage());
-    }
     $say([
         'booted' => true,
         'routes' => $routes,
         'built' => false,
-        'error' => (new \ReflectionClass($e))->getShortName() . ': ' . implode(' ← ', $messages),
+        'error' => 'controller construction failed',
         'unresolvable' => $unresolvable,
     ] + $asked);
 }

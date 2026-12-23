@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.55.6](https://github.com/getmilpa/devtools/compare/v0.55.5...v0.55.6) (2026-12-23)
+
+
+### Bug Fixes
+
+* **devtools:** surface LivePlugin prerequisite on make page and validate stubs and OpenAPI parity ([#218](https://github.com/getmilpa/devtools/issues/218)) ([59f4c9c](https://github.com/getmilpa/devtools/commit/59f4c9caa04d7630763a3370b6ca712cfd92c6a4))
+
 ## [0.55.5](https://github.com/getmilpa/devtools/compare/v0.55.4...v0.55.5) (2026-12-21)
 
 

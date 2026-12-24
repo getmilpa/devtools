@@ -29,7 +29,8 @@ jobs:
         uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
         with:
           php-version: ${{ matrix.php }}
-          coverage: xdebug
+          coverage: pcov
+          ini-values: pcov.directory=.
 
       - name: Message gate (a commit speaks for its author alone)
         uses: ./.github/actions/message-gate
@@ -54,11 +55,9 @@ jobs:
       - name: PHPStan
         run: vendor/bin/phpstan analyse src --no-progress
 
-      - name: PHPUnit + coverage floor
-        env:
-          XDEBUG_MODE: coverage
+      - name: PHPUnit (parallel) + coverage floor
         run: |
-          vendor/bin/phpunit --testsuite DevTools --coverage-clover=build/clover.xml
+          vendor/bin/paratest --processes=4 --testsuite DevTools --coverage-clover=build/clover.xml
           php tools/coverage-floor.php build/clover.xml 95
 
       - name: DocBlock coverage gate

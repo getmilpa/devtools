@@ -1,0 +1,55 @@
+name: CI fast path
+description: >-
+  Decides, inside a required job, whether its heavy steps would only repeat a proof GitHub already
+  holds. Answers release_only or reused_pr_tree when it can prove it, and full in any other case.
+
+# The job always runs and reports under its own name; only the steps guarded by `full` are skipped.
+# How to use it, with the permissions and the fetch depth it needs, is in the README beside this file.
+# The rule and its reasons live in tools/ci-fast-path.php, and its controls in
+# tests/Tools/AShortcutIsAProofOrACompleteRunTest.php.
+
+inputs:
+  proof-steps:
+    description: >-
+      Names of the heavy steps of this job, one per line. Each one has to be guarded with
+      `if: steps.<id>.outputs.full != 'false'`; a run counts as complete when all of them succeeded.
+    required: true
+  version-files:
+    description: >-
+      JSON files whose own version every release changes, one per line. A release that leaves one behind,
+      or changes anything else in it, is not a release.
+    required: false
+    default: ''
+  token:
+    description: >-
+      Reads commits, pull requests and their events, check runs and workflow runs. Read access is all it
+      needs.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  mode:
+    description: full, release_only or reused_pr_tree.
+    value: ${{ steps.decide.outputs.mode }}
+  full:
+    description: "'false' only when the heavy steps can be skipped."
+    value: ${{ steps.decide.outputs.full }}
+  reason:
+    description: One line with the proof, or with what could not be proven.
+    value: ${{ steps.decide.outputs.reason }}
+
+runs:
+  using: composite
+  steps:
+    - name: Prove it or run it all
+      id: decide
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.token }}
+        FAST_PATH_JOB: ${{ job.check_run_id }}
+        FAST_PATH_PROOF_STEPS: ${{ inputs.proof-steps }}
+        FAST_PATH_VERSION_FILES: ${{ inputs.version-files }}
+      run: |
+        # The last value written wins, so a decision that died halfway is a complete run.
+        php "$GITHUB_ACTION_PATH/../../../tools/ci-fast-path.php" ||
+          printf 'mode=full\nfull=true\nreason=the decision itself failed\n' >> "$GITHUB_OUTPUT"

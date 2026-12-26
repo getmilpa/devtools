@@ -93,6 +93,7 @@ and promote ONCE.
    | **an agent, the terminal, MCP — something to WORK with** | `make what=operation` | an operation in the catalogue, with its contract |
    | a visitor reading a page | `make what=page` | a screen, declared with `screen:declare` |
    | an HTTP client | `make what=controller`, `crud` or `resource` | routes |
+   | a person editing the rows of an SQL table that already exists | `make what=schema-crud` with `table` | a list, a form and JSON routes read from the table; run it again after an `ALTER TABLE`, and write the rules in `Rules/`, which it never overwrites |
    | other code in this plugin | `make what=service`, `entity`, `migration`, `job` | a class, SQL migration, or background job handler |
 
    **What a request asks the house to be able to DO is a verb, and each verb is an operation**, one
@@ -118,7 +119,7 @@ and promote ONCE.
    is the safety, not an obstacle. Ask for it in one clear line; when it lands, continue.
 
 3. **Scaffold the structure inside ONE composable trial — `make` with `workspace="new"`, then reuse `workspace`.**
-   `make what=plugin|page|controller|entity|crud|resource|service|operation|tool|migration|job|test` writes real,
+   `make what=plugin|page|controller|entity|crud|schema-crud|resource|service|operation|tool|migration|job|test` writes real,
    conformant, auto-wired structure: an operation is registered in its plugin, a route in its plugin's
    routes. For a domain plugin with stored rows, start directly with `make what=entity ... workspace="new"`
    (which creates both the Entity and a lean `AbstractPlugin` wired to its repository with zero unused route

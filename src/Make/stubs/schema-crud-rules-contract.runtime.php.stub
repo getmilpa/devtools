@@ -1,0 +1,28 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{namespace}}\Rules;
+
+/**
+ * What a row may hold, beyond the types of its table: asked before every insert and every update.
+ *
+ * GENERATED, and the same for every table of this plugin.
+ *
+ * @generated sha256:{{mark}}
+ */
+interface RowRules
+{
+    /**
+     * What is wrong with a row. Nothing is saved unless the answer is `[]`.
+     *
+     * Every column of the table is in `$row`, as it would be saved: a value nobody gave is null, a decimal is text
+     * (it compares as a number), and a date is `Y-m-d`.
+     *
+     * @param array<string, mixed>      $row     the whole row, with the changes in it
+     * @param array<string, mixed>|null $current the row as it is now, or null when it is a new one
+     *
+     * @return array<string, string> a sentence per column that is wrong, or under '' for the row as a whole
+     */
+    public function validate(array $row, ?array $current): array;
+}

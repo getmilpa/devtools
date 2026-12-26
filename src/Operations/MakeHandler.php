@@ -29,6 +29,7 @@ use Milpa\DevTools\Make\Generators\MigrationGenerator;
 use Milpa\DevTools\Make\Generators\OperationGenerator;
 use Milpa\DevTools\Make\Generators\PluginGenerator;
 use Milpa\DevTools\Make\Generators\ResourceGenerator;
+use Milpa\DevTools\Make\Generators\SchemaCrudGenerator;
 use Milpa\DevTools\Make\Generators\ServiceGenerator;
 use Milpa\DevTools\Make\Generators\TestGenerator;
 use Milpa\DevTools\Make\Generators\ToolGenerator;
@@ -127,6 +128,7 @@ final class MakeHandler
             new EntityGenerator(),
             new PluginGenerator(),
             new CrudGenerator(),
+            new SchemaCrudGenerator(),
             new ResourceGenerator(),
             new ServiceGenerator(),
             new ToolGenerator(),
@@ -189,7 +191,7 @@ final class MakeHandler
             return $this->falla("there is no plugin directory «{$plugin}» under plugins/ — create it before scaffolding inside it");
         }
         $runtime = $detector->detect($root, \is_string($input['flavor'] ?? null) ? $input['flavor'] : null) === Flavor::Runtime;
-        if ($kind === self::PAGE || ($runtime && \in_array($kind, ['controller', 'crud'], true))) {
+        if ($kind === self::PAGE || ($runtime && \in_array($kind, ['controller', 'crud', 'schema-crud'], true))) {
             return $this->routed($input, $kind, $root, $plugin, $name);
         }
 
@@ -321,7 +323,8 @@ final class MakeHandler
         // to route. Force belongs to WriteGuard alone: forwarding it to a generator
         // could duplicate an existing insertion even when the file may be overwritten.
         $options = ['fields', 'route', 'path', 'methods', 'table', 'public-when', 'flavor', 'provides',
-            'requires', 'interface', 'needs', 'tool-name', 'description', 'operation', 'reads', 'entity'];
+            'requires', 'interface', 'needs', 'tool-name', 'description', 'operation', 'reads', 'entity',
+            'dsn', 'public-reads'];
         $values = array_map(
             static fn (string $key): mixed => $input[str_replace('-', '_', $key)] ?? ($key === 'path' ? ($input['route'] ?? null) : null),
             $options
@@ -349,7 +352,7 @@ final class MakeHandler
             if (!$dry) {
                 foreach ($result->files as $file) {
                     // Preserve the generator's promise of an idempotent merge into an existing plugin.
-                    $guard->assertWritable($file->path, ($input['force'] ?? false) === true, $file->merge);
+                    $guard->assertWritable($file->path, ($input['force'] ?? false) === true, $file->merge, $file->generated);
                 }
             }
         } catch (\Throwable $e) {
@@ -379,6 +382,7 @@ final class MakeHandler
             $dry => 'would-create',
             !is_file($file->path) => 'created',
             $file->merge => 'merged',
+            $file->generated => 'regenerated',
             default => 'overwritten',
         };
     }
@@ -453,7 +457,7 @@ final class MakeHandler
     /** Inspect promised consequences on disk only for generators which declare them. */
     private function postconditions(string $kind, GenerationContext $context, GenerationResult $result): ?PostconditionReport
     {
-        return \in_array($kind, ['crud', 'entity', 'resource', 'operation'], true)
+        return \in_array($kind, ['crud', 'schema-crud', 'entity', 'resource', 'operation'], true)
             ? (new PostconditionVerifier())->verify($kind, $context, $result->flavor ?? Flavor::Runtime) : null;
     }
 

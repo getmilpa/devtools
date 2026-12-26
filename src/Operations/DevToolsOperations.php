@@ -111,7 +111,7 @@ final class DevToolsOperations implements CommandProvider
                     // different afterwards, even though nothing boots until someone declares it.
                     subject: Subject::Executable,
                 ),
-                description: 'Scaffold a framework artifact (plugin, page, controller, entity, crud, resource, service, operation, tool, migration, job or test) and verify it. Something an agent, the terminal and MCP WORK WITH is what=operation: it scaffolds a declared operation, registered in its plugin, whose body you then write with implement. Use what=migration for milpa/sql MigrationInterface classes and what=job for milpa/jobs JobHandlerInterface classes. A page a visitor reads is what=page: it scaffolds the public entity and answers with `next`, the screen:declare call that serves it at its route with no HTML of yours',
+                description: 'Scaffold a framework artifact (plugin, page, controller, entity, crud, schema-crud, resource, service, operation, tool, migration, job or test) and verify it. Something an agent, the terminal and MCP WORK WITH is what=operation: it scaffolds a declared operation, registered in its plugin, whose body you then write with implement. A table that already exists gets its list, form and JSON API with what=schema-crud, and gets them again after an ALTER TABLE without losing the rules somebody wrote. Use what=migration for milpa/sql MigrationInterface classes and what=job for milpa/jobs JobHandlerInterface classes. A page a visitor reads is what=page: it scaffolds the public entity and answers with `next`, the screen:declare call that serves it at its route with no HTML of yours',
                 handler: [MakeHandler::class, 'handle'],
                 inputSchema: [
                     'type' => 'object',
@@ -121,7 +121,7 @@ final class DevToolsOperations implements CommandProvider
                     'properties' => [
                         'what' => [
                             'type' => 'string',
-                            'enum' => ['plugin', 'page', 'controller', 'entity', 'crud', 'resource', 'service', 'operation', 'tool', 'migration', 'job', 'test'],
+                            'enum' => ['plugin', 'page', 'controller', 'entity', 'crud', 'schema-crud', 'resource', 'service', 'operation', 'tool', 'migration', 'job', 'test'],
                             'description' => 'Which artifact. With «plugin», the next two names are the same',
                         ],
                         'plugin' => [
@@ -131,12 +131,14 @@ final class DevToolsOperations implements CommandProvider
                         ],
                         'name' => ['type' => 'string', 'description' => 'The class to create. For what=plugin, the same name as plugin. For what=page, the screen: lowercase letters and digits, starting with a letter'],
                         'fields' => ['type' => 'string', 'description' => 'Comma-separated `name:type` fields, named in English; prefix the name with `?` for nullable. E.g. «<name>:string, ?<name>:date, <name>:bool». Scalar types: string, text, int, bigint, bool, float, decimal, date, datetime, json. «enum:<Class>(case1,case2,…)» GENERATES the enum with those cases (e.g. «<name>:enum:<Class>(<case>,<case>,…)») — always declare the cases so no enum is left dangling. «belongsTo:<Entity>» creates a relation only for entity with --flavor=legacy; runtime resource degrades it to <entity>_id:int and names it in the postconditions; runtime entity and crud must receive the scalar id directly (e.g. «<entity>_id:int»). Scalar modifiers: length («<name>:string:120») or decimal precision («<name>:decimal:10,2»). There is NO «default» and NO «:nullable» — nullability is the `?`'],
-                        'route' => ['type' => 'string', 'description' => 'Base route, for page, controller and crud: a literal path such as /<path>, no parameters. Refused where a screen is already mounted'],
+                        'route' => ['type' => 'string', 'description' => 'Base route, for page, controller, crud and schema-crud: a literal path such as /<path>, no parameters. Refused where a screen is already mounted'],
                         'returns' => ['type' => 'string', 'enum' => ['page', 'data'], 'description' => 'Required for controller: what its GET route returns. page: a page a visitor reads — no controller is written, the answer is what=page; data: an API'],
                         'entity' => ['type' => 'string', 'description' => 'For page: the entity whose public rows it lists, e.g. <Entity>. With fields it is scaffolded; without, it must exist and declare PUBLIC_WHEN. For operation: the entity of this plugin whose repository its run() receives — where its state lives. Left out, a plugin\'s only entity is the one; with several, name it'],
                         'columns' => ['type' => 'string', 'description' => 'For page: comma-separated fields it shows, in order — the first is the title, the second the body. Default with fields: every field that is not a bool'],
                         'methods' => ['type' => 'string', 'description' => 'Comma-separated methods, for controller'],
-                        'table' => ['type' => 'string', 'description' => 'Table name, for entity, crud, resource and migration'],
+                        'table' => ['type' => 'string', 'description' => 'Table name, for entity, crud, resource and migration. For schema-crud, required: the existing table to read'],
+                        'dsn' => ['type' => 'string', 'description' => 'For schema-crud: the PDO DSN of the database that has the table, with no password in it. A relative SQLite path starts at the app root. Omit it to read the database the app is configured with'],
+                        'public_reads' => ['type' => 'boolean', 'description' => 'For schema-crud, on its first run: anyone may read the list and each row. Omit it and reading needs a recognised caller too'],
                         // VISIBILITY IS DECLARED OR IT DOES NOT EXIST (greenhouse decisions/0460). It is
                         // not inferred from a field's NAME: a generator that guesses intent from
                         // vocabulary gets patched per instance and never closes.
@@ -157,7 +159,7 @@ final class DevToolsOperations implements CommandProvider
                         'flavor' => ['type' => 'string', 'description' => 'Force the convention: runtime or legacy, when it is not detected'],
                         'dry_run' => ['type' => 'boolean', 'description' => 'Plan without writing anything'],
                         'no_verify' => ['type' => 'boolean', 'description' => 'Skip the verification'],
-                        'force' => ['type' => 'boolean', 'description' => 'Overwrite existing files'],
+                        'force' => ['type' => 'boolean', 'description' => 'Overwrite existing files. The rules, gate and plugin of a schema-crud are never overwritten'],
                     ],
                     'required' => ['what', 'plugin', 'name'],
                 ],
@@ -191,26 +193,27 @@ final class DevToolsOperations implements CommandProvider
                 // the per-run truth; the descriptions say which kinds emit which.
                 postconditions: [
                     new DeclaredCondition(PostconditionVerifier::ENTITY_FILE, 'entity, crud, resource: the entity class file exists on disk'),
-                    new DeclaredCondition(PostconditionVerifier::CONTROLLER_FILE, 'crud, resource: the REST controller file exists on disk'),
-                    new DeclaredCondition(PostconditionVerifier::CONTROLLER_REGISTERED, 'crud, resource: the controller is registered in the wiring plugin'),
+                    new DeclaredCondition(PostconditionVerifier::CONTROLLER_FILE, 'crud, schema-crud, resource: the REST controller file exists on disk'),
+                    new DeclaredCondition(PostconditionVerifier::CONTROLLER_REGISTERED, 'crud, schema-crud, resource: the controller is registered in the wiring plugin'),
                     new DeclaredCondition(PostconditionVerifier::REPOSITORY_REGISTERED, 'entity, crud, resource: the entity repository is registered in the wiring plugin'),
-                    new DeclaredCondition(PostconditionVerifier::ROUTES_DECLARED, 'crud, resource: all five REST routes are declared in the wiring plugin'),
-                    new DeclaredCondition(PostconditionVerifier::WRITES_GATED, 'crud, resource: the three mutating routes are declared behind a middleware that exists on disk'),
+                    new DeclaredCondition(PostconditionVerifier::ROUTES_DECLARED, 'crud, schema-crud, resource: all five REST routes are declared in the wiring plugin'),
+                    new DeclaredCondition(PostconditionVerifier::WRITES_GATED, 'crud, schema-crud, resource: the three mutating routes are declared behind a middleware that exists on disk'),
                     new DeclaredCondition(PostconditionVerifier::READS_BOUNDED, 'crud, resource: both read actions ask one visibility seam, and it honours the declared --public-when field'),
                     new DeclaredCondition(PostconditionVerifier::SERVICE_FILE, 'resource: the service class file exists on disk'),
                     new DeclaredCondition(PostconditionVerifier::SERVICE_REGISTERED, 'resource: the service is registered in the wiring plugin'),
                     new DeclaredCondition(PostconditionVerifier::TEST_FILE, 'resource: the behavioral judge is scaffolded under tests/'),
                     new DeclaredCondition(PostconditionVerifier::OPERATION_FILE, 'operation: the declared operation class exists on disk'),
                     new DeclaredCondition(PostconditionVerifier::OPERATION_REGISTERED, 'operation: its plugin lists it in what operations() returns — unlisted, no catalogue shows it'),
-                    new DeclaredCondition(PostconditionVerifier::PLUGIN_REGISTERED, 'advisory — entity, crud, resource: the plugin is listed in config/plugins.php; reported, never failing, because activation is the decision make hands to a human'),
+                    new DeclaredCondition(PostconditionVerifier::PLUGIN_REGISTERED, 'advisory — entity, crud, schema-crud, resource: the plugin is listed in config/plugins.php; reported, never failing, because activation is the decision make hands to a human'),
+                    new DeclaredCondition(PostconditionVerifier::RULES_FILE, 'schema-crud: the file for the rules a person writes exists on disk'),
                     new DeclaredCondition(PostconditionVerifier::PREFIX_ENUM, 'dynamic — entity, crud, resource: one check per enum a --fields entry referenced, named enum:<Class>; the enum file must resolve on disk'),
                     new DeclaredCondition(PostconditionVerifier::PREFIX_RELATION, 'dynamic advisory — resource: one check per belongsTo field, named relation:<Entity>; names the scalar id column the relation was degraded to'),
                 ],
                 artifacts: [
                     'the scaffolded files by kind: plugin wiring, entity, controller, service, operation, tool, test scaffold',
-                    'the postcondition report, for entity, crud, resource and operation runs',
+                    'the postcondition report, for entity, crud, schema-crud, resource and operation runs',
                 ],
-                observableEvidence: 'the files list with per-file actions and, for entity/crud/resource/operation, the postcondition report in the result',
+                observableEvidence: 'the files list with per-file actions and, for entity/crud/schema-crud/resource/operation, the postcondition report in the result',
             ),
             // THE STUBS ARE THE APP'S TO OVERRIDE (greenhouse decisions/0216, point 6): `make` reads
             // <root>/stubs/<name> before the package's copy, and this is how a copy gets there.

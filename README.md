@@ -248,11 +248,11 @@ coa make plugin Inventario Inventario --provides=inventory
 coa make crud Inventario Producto --fields=sku:string,existencia:int
 ```
 
-`make` takes `what` from **six** kinds — `plugin`, `controller`, `entity`, `crud`, `service`,
-`tool` — plus the target plugin and the class name. With `what=plugin` the target *is* the artifact,
+`make` takes `what` from these kinds — `plugin`, `page`, `controller`, `entity`, `crud`, `schema-crud`,
+`resource`, `service`, `operation`, `tool`, `migration`, `job`, `test` — plus the target plugin and the class name. With `what=plugin` the target *is* the artifact,
 so both names are the same value. Everything else is optional and per-kind: `--fields`, `--route`,
 `--methods`, `--table`, `--provides`, `--requires`, `--interface`, `--needs`, `--tool-name`,
-`--description`, `--flavor`.
+`--description`, `--flavor`, `--dsn`, `--public-reads`.
 
 The result is a value, not a log line:
 
@@ -269,12 +269,48 @@ The result is a value, not a log line:
 ]
 ```
 
-Four actions, and each says something different: `would-create` (a `dry_run` plan, nothing touched),
-`created`, `merged` (grafted into an existing file at its marker — not an overwrite), and
+Five actions, and each says something different: `would-create` (a `dry_run` plan, nothing touched),
+`created`, `merged` (grafted into an existing file at its marker — not an overwrite), `regenerated`
+(written again by the generator that owns the whole file), and
 `rolled-back` (written, then undone because the verify failed). `guidance` is the generator's own
 next step — *"register it in config/plugins.php"*, *"no `// {coa:routes}` marker, add the 5 REST
 routes by hand"* — and it is `null` when the write was rolled back, because pointing someone at
 files that no longer exist is worse than saying nothing.
+
+#### Screens for a table that already exists
+
+```bash
+coa make schema-crud Inventory InventoryItem --table=inventory_items
+```
+
+`what=schema-crud` starts from the SQL table instead of from `--fields`. It reads the columns (SQLite, MySQL, MariaDB
+or PostgreSQL) and writes a list, a form with the input of each type, and the same routes as JSON. After an
+`ALTER TABLE`, run the same command again and the new column is in all of them.
+
+What it writes is of two kinds, in different files:
+
+| | files | a second run |
+|---|---|---|
+| generated | `Crud/`, `Controllers/`, `Rules/RowRules.php` | writes them again; one edited by hand is refused without `--force` |
+| yours | `Rules/<Name>Rules.php`, `Http/`, the plugin | never writes them, not even with `--force` |
+
+A rule goes in `Rules/<Name>Rules.php`, and it is asked before every insert and update, from the form and from JSON:
+
+```php
+public function validate(array $row, ?array $current): array
+{
+    return $row['quantity'] < 0 ? ['quantity' => 'There cannot be fewer than none'] : [];
+}
+```
+
+- **Every route needs a recognised caller, reading included**, because nobody has said the rows of an existing table
+  are public. `--public-reads` on the first run opens the list and each row.
+- The table needs a primary key of one column. A binary column is left out, and `guidance` names it.
+- Without `--dsn` it reads the database the app is configured with, which is the one the screens open: the `sql` block
+  of `config/app.php`, else `storage`, else `var/app.sqlite`. A DSN with a password in it is refused, because arguments
+  end up in logs.
+- A write another site's page sends is refused. If a CSRF middleware runs in front, its token travels in the form.
+- The words of the pages are in English; pass your own where the plugin builds `<Name>Page`.
 
 `make` declares `mutating: true` and does **not** require a signature: its blast radius is already
 bounded by `WriteGuard` (never clobbers without `--force`) and by the rollback. `--force` overwrites

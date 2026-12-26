@@ -286,6 +286,29 @@ final class PostconditionVerifierTest extends TestCase
         );
     }
 
+    /** What SparePart has says nothing about Part, and a route that names a controller does not register it. */
+    public function testANameThatEndsLikeThisOneDoesNotAnswerForIt(): void
+    {
+        $dir = $this->root . '/src/Plugins/Shop';
+        mkdir($dir, 0o775, true);
+        $report = function (string $source) use ($dir): \Milpa\DevTools\Make\PostconditionReport {
+            file_put_contents($dir . '/Shop.php', "<?php\n" . $source);
+
+            return (new PostconditionVerifier())->verify('schema-crud', new GenerationContext('Shop', 'Part', ['table' => 'parts'], $this->root), Flavor::Runtime);
+        };
+        $routes = static fn (string $table): string => implode("\n", array_map(static fn (string $verb): string => "'{$table}_{$verb}'", ['index', 'show', 'create', 'update', 'delete']));
+
+        $other = $report("\$c->registerService(SparePartController::class, 1);\n" . $routes('spare_parts'));
+        self::assertFalse($this->check($other, 'controller_registered'));
+        self::assertFalse($this->check($other, 'routes_declared'));
+
+        $routed = $report("new HandlerReference(PartController::class, 'index');\n" . $routes('parts'));
+        self::assertFalse($this->check($routed, 'controller_registered'));
+        self::assertTrue($this->check($routed, 'routes_declared'));
+
+        self::assertTrue($this->check($report('$c->registerService(\\App\\PartController::class, 1);'), 'controller_registered'));
+    }
+
     /** A hand-mangled plugin file (no class declaration) — the one shape the structural inserter refuses. */
     private function preexistingUnwirablePlugin(string $plugin): void
     {

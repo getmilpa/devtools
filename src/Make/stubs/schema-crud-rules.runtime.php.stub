@@ -1,0 +1,24 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{namespace}}\Rules;
+
+/**
+ * The rules of a {{entity}}: yours.
+ *
+ * `make schema-crud` wrote this file once, and never writes it again: not when the table changes, not with --force.
+ */
+final class {{entity}}Rules implements RowRules
+{
+    public function validate(array $row, ?array $current): array
+    {
+        $errors = [];
+
+        // if ($row['<column>'] < 0) {
+        //     $errors['<column>'] = 'What a person reads when it is refused';
+        // }
+
+        return $errors;
+    }
+}

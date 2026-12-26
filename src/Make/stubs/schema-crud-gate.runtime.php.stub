@@ -1,0 +1,40 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{namespace}}\Http;
+
+use Nyholm\Psr7\Response;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Server\MiddlewareInterface;
+use Psr\Http\Server\RequestHandlerInterface;
+
+/**
+ * The screens of {{entity}} answer only a caller this app recognised.
+ *
+ * The table was there before its screens, and nobody has said its rows are public. So reading is behind this as much
+ * as writing is, on every route of {{pluginClass}}::routes() that names it. It is yours: `make` wrote it once.
+ *
+ * It says that somebody was recognised, not what that somebody may do. Who counts is {@see {{entity}}Caller}'s answer.
+ */
+final class {{entity}}Gate implements MiddlewareInterface
+{
+    public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
+    {
+        if ({{entity}}Caller::in($request) !== null) {
+            return $handler->handle($request);
+        }
+
+        return new Response(
+            401,
+            ['Content-Type' => 'application/json', 'Cache-Control' => 'no-store'],
+            (string) json_encode([
+                'error' => 'these screens need a recognised caller',
+                'how' => 'Wire identity so a caller can be recognised: `php bin/coa capabilities:enable milpa/auth`, and '
+                    . 'the `milpa.auth` request attribute reaches this middleware. To open a route to anyone instead, '
+                    . 'take {{entity}}Gate::class off it in {{pluginClass}}::routes(), on purpose.',
+            ], JSON_UNESCAPED_SLASHES),
+        );
+    }
+}

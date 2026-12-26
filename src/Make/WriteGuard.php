@@ -22,16 +22,26 @@ namespace Milpa\DevTools\Make;
 final class WriteGuard
 {
     /**
-     * Throws unless `$path` is free to write: absent, `$force` is true, or `$merge` is true.
+     * Throws unless `$path` is free to write: absent, `$force` is true, `$merge` is true, or it is a `$generated`
+     * file nobody edited.
      *
-     * @param bool $merge Set from the originating {@see PlannedFile::$merge} — a MARKER-BASED,
-     *                    idempotent-safe merge into an already-existing plugin file (see
-     *                    {@see MarkerInserter}) is exactly the "safe to overwrite even without
-     *                    `--force`" case this guard exists to distinguish from an accidental
-     *                    clobber of unrelated hand-written content.
+     * @param bool $merge     Set from the originating {@see PlannedFile::$merge} — a MARKER-BASED,
+     *                        idempotent-safe merge into an already-existing plugin file (see
+     *                        {@see MarkerInserter}) is exactly the "safe to overwrite even without
+     *                        `--force`" case this guard exists to distinguish from an accidental
+     *                        clobber of unrelated hand-written content.
+     * @param bool $generated Set from {@see PlannedFile::$generated}: the file on disk may be replaced as long as
+     *                        nobody edited it since it was generated.
      */
-    public function assertWritable(string $path, bool $force, bool $merge = false): void
+    public function assertWritable(string $path, bool $force, bool $merge = false, bool $generated = false): void
     {
+        if ($generated && !$force && is_file($path)) {
+            if (GeneratedMark::intact((string) file_get_contents($path))) {
+                return;
+            }
+
+            throw new \RuntimeException("{$path} is not as it was generated: somebody edited it (use --force to replace it anyway)");
+        }
         if (is_file($path) && !$force && !$merge) {
             throw new \RuntimeException("{$path} already exists (use --force to overwrite)");
         }

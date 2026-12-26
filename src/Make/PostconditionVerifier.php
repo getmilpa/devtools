@@ -79,6 +79,9 @@ final class PostconditionVerifier
     /** ADVISORY: the plugin is listed in config/plugins.php — reported, never failing the run. */
     public const PLUGIN_REGISTERED = 'plugin_registered';
 
+    /** The rules a person owns, which `schema-crud` writes once. */
+    public const RULES_FILE = 'rules_file';
+
     /** Dynamic prefix: one check per enum a --fields entry referenced, named `enum:<Class>`. */
     public const PREFIX_ENUM = 'enum:';
 
@@ -108,6 +111,7 @@ final class PostconditionVerifier
         self::OPERATION_FILE,
         self::OPERATION_REGISTERED,
         self::PLUGIN_REGISTERED,
+        self::RULES_FILE,
     ];
     public function __construct(
         private readonly FieldParser $parser = new FieldParser(),
@@ -119,13 +123,14 @@ final class PostconditionVerifier
      * Builds the {@see PostconditionReport} for a completed `$kind` generation, checking each
      * consequence that `$kind` promised against the tree under `$context->root`.
      *
-     * Kinds other than `entity`/`crud`/`resource`/`operation` have no filesystem consequences beyond the
+     * Kinds other than `entity`/`crud`/`schema-crud`/`resource`/`operation` have no filesystem consequences beyond the
      * class the shape verifier already covers, so they get an empty (always-ok) report.
      */
     public function verify(string $kind, GenerationContext $context, Flavor $flavor): PostconditionReport
     {
         return match (true) {
             $kind === 'operation' => $this->verifyOperation($context),
+            $kind === 'schema-crud' => $this->verifySchemaCrud($context),
             !\in_array($kind, ['entity', 'crud', 'resource'], true) => new PostconditionReport([]),
             $flavor === Flavor::Legacy => new PostconditionReport([$this->legacyEntityFile($context)]),
             default => $this->verifyRuntime($kind, $context),
@@ -162,6 +167,22 @@ final class PostconditionVerifier
                 $this->writesAreGated($context, $dir),
                 $this->readsAreBounded($context, $dir),
             ] : []),
+            $this->pluginRegistered($context, $namespace, $dir),
+        ]);
+    }
+
+    /** Checks a `make:schema-crud`: its screens are wired behind their gate, and the file of a person's rules is there. */
+    private function verifySchemaCrud(GenerationContext $context): PostconditionReport
+    {
+        [$namespace, $dir] = $this->appLayout($context->root);
+        $plugin = $this->pluginDir($context, $dir);
+
+        return new PostconditionReport([
+            self::classFile(self::CONTROLLER_FILE, 'controller', "{$plugin}/Controllers/{$context->name}Controller.php"),
+            self::classFile(self::RULES_FILE, 'rules', "{$plugin}/Rules/{$context->name}Rules.php"),
+            $this->registration($context, $dir, self::CONTROLLER_REGISTERED),
+            $this->routesDeclared($context, $dir),
+            $this->writesAreGated($context, $dir, 'Gate'),
             $this->pluginRegistered($context, $namespace, $dir),
         ]);
     }
@@ -325,7 +346,8 @@ final class PostconditionVerifier
             self::SERVICE_REGISTERED => 'Service',
         };
         $needle = $class . ($repository ? "::class . 'Repository'" : '::class');
-        $ok = str_contains($this->pluginSource($context, $appDir) ?? '', $needle);
+        // The whole name, so SparePart does not answer for Part; and not a route, which names the class before its action.
+        $ok = preg_match('/\b' . preg_quote($needle, '/') . "(?!\\s*,\\s*')/", $this->pluginSource($context, $appDir) ?? '') === 1;
         $name = $class . ($repository ? ' repository' : '');
 
         return new PostconditionCheck(
@@ -347,7 +369,7 @@ final class PostconditionVerifier
         $table = $context->option('table') ?? strtolower($context->name) . 's';
         $missing = array_filter(
             array_map(static fn (string $verb): string => "{$table}_{$verb}", ['index', 'show', 'create', 'update', 'delete']),
-            static fn (string $name): bool => !str_contains($source ?? '', $name),
+            static fn (string $name): bool => preg_match('/\b' . preg_quote($name, '/') . '\b/', $source ?? '') !== 1,
         );
         $pluginPath = $this->pluginPath($context, $appDir);
 
@@ -372,11 +394,11 @@ final class PostconditionVerifier
      * container cannot produce already fails the dispatch closed, so a named-but-absent gate is the
      * one remaining way to end up open. Both halves, therefore: named, and on disk.
      */
-    private function writesAreGated(GenerationContext $context, string $appDir): PostconditionCheck
+    private function writesAreGated(GenerationContext $context, string $appDir, string $suffix = 'WritesGate'): PostconditionCheck
     {
         $source = $this->pluginSource($context, $appDir);
         $table = $context->option('table') ?? strtolower($context->name) . 's';
-        $gate = $context->name . 'WritesGate';
+        $gate = $context->name . $suffix;
 
         // The generator writes a short, named entry per route. Only inspect the window
         // following that route's quoted name, never a middleware elsewhere in the file.

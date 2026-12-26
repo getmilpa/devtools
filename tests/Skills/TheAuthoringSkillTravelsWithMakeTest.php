@@ -52,7 +52,7 @@ final class TheAuthoringSkillTravelsWithMakeTest extends TestCase
     public function testItNamesEveryKindMakeHasAndNoneItDoesNot(): void
     {
         [, $body] = $this->parts();
-        self::assertSame(1, preg_match_all('/`make what=([a-z]+(?:\|[a-z]+)+)`/', $body, $lines), 'one line lists the kinds, joined by |');
+        self::assertSame(1, preg_match_all('/`make what=([a-z-]+(?:\|[a-z-]+)+)`/', $body, $lines), 'one line lists the kinds, joined by |');
         $line = [1 => $lines[1][0]];
         $named = explode('|', $line[1]);
         $real = (new MakeHandler(new RootResolver(sys_get_temp_dir())))->kinds();
@@ -66,7 +66,7 @@ final class TheAuthoringSkillTravelsWithMakeTest extends TestCase
     {
         [, $body] = $this->parts();
         $real = (new MakeHandler(new RootResolver(sys_get_temp_dir())))->kinds();
-        preg_match_all('/`make what=([a-z]+)`/', $body, $pointed);
+        preg_match_all('/`make what=([a-z-]+)`/', $body, $pointed);
 
         self::assertNotSame([], $pointed[1], 'the control: the skill points at scaffolds by name');
         foreach (array_unique($pointed[1]) as $kind) {

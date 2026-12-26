@@ -119,8 +119,8 @@ final readonly class AppDoctor
     /**
      * Checks modern runtime artifacts on disk without booting the kernel (greenhouse decisions/0650):
      * JSON config syntax (`config/screens.json`, `config/components.json`), installed dev tooling
-     * (`milpa/phpstan-rules`, `milpa/testing`) wired into their configs, and unregistered plugins under
-     * `src/Plugins/`.
+     * (`milpa/phpstan-rules`, `milpa/testing`) wired into their configs, unregistered plugins under
+     * `src/Plugins/`, and entry points the installed router refuses.
      *
      * @param list<string> $declaredPlugins
      *
@@ -175,7 +175,54 @@ final readonly class AppDoctor
             }
         }
 
+        return [...$warnings, ...$this->ambiguousHostWarnings($root)];
+    }
+
+    /**
+     * Entry points whose every request the installed router refuses (greenhouse decisions/0663).
+     *
+     * Since 0.7, milpa/http answers 404 to a request that carries more than one `Host`, because it cannot tell
+     * which site was asked for. Nyholm's creator, used alone, puts two on each request it builds from the globals:
+     * the one of the URI and the one of the client. An app that shipped with that line answers 404 on every route
+     * after `composer update`, and the 404 does not say why.
+     *
+     * A version that is not a number is a branch, and a branch is taken for a current one.
+     *
+     * @return list<string>
+     */
+    private function ambiguousHostWarnings(string $root): array
+    {
+        $version = InstalledPackages::versions($root)['milpa/http'] ?? null;
+        if ($version === null
+            || (preg_match('/\Av?(\d+\.\d+)/', $version, $line) === 1 && version_compare($line[1], '0.7', '<'))) {
+            return [];
+        }
+
+        $warnings = [];
+        foreach (['public/index.php', 'public/worker.php'] as $entry) {
+            if (is_file($root . '/' . $entry) && self::buildsARawRequest((string) file_get_contents($root . '/' . $entry))) {
+                $warnings[] = "{$entry} builds its request with ServerRequestCreator alone, which leaves two Host values on it, "
+                    . "and the installed milpa/http {$version} refuses an ambiguous Host: every route answers 404. "
+                    . 'Take the current entry point with `php bin/coa framework:apply --sign`. If you customized the file, '
+                    . 'that leaves it as it is: build the request there with '
+                    . '`App\Http\IncomingRequestFactory::creator($psr17)->fromGlobals()` instead (greenhouse decisions/0663)';
+            }
+        }
+
         return $warnings;
+    }
+
+    /** Whether the CODE names the raw creator and not the factory that replaces it. Comments and strings do not count. */
+    private static function buildsARawRequest(string $source): bool
+    {
+        $names = [];
+        foreach (\PhpToken::tokenize($source) as $token) {
+            if ($token->is([T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED])) {
+                $names[basename(str_replace('\\', '/', $token->text))] = true;
+            }
+        }
+
+        return isset($names['ServerRequestCreator']) && !isset($names['IncomingRequestFactory']);
     }
 
     /**

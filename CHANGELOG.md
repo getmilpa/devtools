@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.56.0](https://github.com/getmilpa/devtools/compare/v0.55.6...v0.56.0) (2026-12-26)
+
+
+### Features
+
+* add schema-first non-destructive CRUD generator and HTTP upgrade doctor warning ([#224](https://github.com/getmilpa/devtools/issues/224)) ([d2379bb](https://github.com/getmilpa/devtools/commit/d2379bb902055edd9348b251f6fde1c3427d9968))
+
+
+### Performance Improvements
+
+* **ci:** batch PHP lint, run static checks in parallel, and harden release guard ([#221](https://github.com/getmilpa/devtools/issues/221)) ([821898e](https://github.com/getmilpa/devtools/commit/821898ea5d5d4b6e34de6c150ed4055c84bb7a45))
+
 ## [0.55.6](https://github.com/getmilpa/devtools/compare/v0.55.5...v0.55.6) (2026-12-23)
 
 

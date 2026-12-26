@@ -29,6 +29,12 @@ error_reporting(\E_ALL);
 set_error_handler(static function (int $level, string $message, string $file, int $line): never {
     throw new \ErrorException($message, 0, $level, $file, $line);
 });
+// PHP's own report of an uncaught exception goes wherever the ini says, and in a log it ends at the NUL that the name of
+// an anonymous class carries, before the message. The test reads the message, so it is written here.
+set_exception_handler(static function (\Throwable $e): never {
+    fwrite(\STDERR, get_debug_type($e) . ": {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}\n");
+    exit(1);
+});
 
 /** @var array{root: string, plugin: class-string, shell?: bool, requests: list<array{method: string, uri: string, headers?: array<string, string>, body?: string, form?: array<string, mixed>, actor?: string, csrf?: string}>} $visit */
 $visit = unserialize((string) stream_get_contents(\STDIN), ['allowed_classes' => false]);

@@ -14,8 +14,9 @@ declare(strict_types=1);
 namespace Milpa\DevTools\Make\Sql;
 
 /**
- * Reads the columns of an existing table from the database that has it: SQLite through `PRAGMA table_info`, MySQL,
- * MariaDB and PostgreSQL through `information_schema`.
+ * Reads the columns of an existing table from the database that has it: SQLite through `PRAGMA table_xinfo`, which is
+ * `table_info` with the computed columns that one leaves out; MySQL, MariaDB and PostgreSQL through
+ * `information_schema`.
  *
  * It only reads, and it fails closed. A name that is not a plain identifier is refused before the database is asked,
  * because it ends up inside SQL here and inside generated code later. A table that is not there, or that shows no
@@ -62,7 +63,7 @@ final class SqlSchemaIntrospector
     /** @return list<SqlColumn> */
     private function sqlite(\PDO $pdo, string $table): array
     {
-        $rows = $this->rows($pdo, 'PRAGMA table_info("' . $table . '")');
+        $rows = $this->rows($pdo, 'PRAGMA table_xinfo("' . $table . '")');
         $keys = \count(array_filter($rows, static fn (array $row): bool => (int) $row['pk'] > 0));
 
         return array_map(static fn (array $row): SqlColumn => SqlColumn::declared(
@@ -73,6 +74,8 @@ final class SqlSchemaIntrospector
             // Only the lone key declared exactly INTEGER is SQLite's own row number.
             automatic: $keys === 1 && (int) $row['pk'] > 0 && strcasecmp((string) $row['type'], 'INTEGER') === 0,
             hasDefault: $row['dflt_value'] !== null,
+            // 0 is a column like any other; the rest are computed, or a virtual table's own.
+            generated: (int) $row['hidden'] !== 0,
         ), $rows);
     }
 

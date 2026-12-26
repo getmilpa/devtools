@@ -152,6 +152,20 @@ final class SqlSchemaIntrospectorTest extends TestCase
         (new SqlSchemaIntrospector())->columns($pdo, $table);
     }
 
+    /** `PRAGMA table_info` says nothing of these columns, and a list would lose them in silence. */
+    public function testSqliteColumnsTheTableComputesAreReadAndNeverWritten(): void
+    {
+        $pdo = new \PDO('sqlite::memory:');
+        $pdo->exec('CREATE TABLE lines (id INTEGER PRIMARY KEY, units INTEGER, twice INTEGER GENERATED ALWAYS AS (units * 2) VIRTUAL, thrice INTEGER AS (units * 3) STORED)');
+
+        $generated = [];
+        foreach ((new SqlSchemaIntrospector())->columns($pdo, 'lines') as $column) {
+            $generated[$column->name] = $column->generated;
+        }
+
+        self::assertSame(['id' => false, 'units' => false, 'twice' => true, 'thrice' => true], $generated);
+    }
+
     /** The name is refused before it becomes a PHP string, an SQL identifier and an HTML name in generated code. */
     public function testAColumnWhoseNameCannotBeWrittenSafelyIsRefused(): void
     {

@@ -67,6 +67,37 @@ capabilities. Both preferences must appear in the lock. The suites also reject d
 If a suite fails, the control must reach and pass that suite to attribute the failure to the candidate set.
 Use `--no-dev` separately for a deployment proof.
 
+## Plan the train
+
+Run `composer install` in devtools for the planner's development dependency `composer/semver`.
+Each direct sibling directory is identified by its `composer.json` name. Supply the changed names
+as a comma-separated list or repeat `--changed`. A short name such as `http` means `milpa/http`.
+
+```bash
+php tools/pre-release/plan-train.php --siblings=.. --changed=milpa/http,milpa/runtime \
+    --published=milpa/http=0.8.1 --published=milpa/runtime=0.20.0 --json
+```
+
+The example puts runtime first. HTTP 0.8.2 excludes runtimes below 0.20.1 and the runtime bridge
+accepts HTTP 0.8.1. Give exact `--published` witnesses from the starting installation. Without them
+the planner keeps dependency edges and treats conflicts with older versions as prerequisites.
+A reverse requirement that could use an older provider can leave a **conditional** prefix.
+Confirm that provider before using the prefix. A reciprocal block such as admin and app-runtime
+may disappear with an actual compatible published version. Otherwise make a compatibility release
+in the named cycle first.
+
+The default graph includes `require`, `require-dev` and `conflict` between **changed** packages.
+`--production-only` omits development requirements. Candidate versions come from the release-please
+manifest or the Composer version. Independent packages share a level in lexical order.
+The JSON lists the prerequisite edges, levels, cumulative test prefixes, cycles, incompatible pairs
+and blocked packages. Each prefix's `installable` is true for satisfied links in this graph and null
+when a version still needs confirmation. Only a new house checks the full application, including
+unchanged dependencies, the previous consumers and the PHP platform.
+
+Exit 0 means an order exists, 1 indicates a blocked train, and 2 indicates unusable input.
+Before releasing, run `fresh-house.php --suites` for every prefix, keeping the other packages at
+their published versions. Repeat with `--prefer-lowest`. A graph result alone cannot authorize a tag.
+
 ## Call it from a repository
 
 ```yaml

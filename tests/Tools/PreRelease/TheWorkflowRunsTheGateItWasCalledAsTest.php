@@ -114,7 +114,12 @@ final class TheWorkflowRunsTheGateItWasCalledAsTest extends TestCase
     {
         $workflow = (string) json_encode(self::workflow(), \JSON_UNESCAPED_SLASHES);
         foreach (glob(self::ROOT . '/tools/pre-release/*.php') ?: [] as $script) {
-            if (basename($script) !== 'bootstrap.php') {
+            if (basename($script) === 'plan-train.php') {
+                // The planner needs the local development dependencies. The called gate runs bare.
+                $ci = WorkflowReader::read((string) file_get_contents(self::ROOT . '/.github/workflows/ci.yml'));
+                $steps = array_column($ci['jobs']['test']['steps'], 'run');
+                self::assertStringContainsString('php tools/pre-release/plan-train.php', implode("\n", $steps));
+            } elseif (basename($script) !== 'bootstrap.php') {
                 self::assertStringContainsString('gate/tools/pre-release/' . basename($script), $workflow);
             }
         }

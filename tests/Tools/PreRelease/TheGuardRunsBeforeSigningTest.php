@@ -49,17 +49,31 @@ final class TheGuardRunsBeforeSigningTest extends TestCase
         $proof = $workflow['jobs']['verificar'];
         self::assertArrayNotHasKey('permissions', $proof);
         self::assertArrayNotHasKey('continue-on-error', $proof);
-        self::assertSame('getmilpa/devtools', $proof['steps'][0]['with']['repository']);
-        self::assertSame('${{ job.workflow_sha }}', $proof['steps'][0]['with']['ref']);
-        self::assertSame('false', $proof['steps'][0]['with']['persist-credentials']);
-        self::assertSame('${{ inputs.candidate_sha }}', $proof['steps'][2]['env']['CANDIDATE']);
-        self::assertSame('${{ inputs.tag_name || github.event.release.tag_name }}', $proof['steps'][2]['env']['TAG']);
-        self::assertStringNotContainsString('${{', $proof['steps'][2]['run']);
+        self::assertSame('${{ job.workflow_sha }}', $proof['steps'][0]['env']['GATE']);
+        self::assertStringNotContainsString('${{', $proof['steps'][0]['run']);
+        self::assertSame('getmilpa/devtools', $proof['steps'][1]['with']['repository']);
+        self::assertSame('${{ job.workflow_sha }}', $proof['steps'][1]['with']['ref']);
+        self::assertSame('false', $proof['steps'][1]['with']['persist-credentials']);
+        self::assertSame('${{ inputs.candidate_sha }}', $proof['steps'][3]['env']['CANDIDATE']);
+        self::assertSame('${{ inputs.tag_name || github.event.release.tag_name }}', $proof['steps'][3]['env']['TAG']);
+        self::assertStringNotContainsString('${{', $proof['steps'][3]['run']);
         $draft = $workflow['jobs']['draft'];
         self::assertSame('verificar', $draft['needs']);
         self::assertSame("always() && needs.verificar.result != 'success' && (github.event_name == 'release' || inputs.tag_name != '')", $draft['if']);
+        self::assertSame('10', (string) $draft['timeout-minutes']);
         self::assertSame(['contents' => 'write', 'issues' => 'write'], $draft['permissions']);
         self::assertCount(1, $draft['steps']);
+    }
+
+    public function testWorkflowShaGuardFailsClosedBeforeCheckout(): void
+    {
+        $script = self::workflow()['jobs']['verificar']['steps'][0]['run'];
+        foreach (['', 'main', '0123', str_repeat('g', 40)] as $bad) {
+            $refused = Process::run(['bash', '-euo', 'pipefail', '-c', $script], $this->bench, ['GATE' => $bad]);
+            self::assertSame(2, $refused->exit, "Expected refusal for GATE=$bad");
+        }
+        $accepted = Process::run(['bash', '-euo', 'pipefail', '-c', $script], $this->bench, ['GATE' => ReleaseEvidence::SHA]);
+        self::assertSame(0, $accepted->exit, $accepted->out . $accepted->err);
     }
 
     /** @param array<string, string> $environment */
@@ -108,7 +122,7 @@ final class TheGuardRunsBeforeSigningTest extends TestCase
         chmod("$this->bench/gh", 0755);
         chmod("$this->bench/sleep", 0755);
         $jobs = self::workflow()['jobs'];
-        $script = $draft ? $jobs['draft']['steps'][0]['run'] : $jobs['verificar']['steps'][2]['run'];
+        $script = $draft ? $jobs['draft']['steps'][0]['run'] : $jobs['verificar']['steps'][3]['run'];
 
         return Process::run(['bash', '-euo', 'pipefail', '-c', $script], $this->bench, $environment + [
             'PATH' => "$this->bench:" . getenv('PATH'), 'FIXTURE' => $this->bench,

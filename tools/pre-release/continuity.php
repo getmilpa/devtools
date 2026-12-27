@@ -32,7 +32,7 @@ use Milpa\DevTools\Tools\PreRelease\Verdict;
 
 require __DIR__ . '/bootstrap.php';
 
-exit(Gate::main($argv, ['package', 'house'], [], [], static function (Options $options, Verdict $verdict): void {
+exit(Gate::main(Options::argv(), ['package', 'house'], [], [], static function (Options $options, Verdict $verdict): void {
     $house = new House($options->value('house'));
     if (!$verdict->check('the house runs the candidate', static fn (): string => $options->value('package') . ' ' . $house->holds($options->value('package')))) {
         return;

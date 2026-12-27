@@ -37,7 +37,7 @@ use Milpa\DevTools\Tools\PreRelease\Verdict;
 
 require __DIR__ . '/bootstrap.php';
 
-exit(Gate::main($argv, ['package', 'profile', 'checkout'], ['framework', 'stack'], [], static function (Options $options, Verdict $verdict): void {
+exit(Gate::main(Options::argv(), ['package', 'profile', 'checkout'], ['framework', 'stack'], [], static function (Options $options, Verdict $verdict): void {
     $package = $options->value('package');
     $bench = Files::temporary('stack');
     $signer = null;

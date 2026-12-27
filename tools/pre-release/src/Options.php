@@ -35,10 +35,7 @@ final readonly class Options
     {
         $given = [];
         foreach (\array_slice($argv, 1) as $argument) {
-            if (preg_match('/^--([a-z][a-z-]*)(?:=(.*))?$/sD', $argument, $m) !== 1) {
-                throw new Incomplete("«{$argument}» is not an option. Write --name=value.");
-            }
-            [$name, $value] = [$m[1], $m[2] ?? null];
+            [$name, $value] = self::split($argument);
             if (isset($given[$name])) {
                 throw new Incomplete("--$name is given twice.");
             }
@@ -57,6 +54,16 @@ final readonly class Options
         }
 
         return new self($given);
+    }
+
+    /** @return array{string, ?string} */
+    private static function split(string $argument): array
+    {
+        if (preg_match('/^--([a-z][a-z-]*)(?:=(.*))?$/sD', $argument, $m) !== 1) {
+            throw new Incomplete("«{$argument}» is not an option. Write --name=value.");
+        }
+
+        return [$m[1], $m[2] ?? null];
     }
 
     /** A required value. */

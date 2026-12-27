@@ -116,10 +116,16 @@ final class ManyCandidatesShareOneHouseTest extends TestCase
         if ($probe) {
             $house->sowProbe();
         }
-        self::assertSame('1.0.0', $house->holds('milpa/framework'));
+        $verdict = $this->verdict();
+        $verdict->check('template', static fn (): string => $house->holds('milpa/framework', $candidate));
+        self::assertClean($verdict);
+        self::assertSame(['ok    template: 1.0.0', 'PASS: 1 proven.'], $this->said);
         Files::write("$house->root/$file", "<?php // drift\n");
-        $this->expectException(Incomplete::class);
-        $house->holds('milpa/framework');
+        $changed = $this->verdict();
+        $changed->check('template', static fn (): string => $house->holds('milpa/framework', $candidate));
+        self::assertSame(2, $changed->close());
+        self::assertSame([], $changed->regressions());
+        self::assertSame(['template'], array_keys($changed->gaps()));
     }
 
     public function testOneInvocationStillWorksAndAnotherCanAddSeveralCandidates(): void

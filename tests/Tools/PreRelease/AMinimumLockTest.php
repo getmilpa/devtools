@@ -17,7 +17,6 @@ namespace Milpa\DevTools\Tests\Tools\PreRelease;
 
 use Milpa\DevTools\Tools\PreRelease\Files;
 use Milpa\DevTools\Tools\PreRelease\FreshHouse;
-use Milpa\DevTools\Tools\PreRelease\Incomplete;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -66,11 +65,25 @@ final class AMinimumLockTest extends TestCase
     {
         $composer = "$this->bench/composer.php";
         Files::write($composer, self::COMPOSER);
+        $verdict = $this->verdict();
+        $root = "$this->bench/minimum";
+        $verdict->check('minimum lock', static fn (): string => FreshHouse::build(
+            $root,
+            [],
+            true,
+            ['OMIT' => $omit],
+            [\PHP_BINARY, $composer],
+            true,
+        )->root);
         if ($omit !== 'none') {
-            $this->expectException(Incomplete::class);
-            $this->expectExceptionMessage('does not confirm');
+            self::assertSame(2, $verdict->close());
+            self::assertSame([], $verdict->regressions());
+            self::assertSame(['minimum lock'], array_keys($verdict->gaps()));
+            self::assertStringContainsString('does not confirm', $verdict->gaps()['minimum lock']);
+
+            return;
         }
-        $house = FreshHouse::build("$this->bench/minimum", [], true, ['OMIT' => $omit], [\PHP_BINARY, $composer], true);
-        self::assertSame(['prefer-lowest' => true, 'prefer-stable' => true], Files::json("$house->root/composer.lock"));
+        self::assertClean($verdict);
+        self::assertSame(['prefer-lowest' => true, 'prefer-stable' => true], Files::json("$root/composer.lock"));
     }
 }

@@ -158,7 +158,7 @@ final class ValidateHandler
     /**
      * Validate runtime metadata and inspect controllers only when present.
      *
-     * @return array<string, mixed>
+     * @return array{ok: bool, target: string, manifest: string, checks?: array<string, array{ok: bool, findings: list<string>}>, error?: string}
      */
     private function validateRuntime(string $root, string $target, string $class, ?string $openapi): array
     {

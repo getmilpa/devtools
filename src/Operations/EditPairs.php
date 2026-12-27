@@ -131,7 +131,8 @@ final class EditPairs
         $numbers = array_keys($numbers);
         $shown = \array_slice($numbers, 0, self::PLACES);
         $more = \count($numbers) - \count($shown);
-        $width = \strlen((string) max($shown));
+        // Matches are visited in file order, so the final line number is the widest.
+        $width = \strlen((string) end($shown));
         $list = match (true) {
             $more > 0 => 'lines ' . implode(', ', $shown) . " and {$more} more",
             \count($shown) > 1 => 'lines ' . implode(', ', \array_slice($shown, 0, -1)) . ' and ' . end($shown),

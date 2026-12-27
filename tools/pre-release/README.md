@@ -47,6 +47,9 @@ The old package, checkout and profile options still select one candidate. For se
 The workbench checks each version, archive path, copy in `vendor/` and the template's `bin/`, `public/`,
 `config/` and `src/`. The only probe exception is the exact operation and both of its configuration edits.
 The stack proof checks the template before enabling capabilities and again after removing them.
+When testing `milpa/auth`, the stack adds and withdraws `milpa/admin` with it, since admin would
+otherwise install auth before the reference snapshot. A repeated activation without boot evidence
+cannot pass. Its reply may include an invitation and stays out of the failure log.
 
 ```bash
 php tools/pre-release/fresh-house.php --house=trial --suites \

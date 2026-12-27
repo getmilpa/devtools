@@ -82,6 +82,23 @@ final class AStackComposesAndWithdrawsTest extends TestCase
         self::assertClean($this->prove(self::OPERATE, candidate: null));
     }
 
+    /** @return iterable<string, array{string}> */
+    public static function incompleteActivation(): iterable
+    {
+        yield 'without boot evidence' => ['only an invitation'];
+        yield 'rejected' => ['invitation then refusal'];
+        yield 'malformed' => ['truncated invitation'];
+    }
+
+    #[DataProvider('incompleteActivation')]
+    public function testAnInvitationAloneCannotProveBootOrAppearInTheLog(string $fault): void
+    {
+        $verdict = $this->prove(['milpa/auth'], $fault, 'milpa/auth');
+        self::assertOnlyBroke('enable milpa/auth', $verdict);
+        self::assertStringNotContainsString('private invitation', implode("\n", $this->said));
+        self::assertStringNotContainsString('first_passkey', implode("\n", $verdict->regressions()));
+    }
+
     /** @return iterable<string, array{string, string}> */
     public static function faults(): iterable
     {
@@ -234,6 +251,8 @@ final class AStackComposesAndWithdrawsTest extends TestCase
         $operate = ['milpa/auth', 'milpa/admin', 'milpa/agent', 'milpa/devtools', 'milpa/mcp-server', 'milpa/openapi'];
         $serve = ['milpa/sql', 'milpa/idempotency-receipts', 'milpa/forms', 'milpa/roadrunner', 'milpa/telemetry', 'milpa/webhooks'];
         yield 'the stack it belongs to' => ['auto', 'milpa/forms', false, [array_values(array_diff($serve, ['milpa/forms'])), ['milpa/forms']]];
+        yield 'admin requires auth and must follow it' => ['auto', 'milpa/auth', false, [\array_slice($operate, 2), ['milpa/auth', 'milpa/admin']]];
+        yield 'auth without admin' => ['serve', 'milpa/auth', false, [$serve, ['milpa/auth']]];
         yield 'the other one, by name' => ['serve', 'milpa/admin', false, [$serve, ['milpa/admin']]];
         yield 'a package of neither' => ['auto', 'milpa/testing', false, [$operate, ['milpa/testing']]];
         yield 'a package every house has' => ['auto', 'milpa/http', true, [[], $operate]];

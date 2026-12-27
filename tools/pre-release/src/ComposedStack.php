@@ -30,8 +30,8 @@ final class ComposedStack
     /**
      * The packages that are there first, and the ones added after them and taken back at the end.
      *
-     * A capability is added to its siblings and taken back alone. A package every house has cannot be taken
-     * back, so with it the whole stack is.
+     * A capability is taken back with any sibling that would install it first. A package every
+     * house has cannot be taken back, so with it the whole stack is.
      *
      * @param string $choice     `operate`, `serve`, or `auto` for the one that has the package
      * @param bool   $everywhere whether the template already brings the package
@@ -45,7 +45,14 @@ final class ComposedStack
         }
         $stack = self::STACKS[$choice] ?? throw new Incomplete("There is no stack «{$choice}»: write operate, serve or auto.");
 
-        return $everywhere ? [[], $stack] : [array_values(array_diff($stack, [$package])), [$package]];
+        if ($everywhere) {
+            return [[], $stack];
+        }
+        // Admin requires auth. Enabling admin first would already put the candidate in the
+        // reference snapshot, and a second auth activation gives no Composer boot evidence.
+        $added = $package === 'milpa/auth' && \in_array('milpa/admin', $stack, true) ? [$package, 'milpa/admin'] : [$package];
+
+        return [array_values(array_diff($stack, $added)), $added];
     }
 
     /**
@@ -65,27 +72,18 @@ final class ComposedStack
         })) {
             return;
         }
-        if (!self::enable($house, $siblings, $verdict)) {
+        if (!StackInstallation::enable($house, $siblings, $verdict)) {
             return;
         }
         $before = self::photograph($house);
-        if (!self::enable($house, $added, $verdict)) {
+        if (!StackInstallation::enable($house, $added, $verdict)) {
             return;
         }
         if ($candidate !== null && !$verdict->check('the house runs the candidate', static fn (): string => $candidate . ' ' . $house->holds($candidate))) {
             return;
         }
 
-        $verdict->check('one lock holds the whole stack', static function () use ($house, $stack): string {
-            $missing = array_diff($stack, array_keys($house->locked()));
-
-            return $missing === [] ? \count($house->locked()) . ' packages' : throw new Regression('composer.lock does not have ' . implode(', ', $missing));
-        });
-        $verdict->check('no class is defined twice', static function () use ($house): string {
-            $outcome = $house->composer('dump-autoload', '--dry-run', '--optimize', '--strict-ambiguous', '--no-interaction');
-
-            return $outcome->exit === 0 ? 'the autoloader is not ambiguous' : throw new Regression($outcome->excerpt());
-        });
+        StackInstallation::verify($house, $stack, $verdict);
         if (\in_array('milpa/devtools', $stack, true)) {
             $verdict->check('the doctor finds the service healthy', static fn (): string => self::doctor($house));
         }
@@ -96,28 +94,6 @@ final class ComposedStack
             $verdict->check('a worker keeps its requests apart', static fn (): string => Isolation::prove($house));
         }
         $verdict->check('what was added can be taken back', static fn (): string => self::takeBack($house, $before, \in_array('milpa/admin', $added, true)));
-    }
-
-    /** @param list<string> $packages */
-    private static function enable(House $house, array $packages, Verdict $verdict): bool
-    {
-        foreach ($packages as $package) {
-            if (!$verdict->check("enable $package", static function () use ($house, $package): string {
-                $result = $house->result('capabilities:enable', $package, '--sign');
-                // It boots twice: with the packages, and with what the package registers, when it registers something.
-                $packages = \is_array($result['composer'] ?? null) ? $result['composer']['house_boots'] ?? null : null;
-                if ($packages !== true || ($result['house_boots'] ?? true) !== true || ($result['plugins_refused'] ?? null) !== []) {
-                    unset($result['unlocked'], $result['hint'], $result['catalogue']);
-                    throw new Regression("the house did not take $package whole: " . json_encode($result, \JSON_UNESCAPED_SLASHES));
-                }
-
-                return ($house->locked()[$package] ?? 'enabled') . ', and the house boots';
-            })) {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     /**

@@ -74,12 +74,13 @@ final readonly class House
     {
         $outcome = $this->coa(...[...$arguments, '--json']);
         $command = '`coa ' . implode(' ', $arguments) . '`';
-        if ($outcome->exit !== 0) {
-            throw new Regression("$command ended in {$outcome->exit}: " . $outcome->excerpt(1200));
-        }
         $answer = json_decode($outcome->out, true);
-        if (!\is_array($answer) || ($answer['ok'] ?? null) !== true) {
-            throw new Regression("$command did not print one JSON document that says ok: " . $outcome->excerpt());
+        if ($outcome->exit !== 0 || !\is_array($answer) || ($answer['ok'] ?? null) !== true) {
+            $why = $outcome->exit !== 0 ? "ended in {$outcome->exit}" : 'did not print one JSON document that says ok';
+            // Even a failed activation may have printed a one-time invitation.
+            $detail = ($arguments[0] ?? null) === 'capabilities:enable' ? '' : ': ' . $outcome->excerpt($outcome->exit !== 0 ? 1200 : 400);
+
+            throw new Regression("$command $why$detail");
         }
 
         return $answer;

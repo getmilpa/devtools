@@ -94,6 +94,7 @@ final class SurfaceProof
             return Server::on($house->root, static function (Server $web) use ($house, $verdict): string {
                 $verdict->check('the web reads', static fn (): string => WebProof::reads($web));
                 $verdict->check('a missing page is legible', static fn (): string => WebProof::namesAMissingPage($web));
+                $verdict->check('a HEAD is its GET without the body', static fn (): string => WebProof::answersHeadWithoutABody($web));
                 $verdict->check('an unsigned web write is refused', static fn (): string => WebProof::refusesAnUnsignedWrite($house, $web));
 
                 return 'served and stopped';

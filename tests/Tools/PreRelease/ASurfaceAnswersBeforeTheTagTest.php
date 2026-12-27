@@ -15,6 +15,8 @@ declare(strict_types=1);
 
 namespace Milpa\DevTools\Tests\Tools\PreRelease;
 
+use Milpa\DevTools\Tools\PreRelease\Response;
+use Milpa\DevTools\Tools\PreRelease\Server;
 use Milpa\DevTools\Tools\PreRelease\SurfaceProof;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -54,7 +56,10 @@ final class ASurfaceAnswersBeforeTheTagTest extends TestCase
         yield 'an empty 404 for a person' => ['a 404 is empty for a person', 'a missing page is legible'];
         yield 'a 404 in text for a program' => ['a 404 is always text', 'a missing page is legible'];
         yield 'a 404 in JSON for a person' => ['a 404 is always JSON', 'a missing page is legible'];
-        yield 'a missing page answered with 200' => ['a missing page is found', 'a missing page is legible'];
+        yield 'a HEAD that is not routed' => ['a HEAD is not routed', 'a HEAD is its GET without the body'];
+        yield 'a HEAD that finds what is missing' => ['a HEAD finds what is missing', 'a HEAD is its GET without the body'];
+        yield 'a HEAD with another length' => ['a HEAD says it is empty', 'a HEAD is its GET without the body'];
+        yield 'a HEAD of a missing page with another length' => ['a HEAD of a missing page says it is empty', 'a HEAD is its GET without the body'];
         yield 'a web write without a signature' => ['the web writes unsigned', 'an unsigned web write is refused'];
         yield 'a web write that only says it happened' => ['the web says it wrote', 'an unsigned web write is refused'];
         yield 'a refusal that came late' => ['the web refuses after writing', 'an unsigned web write is refused'];
@@ -66,6 +71,46 @@ final class ASurfaceAnswersBeforeTheTagTest extends TestCase
         $verdict = $this->verdict();
         SurfaceProof::prove(FakeHouse::build($this->bench . '/house', $fault), $verdict);
         self::assertOnlyBroke($check, $verdict);
+    }
+
+    /** One fault and two owners: neither its GET nor its HEAD may say that it is there. */
+    public function testAMissingPageAnsweredWith200IsWrongForBothMethods(): void
+    {
+        $verdict = $this->verdict();
+        SurfaceProof::prove(FakeHouse::build($this->bench . '/house', 'a missing page is found'), $verdict);
+        self::assertSame(['a missing page is legible', 'a HEAD is its GET without the body'], array_keys($verdict->regressions()));
+        self::assertSame(1, $verdict->close());
+    }
+
+    /** @return iterable<string, array{Response, ?string}> */
+    public static function headsOfAPageOfFiveBytes(): iterable
+    {
+        yield 'the same, with its length' => [new Response(200, 'text/plain', '', 5), null];
+        yield 'the same, without a length' => [new Response(200, 'text/plain', ''), null];
+        yield 'another status' => [new Response(405, 'text/plain', '', 5), 'HEAD answered 405 and GET 200'];
+        yield 'a body' => [new Response(200, 'text/plain', 'hello', 5), 'HEAD answered with a body of 5 bytes'];
+        yield 'a body of one zero' => [new Response(200, 'text/plain', '0'), 'HEAD answered with a body of 1 bytes'];
+        yield 'the length of nothing' => [new Response(200, 'text/plain', '', 0), 'HEAD says its GET has 0 bytes, and it has 5'];
+        yield 'one byte more' => [new Response(200, 'text/plain', '', 6), 'HEAD says its GET has 6 bytes, and it has 5'];
+    }
+
+    /** PHP never sends the body of a HEAD, so a body is only seen here: a house behind another server may send one. */
+    #[DataProvider('headsOfAPageOfFiveBytes')]
+    public function testAHeadIsComparedWithItsGet(Response $head, ?string $why): void
+    {
+        self::assertSame($why, $head->whyNotTheHeadOf(new Response(200, 'text/plain', 'hello', 5)));
+    }
+
+    public function testTheLengthIsTheOneTheHouseSays(): void
+    {
+        $house = FakeHouse::build($this->bench . '/house');
+        $house->sowProbe();
+        Server::on($house->root, static function (Server $web): void {
+            foreach (['GET', 'HEAD'] as $method) {
+                self::assertSame(\strlen('{"seen":"A"}'), $web->ask($method, '/rcread?item=A')->contentLength, $method);
+                self::assertNull($web->ask($method, '/nope')->contentLength, 'nobody said it');
+            }
+        });
     }
 
     public function testAMachineThatCannotConfineIsAGap(): void

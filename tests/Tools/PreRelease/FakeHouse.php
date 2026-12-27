@@ -68,6 +68,18 @@ final class FakeHouse
             }
             exit(0);
         }
+        if ($op === 'doctor') {
+            $can = $fault !== 'an older doctor' && $fault !== 'an older doctor finds a fault';
+            if ($has('--help')) {
+                if ($fault === 'the doctor has no help') { exit(255); }
+                echo "Usage: php bin/coa doctor\n", $can ? "  --ci    Fail when the service is unavailable\n  --json  One document\n" : "  Diagnose the house, and say what --citation means\n"; exit(0);
+            }
+            if (!$can) { if ($args !== []) { $no('«doctor» has no flag ' . $args[0]); } echo "healthy\n"; exit($fault === 'an older doctor finds a fault' ? 1 : 0); }
+            $down = $fault === 'the service is down' || $fault === 'the doctor only says it';
+            if ($fault === 'the doctor prints a notice') { echo "Notice: something\n"; }
+            if ($has('--json')) { $say(['ok' => true, 'ci_ok' => !$down], $has('--ci') && ($down && $fault !== 'the doctor only says it' || $fault === 'the doctor only ends in it') ? 1 : 0); }
+            echo "healthy\n"; exit(0);
+        }
         if ($has('--help')) {
             if ($fault === 'help is an error') { exit(1); }
             echo $fault === 'help names nothing' ? "Hello\n" : "Usage: php bin/coa $op\n", str_repeat("  a line\n", $fault === 'help is a manual' ? 80 : 5); exit(0);
@@ -170,13 +182,18 @@ final class FakeHouse
         $http = require "$root/config/http.php";
         $enabled = array_keys(json_decode(file_get_contents("$root/composer.json"), true)['require']);
         $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
-        $answer = static function (int $status, array $body): never { http_response_code($status); header('Content-Type: application/json'); echo json_encode($body); exit; };
+        $answer = static function (int $status, array $body): never { http_response_code($status); header('Content-Type: application/json'); header('Content-Length: ' . strlen(json_encode($body))); echo json_encode($body); exit; };
+        $head = $_SERVER['REQUEST_METHOD'] === 'HEAD';
 
         foreach (glob("$root/src/Loaded*.php") as $file) { require $file; }
         if ($fault === 'loads change' && random_int(0, 1) === 1) { require "$root/src/Sometimes.php"; }
         if ($fault === 'the house is dark') { http_response_code(404); exit; }
         if ($fault === 'the web dies') { posix_kill(getmypid(), 9); }
         if ($fault === 'another house answers') { header_remove(); }
+        if ($head && $path === '/rcread' && $fault === 'a HEAD is not routed') { http_response_code(405); exit; }
+        if ($head && $path === '/rcread' && $fault === 'a HEAD says it is empty') { header('Content-Type: application/json'); header('Content-Length: 0'); exit; }
+        if ($head && $path !== '/rcread' && $fault === 'a HEAD finds what is missing') { exit; }
+        if ($head && $path !== '/rcread' && $fault === 'a HEAD of a missing page says it is empty') { http_response_code(404); header('Content-Length: 0'); exit; }
         if ($path === '/rcread' && in_array('rcread', $http['expose'], true)) {
             if (($_GET['item'] ?? '') === 'fault') {
                 $answer(500, $fault === 'a failure leaks' ? ['error' => 'internal_error', 'message' => 'release candidate fixture failure'] : ['error' => 'internal_error', 'reference' => 'abc']);

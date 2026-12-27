@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.59.1](https://github.com/getmilpa/devtools/compare/v0.59.0...v0.59.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **make:** declare form icon, harden writes_gated, and enforce complexity ratchet ([#239](https://github.com/getmilpa/devtools/issues/239)) ([fcbef20](https://github.com/getmilpa/devtools/commit/fcbef20479fa9c9945f00ce792f4013a09623796))
+
 ## [0.59.0](https://github.com/getmilpa/devtools/compare/v0.58.1...v0.59.0) (2026-12-27)
 
 

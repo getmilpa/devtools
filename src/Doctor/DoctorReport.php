@@ -24,16 +24,18 @@ namespace Milpa\DevTools\Doctor;
 final readonly class DoctorReport
 {
     /**
-     * @param list<array{name: string, version: string, provides: list<string>, requires: list<string>}> $plugins
-     *                                                                                                               los que sí se pudieron leer
-     * @param list<string>                                                                               $unreadable
-     *                                                                                                               los declarados que no se pudieron leer, con su motivo — el fallo más común de todos
-     * @param list<array<string, mixed>>                                                                 $missing
-     *                                                                                                               capacidades que nadie provee
-     * @param list<array<string, mixed>>                                                                 $errors
-     *                                                                                                               la forma aprendible del resolver: código, por qué, arreglos y acciones aplicables
-     * @param list<string>                                                                               $warnings
-     *                                                                                                               non-blocking configuration or wiring issues detected on disk (greenhouse decisions/0650)
+     * @param list<array{name: string, version: string, provides: list<string>, requires: list<string>}>        $plugins
+     *                                                                                                                         los que sí se pudieron leer
+     * @param list<string>                                                                                      $unreadable
+     *                                                                                                                         los declarados que no se pudieron leer, con su motivo — el fallo más común de todos
+     * @param list<array<string, mixed>>                                                                        $missing
+     *                                                                                                                         capacidades que nadie provee
+     * @param list<array<string, mixed>>                                                                        $errors
+     *                                                                                                                         la forma aprendible del resolver: código, por qué, arreglos y acciones aplicables
+     * @param list<string>                                                                                      $warnings
+     *                                                                                                                         non-blocking configuration or wiring issues detected on disk (greenhouse decisions/0650)
+     * @param list<array{code: string, severity: 'unavailable', file: string, message: string, action: string}> $serviceIssues
+     *                                                                                                                         what leaves the app without service although its kernel boots, for a machine to read; each one is also a warning
      */
     public function __construct(
         public array $plugins = [],
@@ -42,6 +44,7 @@ final readonly class DoctorReport
         public array $errors = [],
         public bool $graphCloses = true,
         public array $warnings = [],
+        public array $serviceIssues = [],
     ) {
     }
 

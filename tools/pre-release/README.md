@@ -9,8 +9,8 @@ it, and uses that house. Nothing is published, and no secret is read.
 |---|---|---|
 | `dist-hygiene.php` | Dist and house | The archive has no file under `tests/`, and `composer validate --strict` accepts it |
 | `fresh-house.php` | all | A new house takes the candidate; with `--suites`, `composer test` and `composer phpstan` pass in it |
-| `compose-stack.php` | Compose and flows | Seven or more packages in one `composer.lock`: they boot, answer through the terminal, HTTP, MCP and a worker, refuse what is not signed, and leave exactly the house that was there |
-| `surface-cli-proof.php` | Surface and e2e (core) | Rehearsals that write nothing, refusals that end in 1, a short `--help`, a 404 with a body that does not repeat the path, a 403 before the operation runs |
+| `compose-stack.php` | Compose and flows | Seven or more packages in one `composer.lock`: they boot, answer through the terminal, HTTP, MCP and a worker, refuse what is not signed, and leave exactly the house that was there. With `milpa/devtools` among them, `coa doctor --ci` has to find the service healthy; a runtime that came before that flag is asked with plain `coa doctor` |
+| `surface-cli-proof.php` | Surface and e2e (core) | Rehearsals that write nothing, refusals that end in 1, a short `--help`, a 404 with a body that does not repeat the path, a `HEAD` that is its `GET` without the body, a 403 before the operation runs |
 | `footprint-budget.php` | Footprint and continuity (core) | `budgets.json`: PHP files loaded by one declared operation and bytes of a production `vendor/`. Counted, never timed |
 | `continuity.php` | Footprint and continuity (core) | A house born with 0.59.3 or 0.63.0 answers on the new packages, or is stopped with a reason before it goes dark |
 

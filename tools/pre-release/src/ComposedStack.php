@@ -86,6 +86,9 @@ final class ComposedStack
 
             return $outcome->exit === 0 ? 'the autoloader is not ambiguous' : throw new Regression($outcome->excerpt());
         });
+        if (\in_array('milpa/devtools', $stack, true)) {
+            $verdict->check('the doctor finds the service healthy', static fn (): string => self::doctor($house));
+        }
         self::terminal($house, $verdict);
         self::protocol($house, \in_array('milpa/mcp-server', $stack, true), $verdict);
         self::web($house, $stack, $verdict);
@@ -115,6 +118,31 @@ final class ComposedStack
         }
 
         return true;
+    }
+
+    /**
+     * The diagnosis of the house itself, which `--ci` makes fail when nobody would be answered.
+     *
+     * A runtime that came before that flag is asked what it knows, and the line says that it was.
+     */
+    private static function doctor(House $house): string
+    {
+        $help = $house->coa('doctor', '--help');
+        if ($help->exit !== 0) {
+            throw new Regression("`coa doctor --help` ended in {$help->exit}: " . $help->excerpt());
+        }
+        if (preg_match('/(?<![\w-])--ci(?![\w-])/', $help->out) !== 1) {
+            $outcome = $house->coa('doctor');
+
+            return $outcome->exit === 0 ? 'exit 0, from a doctor without --ci' : throw new Regression("`coa doctor` ended in {$outcome->exit}: " . $outcome->excerpt(1200));
+        }
+        $outcome = $house->coa('doctor', '--ci', '--json');
+        $report = json_decode($outcome->out, true);
+        if ($outcome->exit !== 0 || !\is_array($report) || ($report['ci_ok'] ?? null) !== true) {
+            throw new Regression("`coa doctor --ci --json` ended in {$outcome->exit}: " . $outcome->excerpt(1200));
+        }
+
+        return 'exit 0 and ci_ok';
     }
 
     private static function terminal(House $house, Verdict $verdict): void
@@ -202,6 +230,7 @@ final class ComposedStack
                 $verdict->check('a truncated body is refused', static fn (): string => WebProof::refusesATruncatedBody($web));
                 $verdict->check('a failure keeps its reason', static fn (): string => WebProof::keepsTheReasonOfAFailure($web));
                 $verdict->check('a missing page is legible', static fn (): string => WebProof::namesAMissingPage($web));
+                $verdict->check('a HEAD is its GET without the body', static fn (): string => WebProof::answersHeadWithoutABody($web));
                 if ($openapi) {
                     $verdict->check('OpenAPI describes what is exposed', static function () use ($web): string {
                         $document = $web->ask('GET', '/openapi.json')->json();

@@ -100,6 +100,10 @@ final class AStackComposesAndWithdrawsTest extends TestCase
         yield 'a truncated body' => ['truncated JSON is a crash', 'a truncated body is refused'];
         yield 'a failure that shows its reason' => ['a failure leaks', 'a failure keeps its reason'];
         yield 'a missing page that repeats the path' => ['a 404 repeats the path', 'a missing page is legible'];
+        yield 'a HEAD that is not routed' => ['a HEAD is not routed', 'a HEAD is its GET without the body'];
+        yield 'a HEAD that finds what is missing' => ['a HEAD finds what is missing', 'a HEAD is its GET without the body'];
+        yield 'a HEAD with another length' => ['a HEAD says it is empty', 'a HEAD is its GET without the body'];
+        yield 'a HEAD of a missing page with another length' => ['a HEAD of a missing page says it is empty', 'a HEAD is its GET without the body'];
         yield 'a document without a route' => ['the document hides a route', 'OpenAPI describes what is exposed'];
         yield 'a panel that fails' => ['the panel fails', 'the panel answers'];
         yield 'a protocol with a notice in it' => ['mcp prints a notice', 'MCP reads and refuses'];
@@ -119,6 +123,45 @@ final class AStackComposesAndWithdrawsTest extends TestCase
     public function testOneFaultBreaksOneCheck(string $fault, string $check): void
     {
         self::assertOnlyBroke($check, $this->prove(self::OPERATE, $fault));
+    }
+
+    /** The same stack with the package that brings the doctor. */
+    private const DOCTORED = ['milpa/devtools', ...self::OPERATE];
+
+    public function testTheDoctorOfTheStackSaysTheServiceIsHealthy(): void
+    {
+        self::assertClean($this->prove(self::DOCTORED));
+        self::assertContains('ok    the doctor finds the service healthy: exit 0 and ci_ok', $this->said);
+    }
+
+    public function testAStackWithoutTheDoctorIsNotAskedForIt(): void
+    {
+        self::assertClean($this->prove(self::OPERATE, 'the service is down'));
+        self::assertStringNotContainsString('the doctor', implode("\n", $this->said));
+    }
+
+    /** The gate also runs on the runtimes that came before the flag, and has to pass there without claiming what it did not ask. */
+    public function testADoctorThatCannotFailOnTheServiceIsAskedWhatItKnows(): void
+    {
+        self::assertClean($this->prove(self::DOCTORED, 'an older doctor'));
+        self::assertContains('ok    the doctor finds the service healthy: exit 0, from a doctor without --ci', $this->said);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function doctorsThatFindSomething(): iterable
+    {
+        yield 'the service is down' => ['the service is down'];
+        yield 'it says so and ends in 0' => ['the doctor only says it'];
+        yield 'it ends in 1 and does not say so' => ['the doctor only ends in it'];
+        yield 'its document is not one' => ['the doctor prints a notice'];
+        yield 'it cannot say what it takes' => ['the doctor has no help'];
+        yield 'an older one finds a fault' => ['an older doctor finds a fault'];
+    }
+
+    #[DataProvider('doctorsThatFindSomething')]
+    public function testADoctorThatFindsSomethingIsARegression(string $fault): void
+    {
+        self::assertOnlyBroke('the doctor finds the service healthy', $this->prove(self::DOCTORED, $fault));
     }
 
     public function testAFileAddedToConfigIsTakenBack(): void

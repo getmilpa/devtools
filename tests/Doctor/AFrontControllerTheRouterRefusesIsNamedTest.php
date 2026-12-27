@@ -160,6 +160,41 @@ final class AFrontControllerTheRouterRefusesIsNamedTest extends TestCase
         self::assertSame([], $this->warnings('0.7.0', null), 'there is no public/index.php');
     }
 
+    /** What a machine reads is the same finding as the warning a person reads: which file, what is wrong, what to do. */
+    public function testTheEntryIsAlsoAServiceIssueAMachineCanRead(): void
+    {
+        $this->app('v0.7.0', self::RAW);
+        file_put_contents($this->root . '/public/worker.php', self::RAW);
+        $report = (new AppDoctor())->diagnose([], $this->root);
+
+        self::assertSame(['public/index.php', 'public/worker.php'], array_column($report->serviceIssues, 'file'));
+        foreach ($report->serviceIssues as $at => $issue) {
+            self::assertSame(['code', 'severity', 'file', 'message', 'action'], array_keys($issue));
+            self::assertSame(['http_entry_mismatch', 'unavailable'], [$issue['code'], $issue['severity']]);
+            self::assertSame("{$issue['message']}. {$issue['action']}", $report->warnings[$at]);
+            self::assertStringContainsString('every route answers 404', $issue['message']);
+            self::assertStringContainsString('framework:apply', $issue['action']);
+        }
+        self::assertTrue($report->ok(), 'the kernel boots: what is lost is the service');
+    }
+
+    /** @return iterable<string, array{?string, ?string}> */
+    public static function servicesThatAnswer(): iterable
+    {
+        yield 'the raw line under a router that takes it' => ['0.6.9', self::RAW];
+        yield 'the migrated line' => ['0.7.0', self::MIGRATED];
+        yield 'no router' => [null, self::RAW];
+        yield 'no entry' => ['0.7.0', null];
+    }
+
+    #[DataProvider('servicesThatAnswer')]
+    public function testAServiceThatAnswersHasNoIssue(?string $version, ?string $index): void
+    {
+        $this->app($version, $index);
+
+        self::assertSame([], (new AppDoctor())->diagnose([], $this->root)->serviceIssues);
+    }
+
     /** @return list<string> */
     private function warnings(?string $version, ?string $index): array
     {

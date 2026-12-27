@@ -29,6 +29,22 @@ final class WebProof
         return $answer->excerpt();
     }
 
+    /** `HEAD` is its `GET` without the body, for a page that is there and for one that is not. */
+    public static function answersHeadWithoutABody(Server $web): string
+    {
+        $seen = [];
+        foreach (['/rcread?item=A' => 200, '/rc' . bin2hex(random_bytes(6)) => 404] as $path => $status) {
+            [$get, $head] = [$web->ask('GET', $path), $web->ask('HEAD', $path)];
+            $wrong = $get->status === $status ? $head->whyNotTheHeadOf($get) : "GET answered {$get->status}";
+            if ($wrong !== null) {
+                throw new Regression("$path: $wrong");
+            }
+            $seen[] = $head->status . ' and ' . ($head->contentLength === null ? 'no length' : "the length of its GET, {$head->contentLength}");
+        }
+
+        return implode('; ', $seen);
+    }
+
     /** 403, in JSON, and before the operation runs. */
     public static function refusesAnUnsignedWrite(House $house, Server $web): string
     {

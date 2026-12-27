@@ -18,9 +18,24 @@ namespace Milpa\DevTools\Tools\PreRelease;
 /** One answer of the web, as it arrived. */
 final readonly class Response
 {
-    /** Keep the three together. */
-    public function __construct(public int $status, public string $type, public string $body)
+    /** Keep the four together. The length is the one the answer says of itself, and null when it says none. */
+    public function __construct(public int $status, public string $type, public string $body, public ?int $contentLength = null)
     {
+    }
+
+    /**
+     * Why this is not what `HEAD` owes after that `GET`, or null when it is.
+     *
+     * It owes the same status and no body. It may say no length; the one it says is of the body it left out.
+     */
+    public function whyNotTheHeadOf(self $get): ?string
+    {
+        return match (true) {
+            $this->status !== $get->status => "HEAD answered {$this->status} and GET {$get->status}",
+            $this->body !== '' => 'HEAD answered with a body of ' . \strlen($this->body) . ' bytes',
+            $this->contentLength !== null && $this->contentLength !== \strlen($get->body) => "HEAD says its GET has {$this->contentLength} bytes, and it has " . \strlen($get->body),
+            default => null,
+        };
     }
 
     /** The body as JSON, or null when it is something else. */

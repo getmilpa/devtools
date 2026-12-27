@@ -16,6 +16,7 @@ namespace Milpa\DevTools\Tests\Doctor;
 
 use Milpa\Attributes\PluginMetadata;
 use Milpa\DevTools\Doctor\AppDoctor;
+use Milpa\DevTools\Doctor\DoctorReport;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -102,6 +103,25 @@ final class AppDoctorTest extends TestCase
     }
 
     /** Una app sin plugins está sana: es el estado de toda app recién creada. */
+    /** An advice about the tools is not a service that is down, and a report made the old way has none. */
+    public function testAWarningAboutTheHouseIsNotAServiceIssue(): void
+    {
+        $root = sys_get_temp_dir() . '/milpa-doctor-advice-' . bin2hex(random_bytes(6));
+        mkdir($root . '/config', 0o777, true);
+        file_put_contents($root . '/config/screens.json', '{');
+        try {
+            $report = (new AppDoctor())->diagnose([], $root);
+        } finally {
+            unlink($root . '/config/screens.json');
+            rmdir($root . '/config');
+            rmdir($root);
+        }
+
+        self::assertCount(1, $report->warnings);
+        self::assertSame([], $report->serviceIssues);
+        self::assertSame([], (new DoctorReport([], [], [], [], true, ['an advice']))->serviceIssues);
+    }
+
     public function testAnAppWithNoPluginsIsHealthy(): void
     {
         $reporte = (new AppDoctor())->diagnose([]);

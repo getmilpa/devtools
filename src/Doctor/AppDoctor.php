@@ -104,7 +104,11 @@ final readonly class AppDoctor
             $errores[] = $error->toArray();
         }
 
+        $serviceIssues = $raiz !== null ? $this->ambiguousHostIssues(rtrim($raiz, '/')) : [];
         $warnings = $raiz !== null ? $this->houseWarnings($raiz, $pluginClasses) : [];
+        foreach ($serviceIssues as $issue) {
+            $warnings[] = "{$issue['message']}. {$issue['action']}";
+        }
 
         return new DoctorReport(
             plugins: $this->resumen($registros),
@@ -113,14 +117,15 @@ final readonly class AppDoctor
             errors: $errores,
             graphCloses: $reporte->status !== ResolutionStatus::Blocked,
             warnings: $warnings,
+            serviceIssues: $serviceIssues,
         );
     }
 
     /**
      * Checks modern runtime artifacts on disk without booting the kernel (greenhouse decisions/0650):
      * JSON config syntax (`config/screens.json`, `config/components.json`), installed dev tooling
-     * (`milpa/phpstan-rules`, `milpa/testing`) wired into their configs, unregistered plugins under
-     * `src/Plugins/`, and entry points the installed router refuses.
+     * (`milpa/phpstan-rules`, `milpa/testing`) wired into their configs, and unregistered plugins under
+     * `src/Plugins/`.
      *
      * @param list<string> $declaredPlugins
      *
@@ -175,7 +180,7 @@ final readonly class AppDoctor
             }
         }
 
-        return [...$warnings, ...$this->ambiguousHostWarnings($root)];
+        return $warnings;
     }
 
     /**
@@ -188,9 +193,9 @@ final readonly class AppDoctor
      *
      * A version that is not a number is a branch, and a branch is taken for a current one.
      *
-     * @return list<string>
+     * @return list<array{code: string, severity: 'unavailable', file: string, message: string, action: string}>
      */
-    private function ambiguousHostWarnings(string $root): array
+    private function ambiguousHostIssues(string $root): array
     {
         $version = InstalledPackages::versions($root)['milpa/http'] ?? null;
         if ($version === null
@@ -198,18 +203,23 @@ final readonly class AppDoctor
             return [];
         }
 
-        $warnings = [];
+        $issues = [];
         foreach (['public/index.php', 'public/worker.php'] as $entry) {
             if (is_file($root . '/' . $entry) && self::buildsARawRequest((string) file_get_contents($root . '/' . $entry))) {
-                $warnings[] = "{$entry} builds its request with ServerRequestCreator alone, which leaves two Host values on it, "
-                    . "and the installed milpa/http {$version} refuses an ambiguous Host: every route answers 404. "
-                    . 'Take the current entry point with `php bin/coa framework:apply --sign`. If you customized the file, '
-                    . 'that leaves it as it is: build the request there with '
-                    . '`App\Http\IncomingRequestFactory::creator($psr17)->fromGlobals()` instead (greenhouse decisions/0663)';
+                $issues[] = [
+                    'code' => 'http_entry_mismatch',
+                    'severity' => 'unavailable',
+                    'file' => $entry,
+                    'message' => "{$entry} builds its request with ServerRequestCreator alone, which leaves two Host values on it, "
+                        . "and the installed milpa/http {$version} refuses an ambiguous Host: every route answers 404",
+                    'action' => 'Take the current entry point with `php bin/coa framework:apply --sign`. If you customized the file, '
+                        . 'that leaves it as it is: build the request there with '
+                        . '`App\Http\IncomingRequestFactory::creator($psr17)->fromGlobals()` instead (greenhouse decisions/0663)',
+                ];
             }
         }
 
-        return $warnings;
+        return $issues;
     }
 
     /** Whether the CODE names the raw creator and not the factory that replaces it. Comments and strings do not count. */

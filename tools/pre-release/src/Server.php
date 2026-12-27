@@ -86,7 +86,12 @@ final class Server
             throw new Incomplete("$method $path was not answered by this house.");
         }
 
-        return new Response((int) $status[1], preg_match('~\r\nContent-Type: *([^\r\n]+)~i', $head, $type) === 1 ? $type[1] : '', $content);
+        return new Response(
+            (int) $status[1],
+            preg_match('~\r\nContent-Type: *([^\r\n]+)~i', $head, $type) === 1 ? $type[1] : '',
+            $content,
+            preg_match('~\r\nContent-Length: *(\d+) *(?:\r\n|\z)~i', $head, $length) === 1 ? (int) $length[1] : null,
+        );
     }
 
     /**

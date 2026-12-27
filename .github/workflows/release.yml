@@ -2,7 +2,8 @@ name: Release
 
 # Release Please opens or refreshes a PR for the changelog and version manifest.
 # The skip-github-release setting leaves tagging and publication to the maintainers.
-# Once the release PR lands and CI passes, sign an annotated tag on main with GPG.
+# After merge, dispatch Release candidate and Release guard on main. Sign only the
+# exact SHA verified by both workflows, CI and Family Gates. See tools/pre-release/README.md.
 # Publish it with `gh release create`. The published event runs release-guard.yml directly.
 
 on:

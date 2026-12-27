@@ -66,14 +66,16 @@ final class {{class}}
     public function index(ServerRequestInterface $request): ResponseInterface
     {
         $responses = new Psr17Factory();
-        $executor = function (Operation $operation, array $input) use ($responses): ResponseInterface {
+        [$iconHref, $stylesheets] = self::designAssets();
+        $executor = function (Operation $operation, array $input) use ($responses, $iconHref, $stylesheets): ResponseInterface {
             $id = htmlspecialchars((string) $this->save($input)['id'], \ENT_QUOTES | \ENT_SUBSTITUTE, 'UTF-8');
             $response = $responses->createResponse(201)->withHeader('Content-Type', 'text/html; charset=utf-8');
             // The number and nothing else: this page answers anybody, so what others sent stays out of it.
             $response->getBody()->write(FormDocument::wrap(
                 '{{title}}',
                 "<p role=\"status\">Received. Your reference is #{$id}.</p>\n<p><a href=\"{{base}}\">Submit another</a></p>",
-                iconHref: '/design/milpa-app-icon.svg',
+                iconHref: $iconHref,
+                stylesheets: $stylesheets,
             ));
 
             return $response;
@@ -85,8 +87,54 @@ final class {{class}}
             $responses,
             submitLabel: 'Submit',
             documentTitle: '{{title}}',
-            iconHref: '/design/milpa-app-icon.svg',
+            iconHref: $iconHref,
+            stylesheets: $stylesheets,
         ))->handle($request);
+    }
+
+    /** Serves the standalone token-aware form stylesheet under Strict CSP without inline styles. */
+    public function stylesheet(): ResponseInterface
+    {
+        return FormDocument::stylesheetResponse(new Psr17Factory());
+    }
+
+    /**
+     * Derives the house's icon and design-system stylesheets when available, plus this form's own stylesheet.
+     *
+     * @return array{0: ?string, 1: list<string>}
+     */
+    private static function designAssets(): array
+    {
+        $stylesheets = ['{{base}}.css'];
+        $getPrefix = ['App\\Plugins\\HelloPlugin\\HelloPlugin', 'designPrefix'];
+        $getUrls = ['Milpa\\Live\\Support\\DesignTokens', 'urls'];
+        if (!\is_callable($getPrefix) || !\is_callable($getUrls)) {
+            return [null, $stylesheets];
+        }
+
+        $prefix = $getPrefix();
+        $urls = \is_string($prefix) ? $getUrls($prefix) : null;
+        if (!\is_array($urls)) {
+            return [null, $stylesheets];
+        }
+
+        $tokens = 'Milpa\\Live\\Support\\DesignTokens';
+        $head = [];
+        foreach (['FONTS', 'TOKENS'] as $constant) {
+            $name = $tokens . '::' . $constant;
+            $key = \defined($name) ? \constant($name) : null;
+            if (\is_string($key) && isset($urls[$key]) && \is_string($urls[$key])) {
+                $head[] = $urls[$key];
+            }
+        }
+
+        $iconConst = $tokens . '::APP_ICON';
+        $iconKey = \defined($iconConst) ? \constant($iconConst) : null;
+        $iconHref = \is_string($iconKey) && isset($urls[$iconKey]) && \is_string($urls[$iconKey])
+            ? $urls[$iconKey]
+            : null;
+
+        return [$iconHref, [...$head, ...$stylesheets]];
     }
 
     /**

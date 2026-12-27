@@ -1,0 +1,127 @@
+<?php
+
+/**
+ * This file is part of milpa/devtools — the generate-verify-inspect developer loop of the Milpa
+ * PHP framework.
+ *
+ * (c) Rodrigo Vicente - TeamX Agency — https://teamx.agency <hola@teamx.agency>
+ *
+ * @license Apache-2.0
+ *
+ * @link    https://github.com/getmilpa/devtools
+ */
+
+declare(strict_types=1);
+
+// Eight requests through one worker of the house given as argument, with the middlewares an application would
+// compose: telemetry outside, then signed deliveries, then receipts. It prints what each request got.
+require $argv[1] . '/vendor/autoload.php';
+
+use Milpa\IdempotencyReceipts\IdempotencyConfig;
+use Milpa\IdempotencyReceipts\IdempotencyMiddleware;
+use Milpa\IdempotencyReceipts\InMemoryIdempotencyStore;
+use Milpa\RequestScope\CurrentScope;
+use Milpa\RequestScope\ScopeIdentity;
+use Milpa\RequestScope\ScopeManager;
+use Milpa\RoadRunner\InMemoryWorkerTransport;
+use Milpa\RoadRunner\RoadRunnerLoop;
+use Milpa\Telemetry\ContextScope;
+use Milpa\Telemetry\Exporters\InMemorySpanExporter;
+use Milpa\Telemetry\TelemetryMiddleware;
+use Milpa\Webhooks\InMemoryReplayStore;
+use Milpa\Webhooks\WebhookConfig;
+use Milpa\Webhooks\WebhookMiddleware;
+use Nyholm\Psr7\Factory\Psr17Factory;
+use Nyholm\Psr7\ServerRequest;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Server\MiddlewareInterface;
+use Psr\Http\Server\RequestHandlerInterface;
+
+$psr17 = new Psr17Factory();
+$secret = bin2hex(random_bytes(32));
+
+$operation = new class ($psr17) implements RequestHandlerInterface {
+    public int $calls = 0;
+
+    public function __construct(private readonly Psr17Factory $psr17)
+    {
+    }
+
+    public function handle(ServerRequestInterface $request): ResponseInterface
+    {
+        $scope = CurrentScope::current();
+        $body = ['tenant' => $scope->identity()->tenantId, 'remembered' => $scope->attribute('tenant'), 'call' => ++$this->calls];
+        $scope->setAttribute('tenant', $scope->identity()->tenantId ?? 'nobody');
+
+        return $this->psr17->createResponse()->withHeader('Content-Type', 'application/json')->withBody($this->psr17->createStream((string) json_encode($body)));
+    }
+};
+
+$around = static fn (MiddlewareInterface $middleware, RequestHandlerInterface $next): RequestHandlerInterface => new class ($middleware, $next) implements RequestHandlerInterface {
+    public function __construct(private readonly MiddlewareInterface $middleware, private readonly RequestHandlerInterface $next)
+    {
+    }
+
+    public function handle(ServerRequestInterface $request): ResponseInterface
+    {
+        return $this->middleware->process($request, $this->next);
+    }
+};
+
+$spans = new InMemorySpanExporter();
+$handler = $around(new IdempotencyMiddleware(
+    new IdempotencyConfig(paths: ['/rc-order']),
+    new InMemoryIdempotencyStore(),
+    $psr17,
+    static fn (): ?string => CurrentScope::identity()->tenantId,
+), $operation);
+$handler = $around(new WebhookMiddleware(new WebhookConfig(paths: ['/rc-delivery'], secrets: [$secret]), new InMemoryReplayStore(), $psr17), $handler);
+$handler = $around(new TelemetryMiddleware(new ContextScope(), $spans), $handler);
+
+$order = static fn (?string $tenant): ServerRequest => new ServerRequest('POST', '/rc-order', array_filter([
+    'X-Tenant' => $tenant,
+    'Idempotency-Key' => 'one-key-for-everyone',
+    'Content-Type' => 'application/json',
+]), '{"quantity":1}');
+$delivery = static function (string $key) use ($secret): ServerRequest {
+    $now = (string) time();
+    $signature = hash_hmac('sha256', "v1\n$now\ndelivery-1\n{}", $key);
+
+    return new ServerRequest('POST', '/rc-delivery', [
+        'X-Webhook-Id' => 'delivery-1',
+        'X-Webhook-Timestamp' => $now,
+        'X-Webhook-Signature' => "v1=$signature",
+        'Authorization' => "Bearer $secret",
+        'Content-Type' => 'application/json',
+    ], '{}');
+};
+
+$transport = new InMemoryWorkerTransport([
+    $order('a'),
+    $order('a'),
+    $order('b'),
+    $order(null),
+    $delivery($secret),
+    $delivery($secret),
+    $delivery('another secret, which nobody shared'),
+    new ServerRequest('GET', '/rc-page'),
+]);
+$report = (new RoadRunnerLoop(
+    $transport,
+    $handler,
+    new ScopeManager(),
+    $psr17,
+    identityResolver: static fn (ServerRequestInterface $request): ScopeIdentity => new ScopeIdentity(tenantId: $request->getHeaderLine('X-Tenant') ?: null),
+))->run();
+
+echo json_encode([
+    'answers' => array_map(static fn (ResponseInterface $response): array => [
+        'status' => $response->getStatusCode(),
+        'body' => json_decode((string) $response->getBody(), true),
+    ], $transport->responses()),
+    'calls' => $operation->calls,
+    'spans' => $spans->count(),
+    'leaked' => str_contains((string) json_encode($spans->spans()), $secret),
+    'stopped' => $report->stopReason->value,
+]);

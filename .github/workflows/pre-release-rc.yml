@@ -1,0 +1,196 @@
+name: Pre-release RC
+
+# BEFORE THE TAG, BECAUSE AFTER IT THERE IS NO TAKING BACK.
+#
+# A published version stays: Packagist reads the tag, and release-guard can only turn the release into a draft.
+# This puts the commit about to be tagged in a new house, copied from disk in place of the registry, and uses it
+# the way applications do. Nothing is published and no secret is read.
+#
+# Every job ends in 0 when it proved what it says, in 1 when the candidate broke something, and in 2 when it
+# could not know. 1 and 2 are both red: a gate that could not look is not a gate that passed.
+#
+# Call it from the pull request release-please opens, pinned by commit. tools/pre-release/README.md has the caller.
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        description: The package about to be released, as milpa/<name>
+        required: true
+        type: string
+      profile:
+        description: core for a package every house has, capability for one it adds
+        required: true
+        type: string
+      php:
+        description: PHP version
+        required: false
+        type: string
+        default: '8.4'
+      framework_ref:
+        description: The branch, tag or commit of getmilpa/framework the house is created from
+        required: false
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+env:
+  PACKAGE: ${{ inputs.package }}
+  PROFILE: ${{ inputs.profile }}
+
+jobs:
+  dist-and-house:
+    name: Dist and house
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Which commit of the gate was called?
+        env:
+          GATE: ${{ job.workflow_sha }}
+        run: |
+          if ! [[ "$GATE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the runner did not say which commit of this workflow it runs, so its tools cannot be pinned to it"
+            exit 2
+          fi
+
+      - name: The gate, at that commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: getmilpa/devtools
+          ref: ${{ job.workflow_sha }}
+          path: gate
+          persist-credentials: false
+
+      - name: Setup
+        uses: ./gate/.github/actions/pre-release-setup
+        with:
+          package: ${{ inputs.package }}
+          profile: ${{ inputs.profile }}
+          php: ${{ inputs.php }}
+          framework_ref: ${{ inputs.framework_ref }}
+
+      - name: The archive Composer would download
+        run: php gate/tools/pre-release/dist-hygiene.php --package="$PACKAGE" --checkout=candidate
+
+      - name: A new house and its suites
+        if: ${{ !cancelled() }}
+        run: php gate/tools/pre-release/fresh-house.php --package="$PACKAGE" --profile="$PROFILE" --checkout=candidate --framework=framework --house="$RUNNER_TEMP/house" --suites
+
+  compose-and-flows:
+    name: Compose and flows (${{ matrix.stack }})
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: ${{ fromJSON(inputs.profile == 'core' && '["operate","serve"]' || '["auto"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Which commit of the gate was called?
+        env:
+          GATE: ${{ job.workflow_sha }}
+        run: |
+          if ! [[ "$GATE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the runner did not say which commit of this workflow it runs, so its tools cannot be pinned to it"
+            exit 2
+          fi
+
+      - name: The gate, at that commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: getmilpa/devtools
+          ref: ${{ job.workflow_sha }}
+          path: gate
+          persist-credentials: false
+
+      - name: Setup
+        uses: ./gate/.github/actions/pre-release-setup
+        with:
+          package: ${{ inputs.package }}
+          profile: ${{ inputs.profile }}
+          php: ${{ inputs.php }}
+          framework_ref: ${{ inputs.framework_ref }}
+
+      - name: One lock, every surface, and the way back
+        env:
+          STACK: ${{ matrix.stack }}
+        run: php gate/tools/pre-release/compose-stack.php --package="$PACKAGE" --profile="$PROFILE" --checkout=candidate --framework=framework --stack="$STACK"
+
+  surface-and-e2e:
+    name: Surface and e2e
+    if: inputs.profile == 'core'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Which commit of the gate was called?
+        env:
+          GATE: ${{ job.workflow_sha }}
+        run: |
+          if ! [[ "$GATE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the runner did not say which commit of this workflow it runs, so its tools cannot be pinned to it"
+            exit 2
+          fi
+
+      - name: The gate, at that commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: getmilpa/devtools
+          ref: ${{ job.workflow_sha }}
+          path: gate
+          persist-credentials: false
+
+      - name: Setup
+        uses: ./gate/.github/actions/pre-release-setup
+        with:
+          package: ${{ inputs.package }}
+          profile: ${{ inputs.profile }}
+          php: ${{ inputs.php }}
+          framework_ref: ${{ inputs.framework_ref }}
+
+      - name: A new house
+        run: php gate/tools/pre-release/fresh-house.php --package="$PACKAGE" --profile="$PROFILE" --checkout=candidate --framework=framework --house="$RUNNER_TEMP/house"
+
+      - name: Its command line and its web
+        run: php gate/tools/pre-release/surface-cli-proof.php --package="$PACKAGE" --house="$RUNNER_TEMP/house"
+
+  footprint-and-continuity:
+    name: Footprint and continuity
+    if: inputs.profile == 'core'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Which commit of the gate was called?
+        env:
+          GATE: ${{ job.workflow_sha }}
+        run: |
+          if ! [[ "$GATE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the runner did not say which commit of this workflow it runs, so its tools cannot be pinned to it"
+            exit 2
+          fi
+
+      - name: The gate, at that commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: getmilpa/devtools
+          ref: ${{ job.workflow_sha }}
+          path: gate
+          persist-credentials: false
+
+      - name: Setup
+        uses: ./gate/.github/actions/pre-release-setup
+        with:
+          package: ${{ inputs.package }}
+          profile: ${{ inputs.profile }}
+          php: ${{ inputs.php }}
+          framework_ref: ${{ inputs.framework_ref }}
+
+      - name: A new house, as it is deployed
+        run: php gate/tools/pre-release/fresh-house.php --package="$PACKAGE" --profile="$PROFILE" --checkout=candidate --framework=framework --house="$RUNNER_TEMP/house" --no-dev
+
+      - name: Files loaded and bytes installed
+        run: php gate/tools/pre-release/footprint-budget.php --package="$PACKAGE" --house="$RUNNER_TEMP/house"
+
+      - name: Houses born with earlier templates
+        if: ${{ !cancelled() }}
+        run: php gate/tools/pre-release/continuity.php --package="$PACKAGE" --house="$RUNNER_TEMP/house"

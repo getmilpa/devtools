@@ -1,0 +1,74 @@
+name: Release candidate setup
+description: What a job of pre-release-rc.yml needs besides the gate - the candidate, the template, PHP and a machine that can confine a trial
+
+inputs:
+  package:
+    description: The candidate, as milpa/<name>
+    required: true
+  profile:
+    description: core or capability
+    required: true
+  php:
+    description: PHP version
+    required: true
+  framework_ref:
+    description: The branch, tag or commit of getmilpa/framework the house is created from
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Are the inputs usable?
+      shell: bash
+      env:
+        PACKAGE: ${{ inputs.package }}
+        PROFILE: ${{ inputs.profile }}
+        FRAMEWORK_REF: ${{ inputs.framework_ref }}
+      run: |
+        # Expressions compare without case, and a job that is skipped for a typo looks like a pass. This does not.
+        if ! [[ "$PACKAGE" =~ ^milpa/[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+          echo "::error::package has to be milpa/<name>, and it is «$PACKAGE»"
+          exit 2
+        fi
+        if [ "$PROFILE" != core ] && [ "$PROFILE" != capability ]; then
+          echo "::error::profile has to be core or capability, and it is «$PROFILE»"
+          exit 2
+        fi
+        if [ -z "$FRAMEWORK_REF" ]; then
+          echo "::error::framework_ref is empty"
+          exit 2
+        fi
+
+    - name: The release candidate
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        path: candidate
+        persist-credentials: false
+
+    - name: The template
+      if: inputs.package != 'milpa/framework'
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        repository: getmilpa/framework
+        ref: ${{ inputs.framework_ref }}
+        path: framework
+        persist-credentials: false
+
+    - name: Setup PHP
+      uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+      env:
+        # Without this a version that cannot be installed is only a warning.
+        fail-fast: 'true'
+      with:
+        php-version: ${{ inputs.php }}
+        coverage: none
+
+    - name: Prepare the confinement of the trials
+      shell: bash
+      run: |
+        sudo apt-get update -qq || exit 2
+        sudo apt-get install --yes bubblewrap || exit 2
+        if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || exit 2
+        fi
+        bwrap --unshare-all --ro-bind / / -- true || exit 2

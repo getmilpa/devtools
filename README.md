@@ -446,6 +446,9 @@ every validator's exact error messages are documented at the source and in the
 **Full API reference: [getmilpa.github.io/devtools](https://getmilpa.github.io/devtools/)** — generated
 straight from the source DocBlocks and dressed with the Milpa design system.
 
+**[Pre-release RC gate](tools/pre-release/README.md)** — a reusable workflow, and the scripts behind it, that use a
+release candidate in new houses before its tag exists.
+
 ## Contributing
 
 Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Please report security

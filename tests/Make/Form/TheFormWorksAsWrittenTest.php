@@ -37,8 +37,16 @@ final class TheFormWorksAsWrittenTest extends TestCase
         self::assertSame(200, $page->status);
         self::assertStringStartsWith('<!doctype html>', $page->body);
         self::assertStringContainsString('<title>Inquiry</title>', $page->body);
-        self::assertStringContainsString('<link rel="icon" type="image/svg+xml" href="/design/milpa-app-icon.svg">', $page->body);
+        self::assertStringContainsString('<link rel="stylesheet" href="/contacts.css">', $page->body);
         self::assertNoInlineCode($page);
+        $css = $app->visit('GET', '/contacts.css', ['host' => self::LOCAL, 'actor' => null]);
+        self::assertSame(200, $css->status);
+        self::assertSame('text/css; charset=utf-8', $css->type);
+        self::assertStringContainsString('button[type="submit"]', $css->body);
+        self::assertArrayNotHasKey('Set-Cookie', $css->headers, 'the public stylesheet must never set a session cookie');
+        $generatedSource = $app->read('Controllers/InquiryFormController.php');
+        self::assertDoesNotMatchRegularExpression("#['\"]/design#", $generatedSource, 'design URLs must be derived rather than hardcoded');
+        self::assertDoesNotMatchRegularExpression('#[\'"][^\'"]*milpa-app-icon\.svg#', $generatedSource);
         $fields = $page->fields();
         self::assertSame(['_csrf', 'name', 'email', 'message'], array_keys($fields));
         self::assertSame(['text', '80', '1'], [$fields['name']['type'], $fields['name']['maxlength'], $fields['name']['minlength']]);
@@ -50,7 +58,7 @@ final class TheFormWorksAsWrittenTest extends TestCase
 
         self::assertSame(201, $sent->status);
         self::assertSame('text/html; charset=utf-8', $sent->type);
-        self::assertStringContainsString('<link rel="icon" type="image/svg+xml" href="/design/milpa-app-icon.svg">', $sent->body);
+        self::assertStringContainsString('<link rel="stylesheet" href="/contacts.css">', $sent->body);
         self::assertStringContainsString('#1.', $sent->text());
         self::assertStringContainsString('<p><a href="/contacts">Submit another</a></p>', $sent->body);
         self::assertNoInlineCode($sent);
@@ -85,7 +93,7 @@ final class TheFormWorksAsWrittenTest extends TestCase
         $answer = $this->send($app, $page, ['name' => '"><script>alert(1)</script>', 'email' => 'not an address', 'message' => '']);
 
         self::assertSame(422, $answer->status);
-        self::assertStringContainsString('<link rel="icon" type="image/svg+xml" href="/design/milpa-app-icon.svg">', $answer->body);
+        self::assertStringContainsString('<link rel="stylesheet" href="/contacts.css">', $answer->body);
         self::assertCount(2, $answer->find('//p[@role="alert"]'));
         self::assertSame('"><script>alert(1)</script>', $answer->fields()['name']['value']);
         self::assertSame('not an address', $answer->fields()['email']['value']);
@@ -214,6 +222,40 @@ final class TheFormWorksAsWrittenTest extends TestCase
             $sent = $this->send($app, $app->visit('GET', "/{$table}", ['host' => self::LOCAL]), ['name' => 'Ana'], uri: "/{$table}");
             self::assertSame(201, $sent->status, $sent->body);
             self::assertSame([1 => ['id' => 1, 'name' => 'Ana']], $this->kept($app, $table));
+        }
+    }
+
+    /** When a house exposes HelloPlugin + DesignTokens, icon and design stylesheets are derived from its prefix. */
+    public function testDerivesDesignUrlsFromHelloPluginAndDesignTokensWhenPresent(): void
+    {
+        $app = $this->contacts();
+        mkdir($app->root . '/src/Plugins/HelloPlugin', 0o777, true);
+        file_put_contents(
+            $app->root . '/src/Plugins/HelloPlugin/HelloPlugin.php',
+            "<?php\ndeclare(strict_types=1);\nnamespace App\\Plugins\\HelloPlugin {\n"
+            . "    final class HelloPlugin { public static function designPrefix(): string { return '/custom-brand'; } }\n"
+            . "}\nnamespace Milpa\\Live\\Support {\n"
+            . "    final class DesignTokens {\n"
+            . "        public const string FONTS = 'fonts';\n"
+            . "        public const string TOKENS = 'tokens';\n"
+            . "        public const string APP_ICON = 'icon';\n"
+            . "        /** @return array<string, string> */\n"
+            . "        public static function urls(string \$prefix): array {\n"
+            . "            return [self::FONTS => \$prefix . '/fonts.css', self::TOKENS => \$prefix . '/tokens.css', self::APP_ICON => \$prefix . '/icon.svg'];\n"
+            . "        }\n"
+            . "    }\n"
+            . "}\n",
+        );
+
+        $page = $app->visit('GET', '/contacts', ['host' => self::LOCAL, 'actor' => null]);
+        $invalid = $this->send($app, $page, ['name' => '', 'email' => 'bad', 'message' => '']);
+        $saved = $this->send($app, $page, self::ANA);
+
+        foreach ([$page, $invalid, $saved] as $response) {
+            self::assertStringContainsString('<link rel="icon" type="image/svg+xml" href="/custom-brand/icon.svg">', $response->body);
+            self::assertStringContainsString('<link rel="stylesheet" href="/custom-brand/fonts.css">', $response->body);
+            self::assertStringContainsString('<link rel="stylesheet" href="/custom-brand/tokens.css">', $response->body);
+            self::assertStringContainsString('<link rel="stylesheet" href="/contacts.css">', $response->body);
         }
     }
 

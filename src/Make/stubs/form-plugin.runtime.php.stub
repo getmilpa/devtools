@@ -79,6 +79,12 @@ final class {{class}} extends AbstractPlugin implements CommandProvider, RoutePr
                 ),
                 handler: new HandlerReference({{controllerClass}}::class, 'index'),
             ),
+            new Route(
+                path: '{{base}}.css',
+                methods: [HttpMethod::GET],
+                name: '{{table}}_form_stylesheet',
+                handler: new HandlerReference({{controllerClass}}::class, 'stylesheet'),
+            ),
             // {coa:routes}
         ];
     }

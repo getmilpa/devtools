@@ -259,6 +259,12 @@ final class FormGenerator implements GeneratorInterface
                 . "        cookiePolicy: new \\Milpa\\WebSecurity\\SessionCookiePolicy(cookieName: 'milpa_form_session', secure: true, allowInsecureLoopback: true),\n"
                 . "    ),\n"
                 . "    handler: new \\Milpa\\Http\\Routing\\HandlerReference({$controller}::class, 'index'),\n"
+                . "),\n"
+                . "new \\Milpa\\Http\\Routing\\Route(\n"
+                . "    path: '{$base}.css',\n"
+                . "    methods: [\\Milpa\\Http\\HttpMethod::GET],\n"
+                . "    name: '{$table}_form_stylesheet',\n"
+                . "    handler: new \\Milpa\\Http\\Routing\\HandlerReference({$controller}::class, 'stylesheet'),\n"
                 . '),'],
         ];
         $missing = [];

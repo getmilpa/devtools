@@ -64,15 +64,7 @@ final class EntityVerifier implements VerifierInterface
     /** Reflects `$fqcn` and checks it against the constructor-selected {@see Flavor}'s convention. */
     public function verify(string $fqcn): VerificationResult
     {
-        if ($this->flavor === Flavor::Runtime) {
-            if (!class_exists($fqcn)) {
-                return new VerificationResult($fqcn, ["class not found: {$fqcn} — make sure the FQCN is correct and autoloadable"]);
-            }
-
-            return $this->verifyRuntime($fqcn);
-        }
-
-        if (!$this->doctrineAvailable) {
+        if ($this->flavor !== Flavor::Runtime && !$this->doctrineAvailable) {
             return new VerificationResult($fqcn, [DoctrineAvailability::MESSAGE]);
         }
 
@@ -80,9 +72,10 @@ final class EntityVerifier implements VerifierInterface
             return new VerificationResult($fqcn, ["class not found: {$fqcn} — make sure the FQCN is correct and autoloadable"]);
         }
 
-        return $this->verifyLegacy($fqcn);
+        return $this->flavor === Flavor::Runtime ? $this->verifyRuntime($fqcn) : $this->verifyLegacy($fqcn);
     }
 
+    /** @param class-string $fqcn */
     private function verifyLegacy(string $fqcn): VerificationResult
     {
         $errors = [];
@@ -240,6 +233,8 @@ final class EntityVerifier implements VerifierInterface
      * path scaffolds. Unlike {@see verifyLegacy()} there is no column/nullability/hydration
      * bookkeeping to check — persistence lives entirely behind `Milpa\Data\RepositoryInterface`,
      * outside this class.
+     *
+     * @param class-string $fqcn
      */
     private function verifyRuntime(string $fqcn): VerificationResult
     {

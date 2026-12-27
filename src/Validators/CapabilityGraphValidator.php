@@ -189,7 +189,7 @@ final class CapabilityGraphValidator
                     continue;
                 }
                 if (($state[$dep] ?? 0) === 1) {
-                    $start = array_search($dep, $path, true);
+                    $start = array_search($dep, array_values($path), true);
                     $cycle = implode(' → ', array_slice($path, $start === false ? 0 : $start)) . " → {$dep}";
 
                     return;

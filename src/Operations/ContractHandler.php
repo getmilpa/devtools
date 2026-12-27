@@ -128,6 +128,8 @@ final class ContractHandler
     /**
      * Builds the resolved artifact's contract, whole or narrowed to one member.
      *
+     * @param class-string $fqcn
+     *
      * @return array<string, mixed>
      */
     private function contract(string $fqcn, string $member): array
@@ -143,6 +145,8 @@ final class ContractHandler
      * Answers one narrow question about the artifact instead of dumping its whole contract:
      * `constructor` returns only the constructor, `methods` only compact public signatures, and any
      * other value names one public method. A member that is not there is `ok:false` with a reason.
+     *
+     * @param class-string $fqcn
      *
      * @return array<string, mixed>
      */
@@ -209,6 +213,8 @@ final class ContractHandler
     }
 
     /**
+     * @param class-string<\UnitEnum> $fqcn
+     *
      * @return array<string, mixed>
      */
     private function enum(string $fqcn): array
@@ -230,6 +236,8 @@ final class ContractHandler
     }
 
     /**
+     * @param class-string $fqcn
+     *
      * @return array<string, mixed>
      */
     private function classOrInterface(string $fqcn): array

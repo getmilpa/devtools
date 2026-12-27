@@ -61,6 +61,7 @@ final class ControllerVerifier implements VerifierInterface
         return $this->flavor === Flavor::Runtime ? $this->verifyRuntime($fqcn) : $this->verifyLegacy($fqcn);
     }
 
+    /** @param class-string $fqcn */
     private function verifyLegacy(string $fqcn): VerificationResult
     {
         $errors = [];
@@ -81,7 +82,7 @@ final class ControllerVerifier implements VerifierInterface
 
         if ($reflection->hasMethod('__construct') && $source !== false) {
             $ctor = $reflection->getMethod('__construct');
-            $ctorBody = $this->slice($source, $ctor->getStartLine(), $ctor->getEndLine());
+            $ctorBody = $this->slice($source, $ctor);
             if (!str_contains($ctorBody, 'parent::__construct(')) {
                 $errors[] = 'Constructor does not call parent::__construct($container)';
             }
@@ -143,7 +144,7 @@ final class ControllerVerifier implements VerifierInterface
             }
 
             if ($source !== false) {
-                $body = $this->slice($source, $method->getStartLine(), $method->getEndLine());
+                $body = $this->slice($source, $method);
                 if (preg_match('/\b(echo|print|var_dump|var_export|print_r)\s*[(\s]/', $body) === 1) {
                     $errors[] = "Method {$methodName}(): contains debug output (echo/print/var_dump) — use \$this->logger instead";
                 }
@@ -158,6 +159,8 @@ final class ControllerVerifier implements VerifierInterface
      * `index(ServerRequestInterface $request): ResponseInterface` method, no debug output. Unlike
      * {@see verifyLegacy()} there is no `#[Route]`/path/verb bookkeeping to check — runtime routing
      * lives entirely in a `RouteProviderInterface` plugin, outside this class.
+     *
+     * @param class-string $fqcn
      */
     private function verifyRuntime(string $fqcn): VerificationResult
     {
@@ -213,7 +216,7 @@ final class ControllerVerifier implements VerifierInterface
         }
 
         if ($source !== false) {
-            $body = $this->slice($source, $method->getStartLine(), $method->getEndLine());
+            $body = $this->slice($source, $method);
             if (preg_match('/\b(echo|print|var_dump|var_export|print_r)\s*[(\s]/', $body) === 1) {
                 $errors[] = 'index(): contains debug output (echo/print/var_dump) — use a logger instead';
             }
@@ -242,8 +245,13 @@ final class ControllerVerifier implements VerifierInterface
         return is_a($typeName, $target, true);
     }
 
-    private function slice(string $source, int $startLine, int $endLine): string
+    private function slice(string $source, ReflectionMethod $method): string
     {
+        $startLine = $method->getStartLine();
+        $endLine = $method->getEndLine();
+        if ($startLine === false || $endLine === false) {
+            return '';
+        }
         $lines = explode(PHP_EOL, $source);
 
         return implode(PHP_EOL, array_slice($lines, $startLine - 1, $endLine - $startLine + 1));

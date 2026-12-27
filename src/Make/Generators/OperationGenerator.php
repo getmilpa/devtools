@@ -250,7 +250,7 @@ final class OperationGenerator implements GeneratorInterface
     /** The domain of an operation name: what stands before its first separator. */
     public static function domainOf(string $name): string
     {
-        return (string) preg_split('/[:.]/', $name, 2)[0];
+        return substr($name, 0, strcspn($name, ':.'));
     }
 
     /** The name an agent's catalogue shows for an operation — the rule of `Milpa\Console\McpProjector::toolName()`. */

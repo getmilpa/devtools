@@ -28,7 +28,11 @@ final class MetadataParityValidator
 {
     private const GRAPH_FIELDS = ['name', 'version', 'type', 'author', 'provides', 'requires', 'suggests'];
 
-    /** Compare one manifest against its plugin class attribute. */
+    /**
+     * Compare one manifest against its plugin class attribute.
+     *
+     * @param class-string $pluginClass
+     */
     public function validate(string $manifestPath, string $pluginClass): MetadataParityResult
     {
         try {

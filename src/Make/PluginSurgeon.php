@@ -183,9 +183,8 @@ final class PluginSurgeon
         $newline = strrpos(substr($contents, 0, $offset), "\n");
         $start = $newline === false ? 0 : $newline + 1;
         $prefix = substr($contents, $start, $offset - $start);
-        preg_match('/\A[ \t]*/', $prefix, $matches);
 
-        return [$start, $matches[0], $prefix];
+        return [$start, substr($prefix, 0, strspn($prefix, " \t")), $prefix];
     }
 
     /**

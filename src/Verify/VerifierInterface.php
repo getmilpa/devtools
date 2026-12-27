@@ -18,9 +18,7 @@ namespace Milpa\DevTools\Verify;
 interface VerifierInterface
 {
     /**
-     * Reflects the already-autoloaded `$fqcn` and reports how it deviates from the convention.
-     *
-     * @param class-string $fqcn
+     * Check a generated class name. An unresolvable name is a finding of the verifier.
      */
     public function verify(string $fqcn): VerificationResult;
 }

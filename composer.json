@@ -33,7 +33,7 @@
         "composer/semver": "^3.4",
         "doctrine/orm": "^3",
         "friendsofphp/php-cs-fixer": "^3.65",
-        "milpa/forms": ">=0.4.1 <1.0",
+        "milpa/forms": ">=0.5.0 <1.0",
         "milpa/runtime": ">=0.7 <1.0",
         "milpa/sql": ">=0.4 <1.0",
         "milpa/web-security": ">=0.4.1 <1.0",
@@ -44,7 +44,7 @@
         "nyholm/psr7": "^1.8"
     },
     "conflict": {
-        "milpa/forms": "<0.4.1",
+        "milpa/forms": "<0.5.0",
         "milpa/web-security": "<0.4.1"
     },
     "suggest": {

@@ -61,7 +61,7 @@ final class TheMigrationIsRegisteredTest extends TestCase
         self::assertSame(['created', 'created'], array_column($made['files'], 'action'));
         self::assertSame(
             "New plugin — register it so the kernel boots it: run `plugins.register` with name={$this->plugin} "
-                . "(it lists {$this->plugin}::class in config/plugins.php). Once it is registered, run `php bin/coa db:status` and `php bin/coa db:migrate`.",
+                . "(it lists {$this->plugin}::class in config/plugins.php). Run `php bin/coa db:status` and `php bin/coa db:migrate`.",
             $made['guidance'],
         );
         self::assertSame(['migration_file' => true, 'migration_registered' => true, 'plugin_registered' => false], $this->checks($made));

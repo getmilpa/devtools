@@ -135,7 +135,7 @@ final class MigrationGenerator implements GeneratorInterface
 
             return [
                 new PlannedFile($path, $this->splice->migrations($plugin, $entry)),
-                PluginRegistration::guidance($context->plugin) . " Once it is registered, run {$next}",
+                PluginRegistration::guidance($context->plugin) . " Run {$next}",
             ];
         }
 

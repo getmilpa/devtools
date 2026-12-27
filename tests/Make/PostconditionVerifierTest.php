@@ -330,6 +330,84 @@ final class PostconditionVerifierTest extends TestCase
         self::assertTrue($this->check($report('$c->registerService(\\App\\PartController::class, 1);'), 'controller_registered'));
     }
 
+    /**
+     * Negative and positive controls for `writes_gated`: empty `middleware: []`, commented middleware,
+     * and middleware on a neighbouring route MUST fail, while non-empty middleware (before or after
+     * `name:`, positional 4th argument, or expression/variable) MUST pass.
+     */
+    public function testWritesGatedRejectsEmptyMiddlewareAndCommentsAndAcceptsValidDeclarations(): void
+    {
+        $ctx = $this->context('NotesPlugin', 'Note', 'title:string');
+        $this->writeFiles((new CrudGenerator())->generate($ctx));
+        $pluginPath = $this->root . '/src/Plugins/NotesPlugin/NotesPlugin.php';
+        $original = (string) file_get_contents($pluginPath);
+
+        // Baseline: valid `middleware: [NoteWritesGate::class]` passes.
+        $baseline = (new PostconditionVerifier())->verify('crud', $ctx, Flavor::Runtime);
+        self::assertTrue($this->check($baseline, 'writes_gated'));
+
+        // Negative control 1: `middleware: []` on create/update/delete MUST fail.
+        file_put_contents($pluginPath, str_replace('middleware: [NoteWritesGate::class]', 'middleware: []', $original));
+        $emptyArray = (new PostconditionVerifier())->verify('crud', $ctx, Flavor::Runtime);
+        self::assertFalse($emptyArray->ok());
+        self::assertFalse($this->check($emptyArray, 'writes_gated'));
+        self::assertContains('writes_gated', $emptyArray->missing());
+        foreach (['notes_create', 'notes_update', 'notes_delete'] as $route) {
+            self::assertStringContainsString($route, $this->detail($emptyArray, 'writes_gated'));
+        }
+
+        // Negative control 1b: `middleware: array()` and `middleware: [/* NoteWritesGate::class */]` MUST fail.
+        file_put_contents($pluginPath, str_replace('middleware: [NoteWritesGate::class]', 'middleware: array()', $original));
+        self::assertFalse($this->check((new PostconditionVerifier())->verify('crud', $ctx, Flavor::Runtime), 'writes_gated'));
+
+        file_put_contents($pluginPath, str_replace('middleware: [NoteWritesGate::class]', 'middleware: [/* NoteWritesGate::class */]', $original));
+        self::assertFalse($this->check((new PostconditionVerifier())->verify('crud', $ctx, Flavor::Runtime), 'writes_gated'));
+
+        // Negative control 2: commented `// middleware: [NoteWritesGate::class]` MUST fail.
+        file_put_contents($pluginPath, str_replace('middleware: [NoteWritesGate::class],', '// middleware: [NoteWritesGate::class],', $original));
+        $commented = (new PostconditionVerifier())->verify('crud', $ctx, Flavor::Runtime);
+        self::assertFalse($commented->ok());
+        self::assertFalse($this->check($commented, 'writes_gated'));
+        self::assertContains('writes_gated', $commented->missing());
+
+        // Negative control 3: ungated create followed by gated update MUST fail (no bleed across Route calls).
+        $onlyCreateUngated = (string) preg_replace('/middleware:\s*\[NoteWritesGate::class\],\s*/', '', $original, 1);
+        file_put_contents($pluginPath, $onlyCreateUngated);
+        $partial = (new PostconditionVerifier())->verify('crud', $ctx, Flavor::Runtime);
+        self::assertFalse($this->check($partial, 'writes_gated'));
+        self::assertStringContainsString('notes_create', $this->detail($partial, 'writes_gated'));
+        self::assertStringNotContainsString('notes_update', $this->detail($partial, 'writes_gated'));
+
+        // Positive control 1: `middleware: [Gate::class]` BEFORE `name:` MUST pass.
+        $middlewareBeforeName = (string) preg_replace(
+            "/name: '(notes_(?:create|update|delete))',\n(\s*)middleware: \[NoteWritesGate::class\],/",
+            "middleware: [Gate::class],\n$2name: '$1',",
+            $original,
+        );
+        self::assertNotSame($original, $middlewareBeforeName);
+        file_put_contents($pluginPath, $middlewareBeforeName);
+        self::assertTrue($this->check((new PostconditionVerifier())->verify('crud', $ctx, Flavor::Runtime), 'writes_gated'));
+
+        // Positive control 2: variable/expression middleware (`$middleware`, `FormMiddlewareStack::forPath(...)`) MUST pass.
+        file_put_contents($pluginPath, str_replace('middleware: [NoteWritesGate::class]', 'middleware: $middleware', $original));
+        self::assertTrue($this->check((new PostconditionVerifier())->verify('crud', $ctx, Flavor::Runtime), 'writes_gated'));
+
+        file_put_contents($pluginPath, str_replace('middleware: [NoteWritesGate::class]', "middleware: FormMiddlewareStack::forPath('/notes', '/tmp', \$f)", $original));
+        self::assertTrue($this->check((new PostconditionVerifier())->verify('crud', $ctx, Flavor::Runtime), 'writes_gated'));
+
+        // Positional 4th argument control: non-empty passes, empty `[]` fails.
+        $positionalRoutes = static fn (string $mw): string => "<?php\nreturn [\n"
+            . "    new \\Milpa\\Http\\Routing\\Route('/notes', \\Milpa\\Http\\HttpMethod::POST, 'notes_create', {$mw}),\n"
+            . "    new \\Milpa\\Http\\Routing\\Route('/notes/{id}', \\Milpa\\Http\\HttpMethod::PUT, 'notes_update', {$mw}),\n"
+            . "    new \\Milpa\\Http\\Routing\\Route('/notes/{id}', \\Milpa\\Http\\HttpMethod::DELETE, 'notes_delete', {$mw}),\n"
+            . "];\n";
+        file_put_contents($pluginPath, $positionalRoutes('[NoteWritesGate::class]'));
+        self::assertTrue($this->check((new PostconditionVerifier())->verify('crud', $ctx, Flavor::Runtime), 'writes_gated'));
+
+        file_put_contents($pluginPath, $positionalRoutes('[]'));
+        self::assertFalse($this->check((new PostconditionVerifier())->verify('crud', $ctx, Flavor::Runtime), 'writes_gated'));
+    }
+
     /** A hand-mangled plugin file (no class declaration) — the one shape the structural inserter refuses. */
     private function preexistingUnwirablePlugin(string $plugin): void
     {

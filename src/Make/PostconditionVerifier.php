@@ -457,15 +457,11 @@ final class PostconditionVerifier
         $table = $context->option('table') ?? strtolower($context->name) . 's';
         $gate = $context->name . $suffix;
 
-        // The generator writes a short, named entry per route. Only inspect the window
-        // following that route's quoted name, never a middleware elsewhere in the file.
+        // Inspect each token-bounded Route(...) declaration (with comments stripped), never a
+        // substring window that an empty `middleware: []`, a comment, or a neighbour could satisfy.
         $ungated = array_filter(
             ["{$table}_create", "{$table}_update", "{$table}_delete"],
-            static function (string $name) use ($source): bool {
-                $at = strpos($source ?? '', "'{$name}'");
-
-                return $at === false || !str_contains(substr((string) $source, $at, 400), 'middleware');
-            },
+            static fn (string $name): bool => !GeneratorSupport::routeHasMiddleware($source ?? '', $name),
         );
 
         $gateFile = $context->root . '/' . $appDir . '/Plugins/' . $context->plugin . '/Http/' . $gate . '.php';

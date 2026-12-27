@@ -85,6 +85,267 @@ final class GeneratorSupport
         return preg_match("/\b(?:{$name}{$alias})::class\s*\.\s*'Repository'\s*(?:,|=>)/", $code) === 1;
     }
 
+    /**
+     * Whether every `Route(...)` declaration naming `$routeName` in `$plugin` carries non-empty middleware.
+     *
+     * Inspects each token-bounded `Route(...)` call with comments stripped so commented-out middleware,
+     * empty array literals (`[]` / `array()`), and middleware declared on a neighbouring route never pass.
+     * Supports arbitrary named-argument order (`middleware:` before or after `name:`), the 4th positional
+     * argument of `Route::__construct()`, non-empty array literals, and non-empty variables/expressions.
+     */
+    public static function routeHasMiddleware(string $plugin, string $routeName): bool
+    {
+        $tokens = array_values(array_filter(
+            \PhpToken::tokenize($plugin),
+            static fn (\PhpToken $token): bool => !$token->is([\T_WHITESPACE, \T_COMMENT, \T_DOC_COMMENT]),
+        ));
+        $aliases = self::routeClassAliases($tokens);
+        $count = \count($tokens);
+        $matched = false;
+
+        for ($i = 0; $i + 2 < $count; ++$i) {
+            if (
+                !$tokens[$i]->is([\T_NEW, \T_ATTRIBUTE])
+                || !self::isRouteClassName($tokens[$i + 1], $aliases)
+                || $tokens[$i + 2]->id !== \ord('(')
+            ) {
+                continue;
+            }
+
+            $close = self::matchingCloser($tokens, $i + 2, [\ord('(')], \ord(')'));
+            if ($close === null) {
+                return false;
+            }
+
+            [$nameTokens, $middlewareTokens] = self::extractRouteArguments(
+                self::splitCallArguments($tokens, $i + 2, $close),
+            );
+            if (!self::isNamedRoute($nameTokens, $routeName)) {
+                continue;
+            }
+
+            $matched = true;
+            if (!self::hasNonEmptyMiddleware($middlewareTokens)) {
+                return false;
+            }
+        }
+
+        return $matched;
+    }
+
+    /**
+     * Collects lowercase local aliases imported for `Milpa\Http\Routing\Route`.
+     *
+     * @param list<\PhpToken> $tokens
+     *
+     * @return list<string>
+     */
+    private static function routeClassAliases(array $tokens): array
+    {
+        $aliases = [];
+        $count = \count($tokens);
+
+        for ($i = 0; $i + 3 < $count; ++$i) {
+            if (!$tokens[$i]->is(\T_USE) || $tokens[$i + 1]->is([\ord('('), \T_FUNCTION, \T_CONST])) {
+                continue;
+            }
+
+            $group = '';
+            for ($j = $i + 1; $j < $count && $tokens[$j]->id !== \ord(';'); ++$j) {
+                $token = $tokens[$j];
+                if ($j + 1 < $count && $tokens[$j + 1]->id === \T_NS_SEPARATOR) {
+                    $group = ltrim($token->text, '\\') . '\\';
+                    continue;
+                }
+                if (!$token->is([\T_STRING, \T_NAME_QUALIFIED, \T_NAME_FULLY_QUALIFIED])) {
+                    continue;
+                }
+                $fqcn = $group . ltrim($token->text, '\\');
+                $alias = $j + 2 < $count && $tokens[$j + 1]->is(\T_AS)
+                    ? $tokens[$j += 2]->text
+                    : substr('\\' . $token->text, (int) strrpos('\\' . $token->text, '\\') + 1);
+                if (strcasecmp($fqcn, 'Milpa\\Http\\Routing\\Route') === 0) {
+                    $aliases[] = strtolower($alias);
+                }
+            }
+            $i = $j;
+        }
+
+        return $aliases;
+    }
+
+    /** @param list<string> $aliases */
+    private static function isRouteClassName(\PhpToken $token, array $aliases): bool
+    {
+        if (!$token->is([\T_STRING, \T_NAME_QUALIFIED, \T_NAME_FULLY_QUALIFIED, \T_NAME_RELATIVE])) {
+            return false;
+        }
+
+        $name = strtolower(ltrim($token->text, '\\'));
+
+        return $name === 'route'
+            || str_ends_with($name, '\\route')
+            || \in_array($name, $aliases, true);
+    }
+
+    /**
+     * @param list<\PhpToken> $tokens
+     * @param list<int>       $openIds
+     */
+    private static function matchingCloser(array $tokens, int $openIndex, array $openIds, int $closeId): ?int
+    {
+        $depth = 1;
+        for ($i = $openIndex + 1, $count = \count($tokens); $i < $count; ++$i) {
+            $id = $tokens[$i]->id;
+            if (\in_array($id, $openIds, true)) {
+                ++$depth;
+            } elseif ($id === $closeId && --$depth === 0) {
+                return $i;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param list<\PhpToken> $tokens
+     *
+     * @return list<list<\PhpToken>>
+     */
+    private static function splitCallArguments(array $tokens, int $openParen, int $closeParen): array
+    {
+        $args = [];
+        $current = [];
+        $depth = 0;
+
+        for ($i = $openParen + 1; $i < $closeParen; ++$i) {
+            $token = $tokens[$i];
+            if (\in_array($token->id, [\ord('('), \ord('['), \ord('{'), \T_ATTRIBUTE, \T_CURLY_OPEN, \T_DOLLAR_OPEN_CURLY_BRACES], true)) {
+                ++$depth;
+                $current[] = $token;
+                continue;
+            }
+            if (\in_array($token->id, [\ord(')'), \ord(']'), \ord('}')], true)) {
+                --$depth;
+                $current[] = $token;
+                continue;
+            }
+            if ($depth === 0 && $token->id === \ord(',')) {
+                if ($current !== []) {
+                    $args[] = $current;
+                    $current = [];
+                }
+                continue;
+            }
+            $current[] = $token;
+        }
+
+        if ($current !== []) {
+            $args[] = $current;
+        }
+
+        return $args;
+    }
+
+    /**
+     * Extracts the `name` and `middleware` argument token slices from a `Route(...)` call's arguments.
+     *
+     * @param list<list<\PhpToken>> $arguments
+     *
+     * @return array{0: ?list<\PhpToken>, 1: ?list<\PhpToken>}
+     */
+    private static function extractRouteArguments(array $arguments): array
+    {
+        $nameTokens = null;
+        $middlewareTokens = null;
+        $seenNamed = false;
+
+        foreach ($arguments as $position => $argTokens) {
+            if (\count($argTokens) >= 2 && $argTokens[0]->is(\T_STRING) && $argTokens[1]->id === \ord(':')) {
+                $seenNamed = true;
+                $label = $argTokens[0]->text;
+                $value = \array_slice($argTokens, 2);
+                if ($label === 'name') {
+                    $nameTokens = $value;
+                } elseif ($label === 'middleware') {
+                    $middlewareTokens = $value;
+                }
+                continue;
+            }
+            if ($seenNamed) {
+                continue;
+            }
+            if ($position === 2) {
+                $nameTokens = $argTokens;
+            } elseif ($position === 3) {
+                $middlewareTokens = $argTokens;
+            }
+        }
+
+        return [$nameTokens, $middlewareTokens];
+    }
+
+    /** @param ?list<\PhpToken> $nameTokens */
+    private static function isNamedRoute(?array $nameTokens, string $routeName): bool
+    {
+        if ($nameTokens === null || \count($nameTokens) !== 1 || $nameTokens[0]->id !== \T_CONSTANT_ENCAPSED_STRING) {
+            return false;
+        }
+
+        $raw = $nameTokens[0]->text;
+        $inner = substr($raw, 1, -1);
+        $decoded = str_starts_with($raw, "'")
+            ? (string) preg_replace('/\\\\([\'\\\\])/', '$1', $inner)
+            : stripcslashes($inner);
+
+        return $decoded === $routeName;
+    }
+
+    /**
+     * Requires a non-empty array literal (`[...]` / `array(...)`) or a non-empty non-null expression.
+     *
+     * @param ?list<\PhpToken> $tokens
+     */
+    private static function hasNonEmptyMiddleware(?array $tokens): bool
+    {
+        if ($tokens === null || $tokens === []) {
+            return false;
+        }
+
+        $count = \count($tokens);
+        if ($tokens[0]->id === \ord('[')) {
+            $close = self::matchingCloser($tokens, 0, [\ord('['), \T_ATTRIBUTE], \ord(']'));
+            if ($close === $count - 1) {
+                return self::sliceHasNonCommaToken($tokens, 1, $close);
+            }
+        }
+
+        if ($tokens[0]->id === \T_ARRAY && $count >= 2 && $tokens[1]->id === \ord('(')) {
+            $close = self::matchingCloser($tokens, 1, [\ord('(')], \ord(')'));
+            if ($close === $count - 1) {
+                return self::sliceHasNonCommaToken($tokens, 2, $close);
+            }
+        }
+
+        if ($count === 1 && $tokens[0]->id === \T_STRING && strtolower($tokens[0]->text) === 'null') {
+            return false;
+        }
+
+        return true;
+    }
+
+    /** @param list<\PhpToken> $tokens */
+    private static function sliceHasNonCommaToken(array $tokens, int $start, int $end): bool
+    {
+        for ($i = $start; $i < $end; ++$i) {
+            if ($tokens[$i]->id !== \ord(',')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /** Converts `ShipWidget` or `ship_widget` to `ship-widget`. */
     public static function kebab(string $value): string
     {

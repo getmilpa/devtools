@@ -419,8 +419,7 @@ final class CrudGenerator implements GeneratorInterface
             // half-applied gate is worse than one a human applied on purpose.
             $ungated = [];
             foreach (['create', 'update', 'delete'] as $verb) {
-                $at = strpos($merged, "'{$table}_{$verb}'");
-                if ($at === false || ! str_contains(substr($merged, $at, 400), 'middleware')) {
+                if (!GeneratorSupport::routeHasMiddleware($merged, "{$table}_{$verb}")) {
                     $ungated[] = "{$table}_{$verb}";
                 }
             }

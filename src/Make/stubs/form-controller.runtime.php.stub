@@ -73,6 +73,7 @@ final class {{class}}
             $response->getBody()->write(FormDocument::wrap(
                 '{{title}}',
                 "<p role=\"status\">Received. Your reference is #{$id}.</p>\n<p><a href=\"{{base}}\">Submit another</a></p>",
+                iconHref: '/design/milpa-app-icon.svg',
             ));
 
             return $response;
@@ -84,6 +85,7 @@ final class {{class}}
             $responses,
             submitLabel: 'Submit',
             documentTitle: '{{title}}',
+            iconHref: '/design/milpa-app-icon.svg',
         ))->handle($request);
     }
 

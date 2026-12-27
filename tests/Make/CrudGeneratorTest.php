@@ -632,6 +632,51 @@ final class CrudGeneratorTest extends TestCase
         self::assertStringContainsString('max(0, (int) ($query[\'limit\']', $controller, 'a negative limit is floored, never passed down');
     }
 
+    public function testWireExistingPluginReportsEmptyAndCommentedWriteMiddlewareAsUngated(): void
+    {
+        $ctx = new GenerationContext(
+            plugin: 'BoardPlugin',
+            name: 'Task',
+            options: ['flavor' => 'runtime', 'fields' => 'title:string'],
+            root: $this->root,
+        );
+
+        // Start from a genuinely generated plugin so boot() and routes() are both present.
+        $initial = (new CrudGenerator())->generate($ctx);
+        $plugin = $this->fileNamed($initial->files, 'BoardPlugin.php');
+        mkdir(\dirname($plugin->path), 0o775, true);
+
+        // Negative control 1: `middleware: []` on create/update/delete MUST be reported as ungated.
+        file_put_contents($plugin->path, str_replace('middleware: [TaskWritesGate::class]', 'middleware: []', $plugin->contents));
+        $emptyResult = (new CrudGenerator())->generate($ctx);
+        self::assertStringNotContainsString('Already wired', (string) $emptyResult->guidance);
+        self::assertStringContainsString(
+            'Its write routes (tasks_create, tasks_update, tasks_delete) declare no middleware',
+            (string) $emptyResult->guidance,
+        );
+
+        // Negative control 2: commented `// middleware: [TaskWritesGate::class]` MUST be reported as ungated.
+        file_put_contents($plugin->path, str_replace('middleware: [TaskWritesGate::class],', '// middleware: [TaskWritesGate::class],', $plugin->contents));
+        $commentedResult = (new CrudGenerator())->generate($ctx);
+        self::assertStringNotContainsString('Already wired', (string) $commentedResult->guidance);
+        self::assertStringContainsString(
+            'Its write routes (tasks_create, tasks_update, tasks_delete) declare no middleware',
+            (string) $commentedResult->guidance,
+        );
+
+        // Positive control: `middleware: [TaskWritesGate::class]` BEFORE `name:` is recognised as gated.
+        $reordered = (string) preg_replace(
+            "/name: '(tasks_(?:create|update|delete))',\n(\s*)middleware: \[TaskWritesGate::class\],/",
+            "middleware: [TaskWritesGate::class],\n$2name: '$1',",
+            $plugin->contents,
+        );
+        self::assertNotSame($plugin->contents, $reordered);
+        file_put_contents($plugin->path, $reordered);
+        $validResult = (new CrudGenerator())->generate($ctx);
+        self::assertStringContainsString('Already wired', (string) $validResult->guidance);
+        self::assertStringNotContainsString('declare no middleware', (string) $validResult->guidance);
+    }
+
     /** The controller `make:crud` writes, as source. */
     private function generatedController(): string
     {

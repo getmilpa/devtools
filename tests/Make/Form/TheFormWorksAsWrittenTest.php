@@ -37,6 +37,7 @@ final class TheFormWorksAsWrittenTest extends TestCase
         self::assertSame(200, $page->status);
         self::assertStringStartsWith('<!doctype html>', $page->body);
         self::assertStringContainsString('<title>Inquiry</title>', $page->body);
+        self::assertStringContainsString('<link rel="icon" type="image/svg+xml" href="/design/milpa-app-icon.svg">', $page->body);
         self::assertNoInlineCode($page);
         $fields = $page->fields();
         self::assertSame(['_csrf', 'name', 'email', 'message'], array_keys($fields));
@@ -49,6 +50,7 @@ final class TheFormWorksAsWrittenTest extends TestCase
 
         self::assertSame(201, $sent->status);
         self::assertSame('text/html; charset=utf-8', $sent->type);
+        self::assertStringContainsString('<link rel="icon" type="image/svg+xml" href="/design/milpa-app-icon.svg">', $sent->body);
         self::assertStringContainsString('#1.', $sent->text());
         self::assertStringContainsString('<p><a href="/contacts">Submit another</a></p>', $sent->body);
         self::assertNoInlineCode($sent);
@@ -83,6 +85,7 @@ final class TheFormWorksAsWrittenTest extends TestCase
         $answer = $this->send($app, $page, ['name' => '"><script>alert(1)</script>', 'email' => 'not an address', 'message' => '']);
 
         self::assertSame(422, $answer->status);
+        self::assertStringContainsString('<link rel="icon" type="image/svg+xml" href="/design/milpa-app-icon.svg">', $answer->body);
         self::assertCount(2, $answer->find('//p[@role="alert"]'));
         self::assertSame('"><script>alert(1)</script>', $answer->fields()['name']['value']);
         self::assertSame('not an address', $answer->fields()['email']['value']);

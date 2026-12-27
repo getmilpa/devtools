@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.57.0](https://github.com/getmilpa/devtools/compare/v0.56.0...v0.57.0) (2026-12-27)
+
+
+### Features
+
+* **ci:** add reusable Pre-Tag RC workflow and measurable pre-release tools ([#226](https://github.com/getmilpa/devtools/issues/226)) ([8148295](https://github.com/getmilpa/devtools/commit/8148295f1997b7236317c18106dc82fa1ba4be3e))
+* report service issues in the doctor and prove HEAD in the pre-release gate ([c273d1a](https://github.com/getmilpa/devtools/commit/c273d1ae8a6be99318cc8c5b19082bf09d86363c))
+
 ## [0.56.0](https://github.com/getmilpa/devtools/compare/v0.55.6...v0.56.0) (2026-12-26)
 
 

@@ -40,10 +40,7 @@ final readonly class Candidate
         if ($name !== $package) {
             throw new Incomplete("The checkout is $name, and the candidate is $package.");
         }
-        $version = Files::json("$checkout/.github/.release-please-manifest.json")['.'] ?? null;
-        if (!\is_string($version) || preg_match('/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/D', $version) !== 1) {
-            throw new Incomplete("The release-please manifest of $package names no version for the package at its root.");
-        }
+        $version = self::versionAt($package, $checkout);
         if (self::git($checkout, ['status', '--porcelain', '--untracked-files=no']) !== '') {
             throw new Incomplete("$package has changes that are not committed, and the archive would leave them out.");
         }
@@ -60,6 +57,17 @@ final readonly class Candidate
         }
 
         return new self($package, $version, trim(self::git($checkout, ['rev-parse', 'HEAD'])), \is_string($manifest['type'] ?? null) ? $manifest['type'] : 'library', $checkout, (string) realpath($tree));
+    }
+
+    /** The release version declared at the root of the checkout. */
+    public static function versionAt(string $package, string $checkout): string
+    {
+        $version = Files::json("$checkout/.github/.release-please-manifest.json")['.'] ?? null;
+        if (!\is_string($version) || preg_match('/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/D', $version) !== 1) {
+            throw new Incomplete("The release-please manifest of $package names no version for the package at its root.");
+        }
+
+        return $version;
     }
 
     /** Whether it is a tree an application is created from, and not a dependency. */

@@ -47,41 +47,6 @@ final class {{entity}}Page
         'error.database' => 'The database does not accept these values: one does not fit its column, or another row already has it',
     ];
 
-    /**
-     * Sends the form as JSON when it can. A session kept in a cookie is trusted on a JSON request of the same site
-     * and not on a plain form, so without this a person who signed in would be a stranger when saving. Without
-     * JavaScript the form goes the ordinary way.
-     *
-     * One submit is one request. When no answer comes the row may be saved already, so sending it again is left to
-     * the person.
-     */
-    private const string SCRIPT = <<<'JS'
-        let sending = false;
-        addEventListener('pageshow', () => { sending = false; });
-        document.addEventListener('submit', async (event) => {
-            const form = event.target;
-            if (!form.matches('form[data-row]')) return;
-            event.preventDefault();
-            if (sending) return;
-            sending = true;
-            const lost = form.querySelector('[data-lost]');
-            lost.hidden = true;
-            const sent = Object.fromEntries(new FormData(form));
-            const headers = {'Content-Type': 'application/json', Accept: 'text/html'};
-            if (sent._csrf) headers['X-CSRF-Token'] = sent._csrf;
-            try {
-                const answer = await fetch(form.action, {method: 'POST', headers, body: JSON.stringify(sent)});
-                if (answer.redirected) return location.assign(answer.url);
-                document.body.replaceWith(new DOMParser().parseFromString(await answer.text(), 'text/html').body);
-                document.querySelector('[role=alert]')?.focus();
-            } catch {
-                lost.hidden = false;
-                lost.focus();
-            }
-            sending = false;
-        });
-        JS;
-
     /** @param array<string, string> $words the ones to say instead of {@see self::WORDS} */
     public function __construct(private readonly array $words = [])
     {
@@ -166,7 +131,7 @@ final class {{entity}}Page
         $html .= '<p data-lost role="alert" tabindex="-1" hidden>' . $this->text('lost') . "</p>\n"
             . '<p><button type="submit">' . $this->text('save') . "</button></p>\n</form>\n"
             . '<p><a href="' . self::esc($base === '' ? '/' : $base) . '">' . $this->text('back') . "</a></p>\n"
-            . '<script>' . self::SCRIPT . "</script>\n";
+            . '<script src="' . self::esc($base . '/' . {{entity}}Script::name()) . "\" defer></script>\n";
 
         return $this->document(($this->word($row === null ? 'new' : 'edit') ?? '') . ' · ' . ($this->word('title') ?? ''), $html);
     }

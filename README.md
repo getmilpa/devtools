@@ -244,8 +244,8 @@ subject only when its judge passes. Measured with a real model in the loop: the 
 «shipped broken» into «correct or nothing».
 
 ```bash
-coa make plugin Inventario Inventario --provides=inventory
-coa make crud Inventario Producto --fields=sku:string,existencia:int
+coa make plugin Inventario Inventario --provides=inventory --sign
+coa make crud Inventario Producto --fields=sku:string,existencia:int --sign
 ```
 
 `make` takes `what` from these kinds — `plugin`, `page`, `controller`, `entity`, `crud`, `schema-crud`,
@@ -280,7 +280,7 @@ files that no longer exist is worse than saying nothing.
 #### Screens for a table that already exists
 
 ```bash
-coa make schema-crud Inventory InventoryItem --table=inventory_items
+coa make schema-crud Inventory InventoryItem --table=inventory_items --sign
 ```
 
 `what=schema-crud` starts from the SQL table instead of from `--fields`. It reads the columns (SQLite, MySQL, MariaDB
@@ -310,9 +310,13 @@ public function validate(array $row, ?array $current): array
   of `config/app.php`, else `storage`, else `var/app.sqlite`. A DSN with a password in it is refused, because arguments
   end up in logs.
 - A write another site's page sends is refused. If a CSRF middleware runs in front, its token travels in the form.
+- No page carries code or styles of its own, so the screens work under a strict `Content-Security-Policy`. The script of
+  the form is a file beside the rows (`/<route>/form.<hash>.js`), and it needs no route in your plugin: run the command
+  again and screens made by an earlier version have it too.
 - The words of the pages are in English; pass your own where the plugin builds `<Name>Page`.
 
-`make` declares `mutating: true` and does **not** require a signature: its blast radius is already
+`make` declares a persistent change, so from a terminal it needs your signature: without `--sign` it
+writes nothing and says so. `--dry-run` shows the plan and needs none. What it can reach is also
 bounded by `WriteGuard` (never clobbers without `--force`) and by the rollback. `--force` overwrites
 the artifact; it deliberately does *not* reach `MarkerInserter`, so forcing a regeneration can never
 duplicate a service registration.

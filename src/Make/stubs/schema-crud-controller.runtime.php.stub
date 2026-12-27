@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace {{namespace}}\Controllers;
 
 use {{namespace}}\Crud\{{entity}}Page;
+use {{namespace}}\Crud\{{entity}}Script;
 use {{namespace}}\Crud\{{entity}}Table;
 use {{namespace}}\Rules\RowRules;
 use Milpa\Http\Routing\RouteResult;
@@ -54,9 +55,21 @@ final class {{entity}}Controller
         return $this->form($request, 200, null, [], []);
     }
 
+    /**
+     * One row, or the script of the form, which is asked for beside the rows. It needs no route of its own, so a plugin
+     * that had these screens before it was a file serves it too.
+     */
     public function show(ServerRequestInterface $request): ResponseInterface
     {
-        $row = $this->table->find($this->key($request));
+        $key = $this->key($request);
+        if ($key === {{entity}}Script::name()) {
+            return new Response(200, [
+                'Content-Type' => 'text/javascript; charset=utf-8',
+                'X-Content-Type-Options' => 'nosniff',
+                'Cache-Control' => 'public, max-age=31536000, immutable',
+            ], {{entity}}Script::SOURCE);
+        }
+        $row = $this->table->find($key);
 
         return match (true) {
             $row === null => $this->missing($request),

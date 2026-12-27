@@ -70,6 +70,43 @@ final class TheGeneratedScreensTest extends TestCase
         }
     }
 
+    /** A strict Content-Security-Policy runs a file of the app and no code written in a page, and neither does it apply a style. */
+    public function testNoPageCarriesCodeOrStylesOfItsOwn(): void
+    {
+        $app = $this->things();
+        $forms = ['new' => ['GET', '/things/new', []], 'row' => ['GET', '/things/1', []], 'refused' => ['POST', '/things', ['form' => ['name' => '']]], 'refused row' => ['POST', '/things/1', ['form' => ['name' => '']]]];
+        $files = [];
+        foreach ([...$forms, 'list' => ['GET', '/things', []], 'missing' => ['GET', '/things/9', []]] as $which => [$method, $path, $with]) {
+            $page = $app->visit($method, $path, $with);
+            self::assertStringStartsWith('text/html', $page->type, $which);
+            self::assertSame([], $page->find('//script[not(@src)] | //style | //@*[name() = "style" or starts-with(name(), "on")]/..'), $which);
+            $scripts = array_map(static fn (\DOMElement $script): string => $script->getAttribute('src'), $page->find('//script'));
+            self::assertCount(isset($forms[$which]) ? 1 : 0, $scripts, $which);
+            $files = [...$files, ...$scripts];
+        }
+        self::assertCount(1, array_unique($files), 'every form asks for the same file');
+
+        $file = $app->visit('GET', $files[0]);
+        self::assertSame([200, 'text/javascript; charset=utf-8'], [$file->status, $file->type]);
+        self::assertSame('nosniff', $file->headers['X-Content-Type-Options'] ?? null);
+        self::assertSame('public, max-age=31536000, immutable', $file->headers['Cache-Control'] ?? null);
+        self::assertStringContainsString("form.matches('form[data-row]')", $file->body);
+        self::assertSame('/things/form.' . substr(hash('sha256', $file->body), 0, 16) . '.js', $files[0], 'its name is its content, so a browser may keep it');
+    }
+
+    /** The file answers where a row does, so a plugin that was there before needs no route for it, and no row is hidden by it. */
+    public function testTheFileOfTheFormHidesNoRow(): void
+    {
+        $app = new SchemaApp('Shop', "CREATE TABLE things (code VARCHAR(40) PRIMARY KEY, name TEXT); INSERT INTO things VALUES ('form.js', 'x'), ('form.0000000000000000.js', 'y')");
+        self::assertTrue($app->make('Thing', 'things', ['public_reads' => true])['ok']);
+
+        self::assertSame('x', $app->visit('GET', '/things/form.js')->fields()['name']['value']);
+        self::assertSame('y', $app->visit('GET', '/things/form.0000000000000000.js')->fields()['name']['value']);
+        self::assertSame(404, $app->visit('GET', '/things/form.1111111111111111.js')->status, 'the file of another version');
+        $file = $app->visit('GET', '/things/new')->find('//script')[0]->getAttribute('src');
+        self::assertSame(200, $app->visit('GET', $file, ['actor' => null])->status, 'whoever may read a row may read the file');
+    }
+
     /** What the table holds and what a person typed are text, in every place a page puts them. */
     public function testMarkupIsNeverMarkup(): void
     {

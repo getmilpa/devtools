@@ -64,7 +64,7 @@ final class TheFormIsSentOnceTest extends TestCase
 
     private function script(): string
     {
-        $stub = (string) file_get_contents(\dirname(__DIR__, 3) . '/src/Make/stubs/schema-crud-page.runtime.php.stub');
+        $stub = (string) file_get_contents(\dirname(__DIR__, 3) . '/src/Make/stubs/schema-crud-script.runtime.php.stub');
         self::assertSame(1, preg_match("/<<<'JS'\\n(.*?)\\n\\s*JS;/s", $stub, $script));
 
         return $script[1];

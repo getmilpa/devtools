@@ -1,0 +1,267 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{namespace}}\Crud;
+
+use Milpa\Forms\FormDocument;
+
+/**
+ * The HTML of the screens of `{{table}}`. It draws whatever columns {@see {{entity}}Table} has.
+ *
+ * GENERATED: running `make schema-crud` again replaces this file, so do not edit it. To say something else, or in
+ * another language, give the constructor your own words where {{pluginClass}}::boot() builds it.
+ *
+ * @generated sha256:{{mark}}
+ */
+final class {{entity}}Page
+{
+    /** Every word of these pages. `column.<name>` names a column, and `error.<name>` a refusal. */
+    public const array WORDS = [
+        'lang' => 'en',
+        'title' => '{{title}}',
+        'new' => 'New',
+        'edit' => 'Edit',
+        'save' => 'Save',
+        'back' => 'Back to the list',
+        'previous' => 'Previous',
+        'next' => 'Next',
+        'nothing' => 'There is nothing here.',
+        'yes' => 'Yes',
+        'no' => 'No',
+        'refused' => 'Nothing was saved. Correct this and send it again:',
+        'lost' => 'No answer came, and this may be saved already. Look at the list before you send it again.',
+        'error.required' => 'This cannot be empty',
+        'error.unknown' => 'The table has no such column',
+        'error.too_long' => 'This is too long',
+        'error.integer' => 'This is a whole number',
+        'error.float' => 'This is a number',
+        'error.decimal' => 'This is a number',
+        'error.boolean' => 'This is yes or no',
+        'error.date' => 'This is a date',
+        'error.datetime' => 'This is a date and a time',
+        'error.time' => 'This is a time',
+        'error.json' => 'This is not valid JSON',
+        'error.string' => 'This is text',
+        'error.text' => 'This is text',
+        'error.database' => 'The database does not accept these values: one does not fit its column, or another row already has it',
+    ];
+
+    /**
+     * Sends the form as JSON when it can. A session kept in a cookie is trusted on a JSON request of the same site
+     * and not on a plain form, so without this a person who signed in would be a stranger when saving. Without
+     * JavaScript the form goes the ordinary way.
+     *
+     * One submit is one request. When no answer comes the row may be saved already, so sending it again is left to
+     * the person.
+     */
+    private const string SCRIPT = <<<'JS'
+        let sending = false;
+        addEventListener('pageshow', () => { sending = false; });
+        document.addEventListener('submit', async (event) => {
+            const form = event.target;
+            if (!form.matches('form[data-row]')) return;
+            event.preventDefault();
+            if (sending) return;
+            sending = true;
+            const lost = form.querySelector('[data-lost]');
+            lost.hidden = true;
+            const sent = Object.fromEntries(new FormData(form));
+            const headers = {'Content-Type': 'application/json', Accept: 'text/html'};
+            if (sent._csrf) headers['X-CSRF-Token'] = sent._csrf;
+            try {
+                const answer = await fetch(form.action, {method: 'POST', headers, body: JSON.stringify(sent)});
+                if (answer.redirected) return location.assign(answer.url);
+                document.body.replaceWith(new DOMParser().parseFromString(await answer.text(), 'text/html').body);
+                document.querySelector('[role=alert]')?.focus();
+            } catch {
+                lost.hidden = false;
+                lost.focus();
+            }
+            sending = false;
+        });
+        JS;
+
+    /** @param array<string, string> $words the ones to say instead of {@see self::WORDS} */
+    public function __construct(private readonly array $words = [])
+    {
+    }
+
+    /** The sentence for a refusal; one a rule wrote is already a sentence, and comes back as it is. */
+    public function say(string $refusal): string
+    {
+        return $this->word('error.' . $refusal) ?? $refusal;
+    }
+
+    /** @param list<array<string, mixed>> $rows */
+    public function index(array $rows, string $base, int $limit, int $offset): string
+    {
+        $columns = {{entity}}Table::columns();
+        $html = '<p><a href="' . self::esc($base) . '/new">' . $this->text('new') . "</a></p>\n";
+        if ($rows === []) {
+            $html .= '<p>' . $this->text('nothing') . "</p>\n";
+        } else {
+            $html .= "<table>\n<thead><tr>";
+            foreach (array_keys($columns) as $name) {
+                $html .= '<th scope="col">' . self::esc($this->label($name)) . '</th>';
+            }
+            $html .= "</tr></thead>\n<tbody>\n";
+            foreach ($rows as $row) {
+                $html .= '<tr>';
+                foreach ($columns as $name => $column) {
+                    $cell = self::esc($this->cell($column['type'], $row[$name]));
+                    $html .= $name === {{entity}}Table::KEY
+                        ? '<th scope="row"><a href="' . self::esc($base . '/' . rawurlencode({{entity}}Table::keyOf($row))) . "\">{$cell}</a></th>"
+                        : "<td>{$cell}</td>";
+                }
+                $html .= "</tr>\n";
+            }
+            $html .= "</tbody>\n</table>\n";
+        }
+        $around = [
+            ...($offset > 0 ? ['previous' => max(0, $offset - $limit)] : []),
+            ...(\count($rows) === $limit ? ['next' => $offset + $limit] : []),
+        ];
+        foreach ($around as $where => $from) {
+            $html .= '<a href="' . self::esc(($base === '' ? '/' : $base) . "?limit={$limit}&offset={$from}") . '">' . $this->text($where) . "</a>\n";
+        }
+
+        return $this->document($this->word('title') ?? '', $html);
+    }
+
+    /**
+     * @param array<string, mixed>|null $row    the row to edit, or null for a new one
+     * @param array<array-key, mixed>   $input  what was sent, when it was refused
+     * @param array<string, string>     $errors what was wrong with it
+     * @param string                    $base   the path of the list
+     * @param string                    $key    the row's part of its path, already encoded
+     */
+    public function form(?array $row, array $input, array $errors, string $base, string $key, ?string $token): string
+    {
+        $html = '';
+        if ($errors !== []) {
+            $html .= '<div role="alert" tabindex="-1"><p>' . $this->text('refused') . "</p>\n<ul>\n";
+            foreach ($errors as $name => $error) {
+                $html .= '<li>' . self::esc(($name === '' ? '' : $this->label($name) . ': ') . $this->say($error)) . "</li>\n";
+            }
+            $html .= "</ul></div>\n";
+        }
+        $html .= '<form method="post" data-row action="' . self::esc($row === null ? ($base === '' ? '/' : $base) : "{$base}/{$key}") . "\">\n";
+        if ($token !== null) {
+            $html .= '<input type="hidden" name="_csrf" value="' . self::esc($token) . "\">\n";
+        }
+        foreach ({{entity}}Table::columns() as $name => $column) {
+            if (!$column['written'] || ($row !== null && $name === {{entity}}Table::KEY)) {
+                continue;
+            }
+            $sent = $input[$name] ?? null;
+            $value = \is_string($sent) || \is_int($sent) || \is_float($sent) || \is_bool($sent)
+                ? {{entity}}Table::shown('string', $sent)
+                : {{entity}}Table::shown($column['type'], $row[$name] ?? null);
+            $html .= '<p><label for="field-' . $name . '">' . self::esc($this->label($name)) . "</label>\n"
+                . $this->field($name, $column, $value, isset($errors[$name]))
+                . (isset($errors[$name]) ? "\n<strong id=\"error-{$name}\">" . self::esc($this->say($errors[$name])) . '</strong>' : '')
+                . "</p>\n";
+        }
+        $html .= '<p data-lost role="alert" tabindex="-1" hidden>' . $this->text('lost') . "</p>\n"
+            . '<p><button type="submit">' . $this->text('save') . "</button></p>\n</form>\n"
+            . '<p><a href="' . self::esc($base === '' ? '/' : $base) . '">' . $this->text('back') . "</a></p>\n"
+            . '<script>' . self::SCRIPT . "</script>\n";
+
+        return $this->document(($this->word($row === null ? 'new' : 'edit') ?? '') . ' · ' . ($this->word('title') ?? ''), $html);
+    }
+
+    public function missing(string $base): string
+    {
+        return $this->document(
+            $this->word('title') ?? '',
+            '<p>' . $this->text('nothing') . '</p><p><a href="' . self::esc($base === '' ? '/' : $base) . '">' . $this->text('back') . '</a></p>',
+        );
+    }
+
+    /** @param array{type: string, length: ?int, nullable: bool, default: bool, written: bool} $column */
+    private function field(string $name, array $column, string $value, bool $wrong): string
+    {
+        $needed = !$column['nullable'] && !$column['default'];
+        $common = " id=\"field-{$name}\" name=\"{$name}\""
+            . ($wrong ? " aria-invalid=\"true\" aria-describedby=\"error-{$name}\"" : '');
+        if ($column['type'] === 'boolean' && !$column['nullable']) {
+            // An empty box sends nothing at all, so the field before it says no.
+            return "<input type=\"hidden\" name=\"{$name}\" value=\"0\"><input type=\"checkbox\" value=\"1\"" . $common . ($value === '1' ? ' checked' : '') . '>';
+        }
+        $common .= $needed ? ' required' : '';
+        if ($column['type'] === 'boolean') {
+            $options = '';
+            foreach (['' => '', '1' => $this->text('yes'), '0' => $this->text('no')] as $option => $text) {
+                $options .= "<option value=\"{$option}\"" . ((string) $option === $value ? ' selected' : '') . ">{$text}</option>";
+            }
+
+            return "<select{$common}>{$options}</select>";
+        }
+        if (\in_array($column['type'], ['text', 'json'], true) && $name !== {{entity}}Table::KEY) {
+            // The browser drops the first line break after the tag, so there is always one to drop.
+            return "<textarea{$common} rows=\"4\">\n" . self::esc($value) . '</textarea>';
+        }
+        $type = [
+            'integer' => 'number" step="1',
+            'float' => 'number" step="any',
+            'decimal' => 'number" step="any',
+            'date' => 'date',
+            'datetime' => 'datetime-local" step="1',
+            'time' => 'time" step="1',
+        ][$column['type']] ?? 'text';
+        if ($value !== '') {
+            try {
+                {{entity}}Table::read($column, $value);
+            } catch (\InvalidArgumentException) {
+                // A typed input shows nothing for a value that is not of its type, and then nobody could correct it.
+                $type = 'text';
+            }
+        }
+
+        return "<input type=\"{$type}\"{$common}" . ($column['length'] === null ? '' : " maxlength=\"{$column['length']}\"")
+            . ' value="' . self::esc($value) . '">';
+    }
+
+    private function cell(string $type, mixed $value): string
+    {
+        return match (true) {
+            $value === null => '—',
+            $type === 'boolean' && \is_bool($value) => $this->word($value ? 'yes' : 'no') ?? '',
+            default => {{entity}}Table::shown('string', $value),
+        };
+    }
+
+    private function label(string $name): string
+    {
+        return $this->word('column.' . $name) ?? ucfirst(str_replace('_', ' ', $name));
+    }
+
+    private function word(string $key): ?string
+    {
+        return $this->words[$key] ?? self::WORDS[$key] ?? null;
+    }
+
+    private function text(string $key): string
+    {
+        return self::esc($this->word($key) ?? '');
+    }
+
+    /** The page around it: milpa/forms has one, and this is the same page for an app without it. */
+    private function document(string $title, string $body): string
+    {
+        $lang = $this->word('lang') ?? 'en';
+        if (class_exists(FormDocument::class)) {
+            return FormDocument::wrap($title, $body, $lang);
+        }
+
+        return "<!doctype html>\n<html lang=\"" . self::esc($lang) . "\">\n<head>\n<meta charset=\"utf-8\">\n"
+            . "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>" . self::esc($title) . "</title>\n"
+            . "</head>\n<body>\n<main>\n<h1>" . self::esc($title) . "</h1>\n{$body}</main>\n</body>\n</html>\n";
+    }
+
+    private static function esc(string $text): string
+    {
+        return htmlspecialchars($text, \ENT_QUOTES | \ENT_SUBSTITUTE, 'UTF-8');
+    }
+}

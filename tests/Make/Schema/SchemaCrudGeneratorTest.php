@@ -38,6 +38,7 @@ final class SchemaCrudGeneratorTest extends TestCase
         self::assertSame([
             'Controllers/PartController.php' => 'created',
             'Crud/PartPage.php' => 'created',
+            'Crud/PartScript.php' => 'created',
             'Crud/PartTable.php' => 'created',
             'Http/PartCaller.php' => 'created',
             'Http/PartGate.php' => 'created',
@@ -56,6 +57,7 @@ final class SchemaCrudGeneratorTest extends TestCase
         self::assertSame([
             'Controllers/PartController.php' => 'regenerated',
             'Crud/PartPage.php' => 'regenerated',
+            'Crud/PartScript.php' => 'regenerated',
             'Crud/PartTable.php' => 'regenerated',
             'Rules/RowRules.php' => 'regenerated',
         ], $this->actions($app, $again));
@@ -281,10 +283,30 @@ final class SchemaCrudGeneratorTest extends TestCase
         self::assertSame(['/new', '/1'], array_map(static fn (\DOMElement $link): string => $link->getAttribute('href'), $list->find('//main//a')));
         $form = $app->visit('GET', '/1');
         self::assertSame(['/1', '/'], [$form->find('//form')[0]->getAttribute('action'), $form->find('//main//a')[0]->getAttribute('href')]);
+        self::assertStringStartsWith('text/javascript', $app->visit('GET', $form->find('//script')[0]->getAttribute('src'))->type);
         $new = $app->visit('GET', '/new')->find('//form')[0]->getAttribute('action');
         self::assertStringContainsString("path: '/',", $app->read('Shop.php'));
         self::assertStringContainsString("path: '/new',", $app->read('Shop.php'));
         self::assertSame(['/', '/2'], [$new, $app->visit('POST', $new, ['form' => ['name' => 'nut']])->location]);
+    }
+
+    /**
+     * An app may keep its own copy of one stub and take the others from the package, so what a page and a controller of two
+     * versions do together is somebody's app. The stubs here are those of 0.58.0, where the page carried its script.
+     */
+    public function testAnAppThatKeptOneOlderStubKeepsItsScreens(): void
+    {
+        foreach (['page' => false, 'controller' => true] as $kept => $told) {
+            $app = new SchemaApp('Shop', self::TABLE . "; INSERT INTO parts (name) VALUES ('screw')");
+            mkdir($app->root . '/stubs');
+            copy(\dirname(__DIR__, 2) . "/Fixtures/stubs-0.58.0/{$kept}.stub", $app->root . "/stubs/schema-crud-{$kept}.runtime.php.stub");
+            $made = $app->make('Part', 'parts');
+            self::assertTrue($made['ok']);
+
+            $row = $app->visit('GET', '/parts/1');
+            self::assertSame([200, 'screw'], [$row->status, $row->fields()['name']['value']], $kept);
+            self::assertSame($told, str_contains($made['guidance'], 'stubs/schema-crud-controller.runtime.php.stub'), $kept);
+        }
     }
 
     /** The same reading of `route` as every other kind: a slash is added, and what is not a path is refused. */
@@ -354,7 +376,7 @@ final class SchemaCrudGeneratorTest extends TestCase
 
         self::assertSame('Acme\\Store\\Plugins\\Shop\\Controllers\\PartController', $result->verifyTarget);
         self::assertStringContainsString('namespace Acme\\Store\\Plugins\\Shop\\Crud;', $this->contents($result, 'PartTable.php'));
-        self::assertSame(4, \count(array_filter($result->files, static fn (PlannedFile $file): bool => $file->generated)));
+        self::assertSame(5, \count(array_filter($result->files, static fn (PlannedFile $file): bool => $file->generated)));
         self::assertDirectoryDoesNotExist($root);
 
         $this->expectException(\InvalidArgumentException::class);

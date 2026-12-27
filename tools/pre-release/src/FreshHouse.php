@@ -55,7 +55,7 @@ final class FreshHouse
 
         $house = new House($root, $environment, $composer);
         if ($preferLowest) {
-            self::minimum($house, $development);
+            self::resolve($house, $development, true);
         }
 
         return $house;
@@ -64,15 +64,25 @@ final class FreshHouse
     /** Require the candidate by its version when the template does not bring it. */
     public static function install(House $house, string $package): void
     {
-        self::installTogether($house, [$package], true, false);
+        self::add($house, [$package], false);
     }
 
     /**
-     * Require missing candidates in a single solve so siblings can constrain each other.
+     * In a fresh house, require missing candidates in a single solve so siblings can constrain each other.
      *
      * @param list<string> $packages
      */
     public static function installTogether(House $house, array $packages, bool $development, bool $preferLowest): void
+    {
+        // The first lock describes the template alone. A partial update can pin a direct
+        // dependency that a sibling legitimately narrows, even by conflict alone.
+        if (self::add($house, $packages, true)) {
+            self::resolve($house, $development, $preferLowest);
+        }
+    }
+
+    /** @param list<string> $packages */
+    private static function add(House $house, array $packages, bool $defer): bool
     {
         $locked = $house->locked();
         $missing = [];
@@ -82,24 +92,29 @@ final class FreshHouse
             }
         }
         if ($missing === []) {
-            return;
+            return false;
         }
-        $flags = $preferLowest ? ['--no-update'] : ($development ? [] : ['--update-no-dev']);
+        $flags = $defer ? ['--no-update'] : [];
         self::judge($house->composer('require', '--no-interaction', '--no-progress', ...$flags, ...$missing), 'composer require ' . implode(' ', $missing));
-        if ($preferLowest) {
-            self::minimum($house, $development);
-        }
+
+        return true;
     }
 
     /** Only in a freshly created house. Resolve all requirements again after adding capabilities. */
-    private static function minimum(House $house, bool $development): void
+    private static function resolve(House $house, bool $development, bool $preferLowest): void
     {
         $lock = "$house->root/composer.lock";
         if (is_file($lock) && !unlink($lock)) {
             throw new Incomplete("Cannot discard the lock in $house->root.");
         }
-        $flags = $development ? [] : ['--no-dev'];
-        self::judge($house->composer('update', '--prefer-lowest', '--prefer-stable', '--no-interaction', '--no-progress', ...$flags), 'composer update --prefer-lowest --prefer-stable');
+        $flags = $preferLowest ? ['--prefer-lowest', '--prefer-stable'] : [];
+        if (!$development) {
+            $flags[] = '--no-dev';
+        }
+        self::judge($house->composer('update', '--no-interaction', '--no-progress', ...$flags), trim('composer update ' . implode(' ', $flags)));
+        if (!$preferLowest) {
+            return;
+        }
         $data = Files::json($lock);
         if (($data['prefer-lowest'] ?? false) !== true || ($data['prefer-stable'] ?? false) !== true) {
             throw new Incomplete('The new lock does not confirm --prefer-lowest --prefer-stable.');

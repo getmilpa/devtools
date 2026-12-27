@@ -31,7 +31,7 @@ use Milpa\DevTools\Tools\PreRelease\Verdict;
 
 require __DIR__ . '/bootstrap.php';
 
-exit(Gate::main($argv, ['package', 'house'], ['budgets'], [], static function (Options $options, Verdict $verdict): void {
+exit(Gate::main(Options::argv(), ['package', 'house'], ['budgets'], [], static function (Options $options, Verdict $verdict): void {
     $house = new House($options->value('house'));
     $budgets = Footprint::budgets($options->optional('budgets') ?? __DIR__ . '/budgets.json');
     $verdict->check('the house runs the candidate', static fn (): string => $options->value('package') . ' ' . $house->holds($options->value('package')))

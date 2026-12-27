@@ -18,6 +18,7 @@ declare(strict_types=1);
  *     --published=milpa/http=0.8.1 --published=milpa/runtime=0.20.0 [--json]
  */
 
+use Milpa\DevTools\Tools\PreRelease\Options;
 use Milpa\DevTools\Tools\PreRelease\Train;
 
 require __DIR__ . '/bootstrap.php';
@@ -27,4 +28,4 @@ if (is_file($autoload)) {
     require_once $autoload;
 }
 
-exit(Train::main($argv));
+exit(Train::main(Options::argv()));

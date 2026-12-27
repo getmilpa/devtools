@@ -27,6 +27,18 @@ final readonly class Options
     }
 
     /**
+     * Reads CLI arguments from `$_SERVER['argv']` so static analysis stays portable across PHP 8.3–8.5.
+     *
+     * @return list<string>
+     */
+    public static function argv(): array
+    {
+        $raw = $_SERVER['argv'] ?? [];
+
+        return \is_array($raw) ? array_values(array_filter($raw, 'is_string')) : [];
+    }
+
+    /**
      * Read the arguments of a script, or stop.
      *
      * @param list<string> $argv

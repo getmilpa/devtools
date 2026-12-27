@@ -30,7 +30,7 @@ use Milpa\DevTools\Tools\PreRelease\Verdict;
 
 require __DIR__ . '/bootstrap.php';
 
-exit(Gate::main($argv, ['package', 'checkout'], [], [], static function (Options $options, Verdict $verdict): void {
+exit(Gate::main(Options::argv(), ['package', 'checkout'], [], [], static function (Options $options, Verdict $verdict): void {
     $bench = Files::temporary('dist');
     try {
         DistHygiene::prove(Candidate::fromCheckout($options->value('package'), $options->value('checkout'), $bench), $verdict);

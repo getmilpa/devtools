@@ -30,6 +30,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Verify the workflow commit SHA before checkout
+        env:
+          GATE: ${{ job.workflow_sha }}
+        run: |
+          if ! [[ "${GATE:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the runner did not report the workflow commit SHA, so tools cannot be pinned to it"
+            exit 2
+          fi
+
       - name: Read the verifier at the workflow commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -81,6 +90,7 @@ jobs:
     needs: verificar
     if: always() && needs.verificar.result != 'success' && (github.event_name == 'release' || inputs.tag_name != '')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
       issues: write

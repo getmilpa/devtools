@@ -19,12 +19,13 @@ declare(strict_types=1);
  */
 
 use Milpa\DevTools\Tools\PreRelease\Incomplete;
+use Milpa\DevTools\Tools\PreRelease\Options;
 use Milpa\DevTools\Tools\PreRelease\Process;
 use Milpa\DevTools\Tools\PreRelease\ReleaseReview;
 
 require __DIR__ . '/pre-release/bootstrap.php';
 
-exit(ReleaseReview::main($argv, static function (string $path): array {
+exit(ReleaseReview::main(Options::argv(), static function (string $path): array {
     $result = Process::run(['gh', 'api', '--method', 'GET', $path], __DIR__, seconds: 45.0);
     if ($result->exit !== 0) {
         throw new Incomplete('GitHub did not return the requested evidence.');

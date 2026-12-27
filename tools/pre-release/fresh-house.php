@@ -29,8 +29,9 @@ declare(strict_types=1);
  * 0: it was built and its suites pass. 1: the candidate breaks it. 2: it could not be known.
  */
 
+use Milpa\DevTools\Tools\PreRelease\Options;
 use Milpa\DevTools\Tools\PreRelease\Workbench;
 
 require __DIR__ . '/bootstrap.php';
 
-exit(Workbench::main($argv));
+exit(Workbench::main(Options::argv()));

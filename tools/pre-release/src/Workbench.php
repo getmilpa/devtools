@@ -69,7 +69,8 @@ final readonly class Workbench
 
     private static function prepare(Options $options): self
     {
-        $root = $options->value('house');
+        $rawRoot = $options->value('house');
+        $root = $rawRoot === '/' ? '/' : rtrim($rawRoot, '/');
         $primary = null;
         $paths = [];
         if ($options->flag('package') || $options->flag('checkout') || $options->flag('profile')) {

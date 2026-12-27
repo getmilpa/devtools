@@ -103,11 +103,13 @@ final class {{class}}
      *
      * @return array{0: ?string, 1: list<string>}
      */
-    private static function designAssets(): array
-    {
+    private static function designAssets(
+        string $hello = 'App\\Plugins\\HelloPlugin\\HelloPlugin',
+        string $tokens = 'Milpa\\Live\\Support\\DesignTokens',
+    ): array {
         $stylesheets = ['{{base}}.css'];
-        $getPrefix = ['App\\Plugins\\HelloPlugin\\HelloPlugin', 'designPrefix'];
-        $getUrls = ['Milpa\\Live\\Support\\DesignTokens', 'urls'];
+        $getPrefix = [$hello, 'designPrefix'];
+        $getUrls = [$tokens, 'urls'];
         if (!\is_callable($getPrefix) || !\is_callable($getUrls)) {
             return [null, $stylesheets];
         }
@@ -118,7 +120,6 @@ final class {{class}}
             return [null, $stylesheets];
         }
 
-        $tokens = 'Milpa\\Live\\Support\\DesignTokens';
         $head = [];
         foreach (['FONTS', 'TOKENS'] as $constant) {
             $name = $tokens . '::' . $constant;

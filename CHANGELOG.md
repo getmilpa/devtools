@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.59.3](https://github.com/getmilpa/devtools/compare/v0.59.2...v0.59.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **make-crud:** type index mapper against EntityInterface and add --sign to 401 hint ([#243](https://github.com/getmilpa/devtools/issues/243)) ([6673c7c](https://github.com/getmilpa/devtools/commit/6673c7c49939533502875d0db5840772993835db))
+
 ## [0.59.2](https://github.com/getmilpa/devtools/compare/v0.59.1...v0.59.2) (2026-12-27)
 
 

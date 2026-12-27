@@ -237,4 +237,35 @@ final class AReleaseTrainTest extends TestCase
         self::assertSame([['milpa/app-runtime'], ['milpa/admin']], $plan['levels']);
         self::assertSame([true, true], array_column($plan['prefixes'], 'installable'));
     }
+
+    public function testTheHumanReportShowsACompatibilityCutAndThePrefixThatCanProceed(): void
+    {
+        $this->http();
+        $this->sibling('blocked', ['require' => ['milpa/runtime' => '^2']]);
+        $this->sibling('self', ['require-dev' => ['milpa/self' => '*']]);
+        ob_start();
+        try {
+            $exit = Train::main(['plan-train', '--siblings=' . $this->bench, '--changed=http,runtime,blocked,self']);
+            $report = ob_get_contents();
+        } finally {
+            ob_end_clean();
+        }
+        self::assertSame(1, $exit);
+        self::assertStringContainsString('Level 1: milpa/runtime', $report);
+        self::assertStringContainsString('Confirm published', $report);
+        self::assertStringContainsString('Prefix (installable): milpa/runtime, milpa/http', $report);
+        self::assertStringContainsString('compatibility release first: milpa/self', $report);
+        self::assertStringContainsString('incompatible', $report);
+        self::assertStringContainsString('Blocked: milpa/blocked, milpa/self', $report);
+    }
+
+    public function testAPlannerWithoutTheSiblingDirectoryStopsWithADiagnostic(): void
+    {
+        $lines = [];
+        $exit = Train::main(['plan-train', '--siblings=' . $this->bench . '/missing', '--changed=http'], static function (string $line) use (&$lines): void {
+            $lines[] = $line;
+        });
+        self::assertSame(2, $exit);
+        self::assertSame(['INCOMPLETE: Cannot read --siblings.'], $lines);
+    }
 }

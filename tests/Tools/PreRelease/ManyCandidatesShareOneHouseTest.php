@@ -281,4 +281,33 @@ final class ManyCandidatesShareOneHouseTest extends TestCase
         $this->expectException(Incomplete::class);
         $house->holds($target->package, $expected);
     }
+
+    /** @return iterable<string, array{string, string, bool}> */
+    public static function narrower(): iterable
+    {
+        yield 'positive requirement' => ['require', '1.0.0', true];
+        yield 'conflict only' => ['conflict', '>=1.1.0', true];
+        yield 'one sibling' => ['conflict', '>=1.1.0', false];
+    }
+
+    #[DataProvider('narrower')]
+    public function testMissingSiblingsCanTogetherSelectANarrowerDirectDependency(string $kind, string $constraint, bool $both): void
+    {
+        $package = static fn (string $v): array => ['name' => 'fixture/contract', 'type' => 'metapackage', 'version' => $v];
+        $this->package('framework', [
+            'require' => ['fixture/contract' => '^1'],
+            'repositories' => [['type' => 'package', 'package' => [$package('1.0.0'), $package('1.1.0')]]],
+        ]);
+        $this->package('a', ['require' => ['milpa/b' => '*']]);
+        $this->package('b', [$kind => ['fixture/contract' => $constraint]]);
+        $extra = $both ? ['--candidate=milpa/a=a'] : [];
+        $outcome = $this->inProcess('--candidate=milpa/b=b', '--framework=framework', '--house=narrow', ...$extra);
+        self::assertSame(0, $outcome->exit, $outcome->out);
+        $house = new House("$this->bench/narrow");
+        self::assertSame('1.0.0', $house->locked()['fixture/contract']);
+        if ($both) {
+            self::assertSame('1.0.0', $house->holds('milpa/a'));
+        }
+        self::assertSame('1.0.0', $house->holds('milpa/b'));
+    }
 }

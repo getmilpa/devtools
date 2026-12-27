@@ -310,6 +310,9 @@ public function validate(array $row, ?array $current): array
   of `config/app.php`, else `storage`, else `var/app.sqlite`. A DSN with a password in it is refused, because arguments
   end up in logs.
 - A write another site's page sends is refused. If a CSRF middleware runs in front, its token travels in the form.
+- No page carries code or styles of its own, so the screens work under a strict `Content-Security-Policy`. The script of
+  the form is a file beside the rows (`/<route>/form.<hash>.js`), and it needs no route in your plugin: run the command
+  again and screens made by an earlier version have it too.
 - The words of the pages are in English; pass your own where the plugin builds `<Name>Page`.
 
 `make` declares `mutating: true` and does **not** require a signature: its blast radius is already

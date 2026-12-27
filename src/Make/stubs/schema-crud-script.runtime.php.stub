@@ -1,0 +1,57 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{namespace}}\Crud;
+
+/**
+ * The script of the form of `{{table}}`. It is a file, so a page carries no code and works under a
+ * Content-Security-Policy that lets none in. {@see \{{namespace}}\Controllers\{{entity}}Controller::show()} answers it.
+ *
+ * GENERATED: running `make schema-crud` again replaces this file, so do not edit it.
+ *
+ * @generated sha256:{{mark}}
+ */
+final class {{entity}}Script
+{
+    /**
+     * Sends the form as JSON when it can. A session kept in a cookie is trusted on a JSON request of the same site
+     * and not on a plain form, so without this a person who signed in would be a stranger when saving. Without
+     * JavaScript the form goes the ordinary way.
+     *
+     * One submit is one request. When no answer comes the row may be saved already, so sending it again is left to
+     * the person.
+     */
+    public const string SOURCE = <<<'JS'
+        let sending = false;
+        addEventListener('pageshow', () => { sending = false; });
+        document.addEventListener('submit', async (event) => {
+            const form = event.target;
+            if (!form.matches('form[data-row]')) return;
+            event.preventDefault();
+            if (sending) return;
+            sending = true;
+            const lost = form.querySelector('[data-lost]');
+            lost.hidden = true;
+            const sent = Object.fromEntries(new FormData(form));
+            const headers = {'Content-Type': 'application/json', Accept: 'text/html'};
+            if (sent._csrf) headers['X-CSRF-Token'] = sent._csrf;
+            try {
+                const answer = await fetch(form.action, {method: 'POST', headers, body: JSON.stringify(sent)});
+                if (answer.redirected) return location.assign(answer.url);
+                document.body.replaceWith(new DOMParser().parseFromString(await answer.text(), 'text/html').body);
+                document.querySelector('[role=alert]')?.focus();
+            } catch {
+                lost.hidden = false;
+                lost.focus();
+            }
+            sending = false;
+        });
+        JS;
+
+    /** The last segment of its path, beside the rows. Its content is in it, so a browser may keep it and no row has it. */
+    public static function name(): string
+    {
+        return 'form.' . substr(hash('sha256', self::SOURCE), 0, 16) . '.js';
+    }
+}

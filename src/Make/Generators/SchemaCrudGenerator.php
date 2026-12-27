@@ -35,8 +35,8 @@ use Milpa\DevTools\Make\Support\GeneratorSupport;
  * {@see CrudGenerator} starts from the fields somebody types; this one starts from the table. What it writes is of two
  * kinds, and they never mix:
  *
- * - **Generated**: the table's columns and SQL, the controller, the page and the contract of the rules. Each carries a
- *   {@see GeneratedMark}, and each run writes them again.
+ * - **Generated**: the table's columns and SQL, the controller, the page, its script and the contract of the rules.
+ *   Each carries a {@see GeneratedMark}, and each run writes them again.
  * - **Yours**: `Rules/<Name>Rules.php`, the gate and what it recognises as a caller, and the plugin. The first run
  *   writes them. Once they are there they are not even planned again, so `--force` cannot reach them either.
  *
@@ -106,6 +106,7 @@ final class SchemaCrudGenerator implements GeneratorInterface
         foreach ([
             "Crud/{$context->name}Table" => 'schema-crud-table',
             "Crud/{$context->name}Page" => 'schema-crud-page',
+            "Crud/{$context->name}Script" => 'schema-crud-script',
             "Controllers/{$context->name}Controller" => 'schema-crud-controller',
             'Rules/RowRules' => 'schema-crud-rules-contract',
         ] as $file => $stub) {
@@ -122,6 +123,9 @@ final class SchemaCrudGenerator implements GeneratorInterface
             }
         }
 
+        // An app may keep its own copy of one stub, from a version whose page still carried the script.
+        $served = str_contains($render('schema-crud-controller.runtime.php.stub', $vars), "{$context->name}Script::");
+
         [$wiring, $guidance] = $this->wire($context, "{$home}/{$context->plugin}.php", $plugin, $table, $render);
 
         return new GenerationResult(
@@ -135,6 +139,7 @@ final class SchemaCrudGenerator implements GeneratorInterface
                 "When the table changes, run this again: the screens follow it and your rules stay.",
                 'The screens open the database of the `sql` block of config/app.php, or of `storage`, or var/app.sqlite.',
                 self::leftOut($columns),
+                $served ? '' : "Your copy in stubs/schema-crud-controller.runtime.php.stub does not serve {$context->name}Script, which is the script of the form: bring that part of show() from the one of the package, or the form is sent without it.",
             ])),
         );
     }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace {{namespace}};
 
 use {{entityNamespace}}\{{entityClass}};
+use Milpa\Data\EntityInterface;
 use Milpa\Data\PagesResults;
 use Milpa\Data\RepositoryInterface;
 use Milpa\Http\Routing\RouteResult;
@@ -68,7 +69,7 @@ final class {{class}}
 
         return $this->json(200, [
             'items' => array_map(
-                static fn ({{entityClass}} $entity): array => $entity->toArray(),
+                static fn (EntityInterface $entity): array => $entity->toArray(),
                 $entities,
             ),
             'limit' => $limit,

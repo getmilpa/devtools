@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.58.0](https://github.com/getmilpa/devtools/compare/v0.57.1...v0.58.0) (2026-12-27)
+
+
+### Features
+
+* plan release levels and verifiable prefixes across siblings ([2db8239](https://github.com/getmilpa/devtools/commit/2db823958630304ec41822bae167e49372c45fcc))
+* prove sibling archives together at current and minimum versions ([f9a981a](https://github.com/getmilpa/devtools/commit/f9a981a16ae1ae99503ede31a2df6d8606f0375d))
+
+
+### Bug Fixes
+
+* activate auth before admin and keep invitations out of RC logs ([f3cf5ed](https://github.com/getmilpa/devtools/commit/f3cf5ed50dca948375ad7f3b2f7719c5ad1b7671))
+* let siblings narrow dependencies from the initial template lock ([b008d1f](https://github.com/getmilpa/devtools/commit/b008d1faf372dd1f628e6a4e2c5ad51573f49640))
+* **pre-release:** guard workflow_sha before checkout and normalize CLI argv ([4cb2b9b](https://github.com/getmilpa/devtools/commit/4cb2b9bc1c8a101ee44702688d2887be9ad01699))
+
 ## [0.57.1](https://github.com/getmilpa/devtools/compare/v0.57.0...v0.57.1) (2026-12-27)
 
 

@@ -124,6 +124,9 @@ final class FakeHouse
             $package = $args[0];
             if (!$has('--sign') || !is_dir((string) getenv('GNUPGHOME'))) { $no('This call is not signed.'); }
             if ($fault === "cannot enable $package") { $no("Composer could not install $package."); }
+            if ($fault === 'only an invitation') { $say(['ok' => true, 'result' => ['ok' => true, 'capability' => $package, 'first_passkey' => ['note' => 'private invitation']]]); }
+            if ($fault === 'invitation then refusal') { $no('private invitation'); }
+            if ($fault === 'truncated invitation') { echo 'private invitation'; exit(0); }
             $composer = json_decode(file_get_contents("$root/composer.json"), true);
             $version = '1.0.0'; $dist = ['type' => 'zip', 'url' => 'https://example.invalid'];
             foreach ($composer['repositories'] as $repository) {

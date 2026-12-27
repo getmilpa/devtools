@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.59.0](https://github.com/getmilpa/devtools/compare/v0.58.1...v0.59.0) (2026-12-27)
+
+
+### Features
+
+* **make:** add what=form and list migrations in their plugin ([#237](https://github.com/getmilpa/devtools/issues/237)) ([141e016](https://github.com/getmilpa/devtools/commit/141e016eeb0f9bf06c2d09d46ad9d211edb9f7ea))
+
 ## [0.58.1](https://github.com/getmilpa/devtools/compare/v0.58.0...v0.58.1) (2026-12-27)
 
 

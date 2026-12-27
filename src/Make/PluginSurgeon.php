@@ -132,28 +132,22 @@ final class PluginSurgeon
      * Adds `implements \$interfaceFqcn` to the class declaration (or appends it to an existing
      * `implements` list) so an appended method is actually reached by the kernel — a `routes()` on a
      * class that never declares `RouteProviderInterface` would be dead code wearing a wiring.
-     * Idempotent: when the declaration already mentions the interface (short name or FQCN), the
-     * contents come back unchanged.
+     * Idempotent: when the declaration already lists the interface, by whatever name the file gives
+     * it, the contents come back unchanged.
      *
      * @throws \RuntimeException When the file is unparseable or carries no class declaration.
      */
     public function ensureImplements(string $contents, string $interfaceFqcn): string
     {
         $source = $this->parse($contents);
-        $body = $source->classBody();
-        $start = $source->tokens[$body['keyword']]->pos;
-        $span = substr($contents, $start, $source->tokens[$body['open']]->pos - $start);
-
-        $fqcn = ltrim($interfaceFqcn, '\\');
-        $slash = strrpos($fqcn, '\\');
-        $short = $slash === false ? $fqcn : substr($fqcn, $slash + 1);
-        if (str_contains($span, $short)) {
+        if ($source->implementing($interfaceFqcn)) {
             return $contents;
         }
 
+        $body = $source->classBody();
         $implements = $source->find([T_IMPLEMENTS], $body['keyword'], $body['open']);
         $last = $source->tokens[$body['open'] - 1];
-        $addition = ($implements !== null ? ', ' : ' implements ') . '\\' . $fqcn;
+        $addition = ($implements !== null ? ', ' : ' implements ') . '\\' . ltrim($interfaceFqcn, '\\');
 
         return substr_replace($contents, $addition, $last->pos + \strlen($last->text), 0);
     }

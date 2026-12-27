@@ -1,0 +1,103 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{namespace}};
+
+use {{entityImport}};
+use Milpa\Command\Effect\Authority;
+use Milpa\Command\Effect\EffectProfile;
+use Milpa\Command\Effect\Externality;
+use Milpa\Command\Effect\Mutation;
+use Milpa\Command\Effect\Reversibility;
+use Milpa\Command\Effect\Subject;
+use Milpa\Command\Operation;
+use Milpa\Data\RepositoryInterface;
+use Milpa\Forms\FormDocument;
+use Milpa\Forms\OperationFormHandler;
+use Nyholm\Psr7\Factory\Psr17Factory;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+
+/**
+ * {{title}}: one operation behind the form at {{base}}, the terminal and MCP.
+ *
+ * The schema of {@see self::operation()} is the one place that describes a field. The page draws its inputs from it, and
+ * every surface checks what it receives against it.
+ *
+ * Whoever can open the page can send the form, as a public form needs. To close it, add your middleware to its route.
+ */
+final class {{class}}
+{
+    /** @param RepositoryInterface<{{entityRef}}> $repository */
+    public function __construct(private readonly RepositoryInterface $repository)
+    {
+    }
+
+    /** What the form does, as the terminal and MCP call it. */
+    public function operation(): Operation
+    {
+        return new Operation(
+            name: '{{operationName}}',
+            description: '{{description}}',
+            handler: $this->save(...),
+            inputSchema: [
+                'type' => 'object',
+                'properties' => [
+{{properties}}
+                ],
+                'required' => [{{required}}],
+                'additionalProperties' => false,
+            ],
+            mutating: true,
+            scopes: ['{{domain}}:write'],
+            surfaces: ['cli', 'tui', 'mcp'],
+            effects: new EffectProfile(
+                Mutation::Persistent,
+                Externality::None,
+                Reversibility::ManualRecovery,
+                Authority::WriteAsUser,
+                subject: Subject::Data,
+            ),
+        );
+    }
+
+    /** The page: the form, the form again beside what was wrong with it, or the number of what was saved. */
+    public function index(ServerRequestInterface $request): ResponseInterface
+    {
+        $responses = new Psr17Factory();
+        $executor = function (Operation $operation, array $input) use ($responses): ResponseInterface {
+            $id = htmlspecialchars((string) $this->save($input)['id'], \ENT_QUOTES | \ENT_SUBSTITUTE, 'UTF-8');
+            $response = $responses->createResponse(201)->withHeader('Content-Type', 'text/html; charset=utf-8');
+            // The number and nothing else: this page answers anybody, so what others sent stays out of it.
+            $response->getBody()->write(FormDocument::wrap(
+                '{{title}}',
+                "<p role=\"status\">Received. Your reference is #{$id}.</p>\n<p><a href=\"{{base}}\">Submit another</a></p>",
+            ));
+
+            return $response;
+        };
+
+        return (new OperationFormHandler(
+            $this->operation(),
+            $executor,
+            $responses,
+            submitLabel: 'Submit',
+            documentTitle: '{{title}}',
+        ))->handle($request);
+    }
+
+    /**
+     * What every surface runs.
+     *
+     * @param array<string, mixed> $input
+     *
+     * @return array{ok: true, id: int|string, item: array<string, mixed>}
+     */
+    private function save(array $input): array
+    {
+{{blankOptionals}}        $id = $this->repository->save({{entityRef}}::fromArray([...$input, 'id' => null]));
+
+        return ['ok' => true, 'id' => $id, 'item' => $this->repository->find($id)?->toArray() ?? $input];
+    }
+}

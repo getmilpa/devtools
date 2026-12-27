@@ -20,12 +20,13 @@ use Milpa\DevTools\Make\GenerationContext;
 use Milpa\DevTools\Make\GenerationResult;
 use Milpa\DevTools\Make\GeneratorInterface;
 use Milpa\DevTools\Make\MarkerInserter;
-use Milpa\DevTools\Make\PluginSurgeon;
 use Milpa\DevTools\Make\Markers;
 use Milpa\DevTools\Make\PlannedFile;
+use Milpa\DevTools\Make\PluginRegistration;
+use Milpa\DevTools\Make\PluginSurgeon;
 use Milpa\DevTools\Make\StubLocator;
 use Milpa\DevTools\Make\StubRenderer;
-use Milpa\DevTools\Make\PluginRegistration;
+use Milpa\DevTools\Make\Support\GeneratorSupport;
 use Milpa\DevTools\Support\ComposerAutoload;
 
 /**
@@ -221,7 +222,7 @@ final class ServiceGenerator implements GeneratorInterface
             $serviceFqcn = $serviceNamespace . '\\' . $context->name;
             $snippet = $this->registrationSnippet($registrationFqcn, $serviceFqcn);
 
-            if (str_contains($existing, $registrationClass . '::class')) {
+            if (GeneratorSupport::registers($existing, $registrationClass)) {
                 $guidance = "Already wired: {$pluginPath} already registers {$registrationClass} — "
                     . 'nothing to add. Resolve it later via $container->get('
                     . $registrationClass . '::class).';

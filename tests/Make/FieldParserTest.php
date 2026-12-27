@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 namespace Milpa\DevTools\Tests\Make;
 
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Milpa\DevTools\Make\FieldParser;
 
@@ -103,5 +104,46 @@ final class FieldParserTest extends TestCase
             $this->assertStringContainsString('datetime', $e->getMessage());
             $this->assertStringContainsString('belongsTo', $e->getMessage());
         }
+    }
+
+    /** Fields that cannot be in one class are refused here: what they make does not load. */
+    #[TestWith(['name:string, name:int', 'field name «name» is declared twice'])]
+    #[TestWith(['name:string, ?Name:string', 'field name «Name» is declared twice'])]
+    #[TestWith(['this:string', 'field name «this»'])]
+    #[TestWith(['k:enum:Class(a)', 'enum «Class» of field «k» is a word of PHP'])]
+    #[TestWith(['k:enum:Object(a)', 'enum «Object» of field «k» is a word of PHP'])]
+    #[TestWith(['k:enum:Kind(a), j:enum:Kind(b)', 'enum «Kind» is declared twice, with other cases'])]
+    public function testFieldsThatCannotBeInOneClassAreRefused(string $dsl, string $said): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage($said);
+        (new FieldParser())->parse($dsl);
+    }
+
+    public function testAnEnumMayBeOfTwoFields(): void
+    {
+        $fields = (new FieldParser())->parse('first:enum:Kind(a,b), second:enum:Kind, third:enum:Kind(a,b), These:string');
+
+        $this->assertSame([['a', 'b'], [], ['a', 'b'], []], array_column($fields, 'cases'));
+        $this->assertSame([0, 1, 2, 3], array_keys($fields));
+        $this->assertSame('These', $fields[3]->name);
+    }
+
+    /** A name becomes a property, a column and part of a path, so it is one word or it is refused, saying which. */
+    #[TestWith(["a' . exit() . 'b:string", "field name «a' . exit() . 'b»"])]
+    #[TestWith(['due-date:date', 'field name «due-date»'])]
+    #[TestWith(['?2nd:string', 'field name «2nd»'])]
+    #[TestWith(['año:int', 'field name «año»'])]
+    #[TestWith(["a\nb:string", 'field name «'])]
+    #[TestWith(['m:enum:../Entities/Inquiry', 'enum «../Entities/Inquiry» of field «m»'])]
+    #[TestWith(["m:enum:Kind'(a,b)", "enum «Kind'(a,b)» of field «m»"])]
+    #[TestWith(['m:enum:Kind(a', 'enum «Kind(a» of field «m»'])]
+    #[TestWith(['m:enum:Other\Kind(a)', 'enum «Other\Kind(a)» of field «m»'])]
+    #[TestWith(['o:belongsTo:../User', 'entity «../User» of field «o»'])]
+    public function testANameThatIsNotOneWordIsRefused(string $dsl, string $said): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage($said);
+        (new FieldParser())->parse($dsl);
     }
 }

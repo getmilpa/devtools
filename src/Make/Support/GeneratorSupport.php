@@ -54,6 +54,37 @@ final class GeneratorSupport
         ));
     }
 
+    /** PHP source without its comments, so that what is commented out is not there. The file does not have to parse. */
+    public static function withoutComments(string $php): string
+    {
+        return implode('', array_map(
+            static fn (\PhpToken $token): string => $token->is([T_COMMENT, T_DOC_COMMENT]) ? ' ' : $token->text,
+            \PhpToken::tokenize($php),
+        ));
+    }
+
+    /**
+     * Whether a plugin hands this class to its container: by its whole name, and not as a route does, with an action
+     * after it. Who writes a plugin and who checks it ask here.
+     */
+    public static function registers(string $plugin, string $class): bool
+    {
+        return preg_match('/\b' . preg_quote($class, '/') . "::class(?!\s*,\s*')/", self::withoutComments($plugin)) === 1;
+    }
+
+    /**
+     * The same for the repository of an entity, kept under the class and a suffix. The class may go by the name its
+     * import gives it, as it does in a plugin called like the entity; and who asks for the repository does not register it.
+     */
+    public static function registersRepository(string $plugin, string $entity): bool
+    {
+        $code = self::withoutComments($plugin);
+        $name = preg_quote($entity, '/');
+        $alias = preg_match("/\\\\{$name}\s+as\s+(\w+)/i", $code, $import) === 1 ? "|{$import[1]}" : '';
+
+        return preg_match("/\b(?:{$name}{$alias})::class\s*\.\s*'Repository'\s*(?:,|=>)/", $code) === 1;
+    }
+
     /** Converts `ShipWidget` or `ship_widget` to `ship-widget`. */
     public static function kebab(string $value): string
     {

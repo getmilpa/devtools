@@ -37,12 +37,17 @@ final class FieldParser
         'json' => ['array', 'json'],
     ];
 
+    /** What PHP reads as a type or as a value, and lets no class be called. The rest of its words are not even names. */
+    private const NOT_A_CLASS = ['self', 'parent', 'bool', 'int', 'float', 'string', 'true', 'false', 'null', 'void', 'iterable', 'object', 'mixed', 'never'];
+
     /**
      * Parses the full `--fields` DSL string into a list of {@see FieldSpec}.
      *
      * @param bool $supportsRelations Whether the caller can honor a `belongsTo:<Entity>` token
      *
      * @return list<FieldSpec>
+     *
+     * @throws \InvalidArgumentException when a field cannot be read, or two of them cannot be in one class
      */
     public function parse(string $dsl, bool $supportsRelations = true): array
     {
@@ -51,16 +56,36 @@ final class FieldParser
             return [];
         }
 
-        $out = [];
+        $out = $enums = [];
         foreach (explode(',', $this->splitTopLevel($dsl)) as $token) {
             $token = trim($token);
             if ($token === '') {
                 continue;
             }
-            $out[] = $this->parseField($token, $supportsRelations);
+            $field = $this->parseField($token, $supportsRelations);
+            // A method and a column do not tell `Name` from `name`.
+            if (isset($out[strtolower($field->name)])) {
+                throw new \InvalidArgumentException("field name «{$field->name}» is declared twice: each field needs a name of its own");
+            }
+            if ($field->cases !== [] && ($enums[$field->target] ??= $field->cases) !== $field->cases) {
+                throw new \InvalidArgumentException("enum «{$field->target}» is declared twice, with other cases: name each one, or declare its cases once");
+            }
+            $out[strtolower($field->name)] = $field;
         }
 
-        return $out;
+        return array_values($out);
+    }
+
+    /**
+     * These names are written as code: a property, a column, a class and the path of its file.
+     *
+     * @throws \InvalidArgumentException when it is not one word
+     */
+    private static function oneWord(string $name, string $what): void
+    {
+        if (preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $name) !== 1) {
+            throw new \InvalidArgumentException("{$what} is not a name: write it as one word, with letters, digits and _, not starting with a digit");
+        }
     }
 
     private function parseField(string $token, bool $supportsRelations): FieldSpec
@@ -77,6 +102,10 @@ final class FieldParser
 
         if ($name === '' || $type === '') {
             throw new \InvalidArgumentException("malformed field '{$token}' (expected name:type)");
+        }
+        self::oneWord($name, "field name «{$name}»");
+        if ($name === 'this') {
+            throw new \InvalidArgumentException('field name «this» is the object itself in PHP — choose a different name');
         }
 
         if ($type === 'enum') {
@@ -97,6 +126,11 @@ final class FieldParser
                 ));
             }
 
+            self::oneWord($target, 'enum «' . strtr($target, '|', ',') . "» of field «{$name}»");
+            if (!\PhpToken::tokenize("<?php {$target}")[1]->is(T_STRING) || \in_array(strtolower($target), self::NOT_A_CLASS, true)) {
+                throw new \InvalidArgumentException("enum «{$target}» of field «{$name}» is a word of PHP — choose a different name");
+            }
+
             return new FieldSpec($name, 'enum', $target, 'string', $nullable, [], $target, $cases);
         }
 
@@ -109,6 +143,8 @@ final class FieldParser
             if ($target === '') {
                 throw new \InvalidArgumentException("relation field '{$name}' needs a target (name:belongsTo:Target)");
             }
+
+            self::oneWord($target, "entity «{$target}» of field «{$name}»");
 
             return new FieldSpec($name, 'belongsTo', $target, '', $nullable, [], $target);
         }

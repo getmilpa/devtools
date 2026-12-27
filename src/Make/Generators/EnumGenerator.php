@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\DevTools\Make\Generators;
 
 use Milpa\DevTools\Make\PlannedFile;
+use Milpa\DevTools\Make\Support\GeneratorSupport;
 use Milpa\DevTools\Support\ComposerAutoload;
 
 /**
@@ -46,26 +47,27 @@ final class EnumGenerator
     /**
      * A backed string enum: the case NAME is a valid identifier derived from the declared case; the
      * backing VALUE is the declared case string verbatim, so persistence (`Enum::from($row[...])`)
-     * round-trips the stored string. `alta` → `case alta = 'alta';`.
+     * round-trips the stored string. `alta` → `case alta = 'alta';`. Two that read the same as a name, as `A+` and `A-`
+     * do, are numbered from the second.
      *
      * @param list<string> $cases
      */
     public static function render(string $namespace, string $class, array $cases): string
     {
-        $lines = '';
-        foreach ($cases as $case) {
-            $value = trim($case);
-            if ($value === '') {
-                continue;
+        $lines = [];
+        foreach (array_unique(array_filter(array_map('trim', $cases), static fn (string $value): bool => $value !== '')) as $value) {
+            $ident = $name = self::identifier($value);
+            for ($n = 2; isset($lines[$ident]); ++$n) {
+                $ident = "{$name}_{$n}";
             }
-            $ident = self::identifier($value);
-            $lines .= "    case {$ident} = '" . str_replace("'", "\\'", $value) . "';\n";
+            $lines[$ident] = "    case {$ident} = '" . GeneratorSupport::singleQuoted($value) . "';\n";
         }
+        $lines = implode('', $lines);
 
         return "<?php\n\ndeclare(strict_types=1);\n\nnamespace {$namespace};\n\nenum {$class}: string\n{\n{$lines}}\n";
     }
 
-    /** A declared case string as a valid PHP case identifier — non-word chars become `_`. */
+    /** A declared case string as a valid PHP case identifier — non-word chars become `_`, and `class` is PHP's own. */
     private static function identifier(string $case): string
     {
         $id = (string) preg_replace('/[^A-Za-z0-9_]/', '_', $case);
@@ -73,6 +75,6 @@ final class EnumGenerator
             $id = 'c_' . $id;
         }
 
-        return $id;
+        return strcasecmp($id, 'class') === 0 ? $id . '_' : $id;
     }
 }

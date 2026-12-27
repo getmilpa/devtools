@@ -286,6 +286,27 @@ final class PostconditionVerifierTest extends TestCase
         );
     }
 
+    /** An entity named like its plugin is imported as `<Name>Entity`, and its repository is registered under that name. */
+    public function testAnEntityNamedLikeItsPluginIsRegisteredUnderItsAlias(): void
+    {
+        $dir = $this->root . '/src/Plugins/Blog';
+        mkdir($dir, 0o775, true);
+        $registered = function (string $source) use ($dir): bool {
+            file_put_contents($dir . '/Blog.php', "<?php\n" . $source);
+
+            return $this->check((new PostconditionVerifier())->verify('entity', new GenerationContext('Blog', 'Blog', [], $this->root), Flavor::Runtime), 'repository_registered');
+        };
+
+        $import = "use App\\Plugins\\Blog\\Entities\\Blog as BlogEntity;\n";
+        self::assertTrue($registered($import . "\$c->registerService(BlogEntity::class . 'Repository', 1);"));
+        self::assertTrue($registered("\$c->registerService(Blog::class . 'Repository', 1);"));
+        self::assertTrue($registered("\$all = [Blog::class.'Repository' => 1];"));
+        self::assertFalse($registered("\$c->registerService(BlogEntity::class . 'Repository', 1);"), 'with no import that says so, it is another entity');
+        self::assertFalse($registered($import . "\$c->registerService(BlogEntry::class . 'Repository', 1);"));
+        self::assertFalse($registered($import . "\$c->registerService(WeBlogEntity::class . 'Repository', 1);"));
+        self::assertFalse($registered($import . "\$c->get(BlogEntity::class . 'Repository');"), 'who asks for it does not register it');
+    }
+
     /** What SparePart has says nothing about Part, and a route that names a controller does not register it. */
     public function testANameThatEndsLikeThisOneDoesNotAnswerForIt(): void
     {

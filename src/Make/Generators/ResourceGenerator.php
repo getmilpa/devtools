@@ -23,6 +23,7 @@ use Milpa\DevTools\Make\MarkerInserter;
 use Milpa\DevTools\Make\Markers;
 use Milpa\DevTools\Make\PlannedFile;
 use Milpa\DevTools\Make\PluginSurgeon;
+use Milpa\DevTools\Make\Support\GeneratorSupport;
 use Milpa\DevTools\Support\ComposerAutoload;
 
 /**
@@ -207,7 +208,7 @@ final class ResourceGenerator implements GeneratorInterface
             if ($file->path !== $pluginPath) {
                 continue;
             }
-            if (str_contains($file->contents, "{$serviceClass}::class")) {
+            if (GeneratorSupport::registers($file->contents, $serviceClass)) {
                 return [$files, null];
             }
             try {
@@ -227,7 +228,7 @@ final class ResourceGenerator implements GeneratorInterface
         // plan was elided as "already wired") or the existing plugin was refused. Ask the DISK.
         if (is_file($pluginPath)) {
             $existing = (string) file_get_contents($pluginPath);
-            if (str_contains($existing, "{$serviceClass}::class")) {
+            if (GeneratorSupport::registers($existing, $serviceClass)) {
                 return [$files, null];
             }
             try {

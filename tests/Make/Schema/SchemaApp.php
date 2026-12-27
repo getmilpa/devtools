@@ -95,7 +95,7 @@ final class SchemaApp
     /**
      * One request in a process of its own.
      *
-     * @param array{headers?: array<string, string>, body?: string, form?: array<string, mixed>, actor?: ?string, csrf?: string, shell?: bool} $with
+     * @param array{headers?: array<string, string>, body?: string, form?: array<string, mixed>, actor?: ?string, csrf?: string, shell?: bool, host?: string, cookies?: array<string, string>} $with
      */
     public function visit(string $method, string $uri, array $with = []): Answer
     {
@@ -110,6 +110,23 @@ final class SchemaApp
             'shell' => $shell,
             'requests' => [$request],
         ])[0]);
+    }
+
+    /**
+     * The operation of that name, called as the terminal calls it: with no request.
+     *
+     * @param array<string, mixed> $input
+     *
+     * @return array{operation: array<string, mixed>, effects: array<string, mixed>, result: array<string, mixed>}
+     */
+    public function call(string $operation, array $input): array
+    {
+        return self::ask('visit.php', [
+            'root' => $this->root,
+            'plugin' => "App\\Plugins\\{$this->plugin}\\{$this->plugin}",
+            'requests' => [],
+            'call' => [$operation, $input],
+        ]);
     }
 
     /**

@@ -24,10 +24,11 @@ use Milpa\DevTools\Make\GeneratorInterface;
 use Milpa\DevTools\Make\MarkerInserter;
 use Milpa\DevTools\Make\Markers;
 use Milpa\DevTools\Make\PlannedFile;
+use Milpa\DevTools\Make\PluginRegistration;
 use Milpa\DevTools\Make\PluginSurgeon;
 use Milpa\DevTools\Make\StubLocator;
 use Milpa\DevTools\Make\StubRenderer;
-use Milpa\DevTools\Make\PluginRegistration;
+use Milpa\DevTools\Make\Support\GeneratorSupport;
 use Milpa\DevTools\Support\ComposerAutoload;
 use Milpa\DevTools\Support\DoctrineAvailability;
 
@@ -484,9 +485,9 @@ final class EntityGenerator implements GeneratorInterface
         if (is_file($pluginPath)) {
             $existing = (string) file_get_contents($pluginPath);
 
-            // Idempotent by postcondition: the needle is the same one PostconditionVerifier checks,
-            // so "already wired" here and "consequence found" there can never disagree.
-            if (str_contains($existing, $context->name . "::class . 'Repository'")) {
+            // Idempotent by postcondition: PostconditionVerifier asks the same question, so "already wired" here
+            // and "consequence found" there can never disagree.
+            if (GeneratorSupport::registersRepository($existing, $context->name)) {
                 $guidance = "Already wired: {$pluginPath} already registers the {$context->name} "
                     . "repository — nothing to add. Resolve it via \$container->get({$repositoryId}).";
 

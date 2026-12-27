@@ -249,10 +249,20 @@ coa make crud Inventario Producto --fields=sku:string,existencia:int --sign
 ```
 
 `make` takes `what` from these kinds — `plugin`, `page`, `controller`, `entity`, `crud`, `schema-crud`,
-`resource`, `service`, `operation`, `tool`, `migration`, `job`, `test` — plus the target plugin and the class name. With `what=plugin` the target *is* the artifact,
+`resource`, `service`, `operation`, `tool`, `migration`, `job`, `form`, `test` — plus the target plugin and the class name. With `what=plugin` the target *is* the artifact,
 so both names are the same value. Everything else is optional and per-kind: `--fields`, `--route`,
 `--methods`, `--table`, `--provides`, `--requires`, `--interface`, `--needs`, `--tool-name`,
-`--description`, `--flavor`, `--dsn`, `--public-reads`.
+`--description`, `--operation`, `--flavor`, `--dsn`, `--public-reads`.
+
+`what=form` writes a public form that works as written, with `milpa/forms` and `milpa/web-security` installed: the page
+with its CSRF protection, the entity it keeps, and one operation the page, the terminal and MCP all run.
+
+```bash
+coa make form Contacts Inquiry --route=/contacts --fields="name:string:80, email:string:160, message:text" --sign
+```
+
+`what=migration` lists the migration in what its plugin's `migrations()` returns, so `db:status` shows it pending and
+`db:migrate` runs it once the plugin is in `config/plugins.php`.
 
 The result is a value, not a log line:
 

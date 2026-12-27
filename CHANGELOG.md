@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.57.1](https://github.com/getmilpa/devtools/compare/v0.57.0...v0.57.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **doctor:** emit serviceIssues only for entries that leave two Host headers ([1d7fd17](https://github.com/getmilpa/devtools/commit/1d7fd17e87aaeaaf7b4e2d8c7af3c97640dae76a))
+
 ## [0.57.0](https://github.com/getmilpa/devtools/compare/v0.56.0...v0.57.0) (2026-12-27)
 
 

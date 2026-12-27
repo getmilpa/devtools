@@ -2,3 +2,8 @@ parameters:
     level: 8
     paths:
         - src
+        - tools/pre-release
+        - tools/release-readiness.php
+        - tools/workflow-reader.php
+    scanFiles:
+        - tools/workflow-reader.php

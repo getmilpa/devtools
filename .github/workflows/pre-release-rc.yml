@@ -9,7 +9,9 @@ name: Pre-release RC
 # Every job ends in 0 when it proved what it says, in 1 when the candidate broke something, and in 2 when it
 # could not know. 1 and 2 are both red: a gate that could not look is not a gate that passed.
 #
-# Call it from the pull request release-please opens, pinned by commit. tools/pre-release/README.md has the caller.
+# Pin this gate in the caller. Run it on the release PR and dispatch the caller again on main after
+# merge. Release guard requires the latter run on the exact commit before the maintainer signs it.
+# tools/pre-release/README.md has the caller and the sequence.
 
 on:
   workflow_call:

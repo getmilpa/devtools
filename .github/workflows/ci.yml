@@ -88,7 +88,7 @@ jobs:
           trap 'rm -rf -- "$logs"' EXIT
           PHP_CS_FIXER_IGNORE_ENV=1 vendor/bin/php-cs-fixer fix --dry-run --diff >"$logs/style" 2>&1 &
           style_pid=$!
-          { vendor/bin/phpstan analyse src --no-progress && vendor/bin/phpstan analyse tools/pre-release --level=8 --no-progress; } >"$logs/stan" 2>&1 &
+          vendor/bin/phpstan analyse --level=8 --no-progress >"$logs/stan" 2>&1 &
           stan_pid=$!
 
           # Always collect both results before reporting either failure.

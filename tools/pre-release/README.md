@@ -98,6 +98,53 @@ Exit 0 means an order exists, 1 indicates a blocked train, and 2 indicates unusa
 Before releasing, run `fresh-house.php --suites` for every prefix, keeping the other packages at
 their published versions. Repeat with `--prefer-lowest`. A graph result alone cannot authorize a tag.
 
+## Check the exact commit before signing
+
+A green release pull request verifies its own head. After merge, the maintainer must also verify
+the commit on `main`. For devtools, use this sequence in a clean checkout of that commit.
+
+1. Capture the full SHA, verify the branch and dispatch the pinned candidate workflow.
+
+   ```bash
+   set -euo pipefail
+   repo=getmilpa/devtools
+   sha=$(git rev-parse HEAD)
+   test "$sha" = "$(gh api "repos/$repo/commits/refs/heads/main" --jq .sha)"
+   gh workflow run release-candidate.yml --repo "$repo" --ref main
+   ```
+
+2. Wait for CI, Family Gates and Release candidate to finish on that SHA. Then dispatch the
+   read-only preflight and check the run's result and SHA.
+
+   ```bash
+   gh workflow run release-guard.yml --repo "$repo" --ref main -f candidate_sha="$sha"
+   ```
+
+3. Immediately before signing, repeat the read locally with the authenticated GitHub CLI.
+
+   ```bash
+   php tools/release-readiness.php --repository="$repo" --sha="$sha"
+   ```
+
+Sign an annotated GPG tag **at the verified SHA** only after both checks pass. If `main` changes,
+start again. The verifier cannot intercept a maintainer running a local signing command directly.
+It never creates tags or publishes packages. Adopting the guard in other repositories is separate
+from calling the shared pre-release workflow.
+
+| Required run on main | Required successful jobs |
+|---|---|
+| `ci.yml` on push | `PHP 8.3` and `PHP 8.4`, or the corresponding `Boot proof (PHP …)` jobs for framework |
+| `gates.yml` on push | `gates` |
+| `release-candidate.yml` on dispatch | `release-candidate` and `rc / Dist and house` |
+| Capability profile | `rc / Compose and flows (auto)` |
+| Core profile | Both `rc / Compose and flows` stacks (operate and serve), `rc / Surface and e2e` and `rc / Footprint and continuity` |
+
+The caller at that SHA determines the package, profile and pinned reusable workflow. The check
+must belong to the GitHub Actions app and the latest matching run and suite. The guard refuses
+skipped required jobs, partial API pages, duplicate or missing evidence, and unfinished runs.
+It resolves the target again at the end. A post-publication failure can draft the release and
+open an issue. The tag remains visible to Packagist.
+
 ## Call it from a repository
 
 ```yaml

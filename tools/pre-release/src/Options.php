@@ -18,8 +18,11 @@ namespace Milpa\DevTools\Tools\PreRelease;
 /** The arguments of one script: `--name=value` and `--flag`. Anything it does not know stops it. */
 final readonly class Options
 {
-    /** @param array<string, string|true> $given */
-    private function __construct(private array $given)
+    /**
+     * @param array<string, string|true>  $given
+     * @param array<string, list<string>> $lists
+     */
+    private function __construct(private array $given, private array $lists)
     {
     }
 
@@ -30,22 +33,28 @@ final readonly class Options
      * @param list<string> $required
      * @param list<string> $optional
      * @param list<string> $flags
+     * @param list<string> $repeatable
      */
-    public static function parse(array $argv, array $required, array $optional, array $flags): self
+    public static function parse(array $argv, array $required, array $optional, array $flags, array $repeatable = []): self
     {
         $given = [];
-        foreach (\array_slice($argv, 1) as $argument) {
-            [$name, $value] = self::split($argument);
-            if (isset($given[$name])) {
-                throw new Incomplete("--$name is given twice.");
+        $lists = [];
+        for ($i = 1; $i < \count($argv); ++$i) {
+            [$name, $value] = self::split($argv[$i]);
+            if (\in_array($name, $repeatable, true)) {
+                if ($value === null) {
+                    ++$i;
+                    $value = $argv[$i] ?? '';
+                }
+                $lists[$name][] = self::entry($name, $value);
+                continue;
             }
-            if (\in_array($name, $flags, true)) {
-                $given[$name] = $value === null ? true : throw new Incomplete("--$name takes no value.");
-            } elseif (\in_array($name, [...$required, ...$optional], true)) {
-                $given[$name] = $value ?? '';
-            } else {
-                throw new Incomplete("There is no option --$name.");
-            }
+            $given[$name] = match (true) {
+                isset($given[$name]) => throw new Incomplete("--$name is given twice."),
+                \in_array($name, $flags, true) => $value === null ? true : throw new Incomplete("--$name takes no value."),
+                \in_array($name, [...$required, ...$optional], true) => $value ?? '',
+                default => throw new Incomplete("There is no option --$name."),
+            };
         }
         foreach ($required as $name) {
             if (($given[$name] ?? '') === '') {
@@ -53,7 +62,26 @@ final readonly class Options
             }
         }
 
-        return new self($given);
+        return new self($given, $lists);
+    }
+
+    /**
+     * Every occurrence of a repeatable option in command line order.
+     *
+     * @return list<string>
+     */
+    public function values(string $name): array
+    {
+        return $this->lists[$name] ?? [];
+    }
+
+    private static function entry(string $name, string $entry): string
+    {
+        if ($entry === '' || str_starts_with($entry, '--')) {
+            throw new Incomplete("--$name needs a value.");
+        }
+
+        return $entry;
     }
 
     /** @return array{string, ?string} */

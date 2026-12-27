@@ -144,18 +144,23 @@ final readonly class House
      *
      * A house that runs the published one would pass for the wrong reason, so anything else is a gap.
      */
-    public function holds(string $package): string
+    public function holds(string $package, ?Candidate $expected = null): string
     {
         [$version, $tree] = $this->offered($package);
-        if ($package === self::TEMPLATE) {
-            foreach (['bin', 'public'] as $part) {
-                if (is_dir("$tree/$part") && Files::hashes("$tree/$part") !== Files::hashes("$this->root/$part")) {
-                    throw new Incomplete("$part/ in this house is not the one of the archive.");
-                }
-            }
-
-            return $version;
+        if ($expected !== null && [$package, $version, $tree] !== [$expected->package, $expected->version, $expected->tree]) {
+            throw new Incomplete("The repository for $package is not the requested checkout.");
         }
+        if ($package === self::TEMPLATE) {
+            Template::verify($tree, $this->root);
+        } else {
+            $this->verifyLibrary($package, $version, $tree);
+        }
+
+        return $version;
+    }
+
+    private function verifyLibrary(string $package, string $version, string $tree): void
+    {
         $locked = $this->locked()[$package] ?? null;
         if ($locked === null) {
             throw new Incomplete("$package is not installed in this house.");
@@ -163,11 +168,13 @@ final readonly class House
         if ($locked !== "$version local") {
             throw new Incomplete("This house runs $package $locked, and the candidate is $version and local.");
         }
-        if (Files::hashes("$this->root/vendor/$package") !== Files::hashes($tree)) {
+        $paths = self::packages("$this->root/composer.lock", static fn (array $entry): string => $entry['dist']['url'] ?? '');
+        if (($paths[$package] ?? '') !== $tree) {
+            throw new Incomplete("The lock points to a different archive of $package.");
+        }
+        if (is_link("$this->root/vendor/$package") || Files::hashes("$this->root/vendor/$package") !== Files::hashes($tree)) {
             throw new Incomplete("$package in vendor/ is not the one of the archive.");
         }
-
-        return $version;
     }
 
     /**
@@ -177,14 +184,22 @@ final readonly class House
      */
     public function offered(string $package): array
     {
-        $repositories = Files::json("$this->root/composer.json")['repositories'] ?? [];
-        foreach (\is_array($repositories) ? $repositories : [] as $repository) {
+        foreach ($this->repositories() as $repository) {
             $version = $repository['options']['versions'][$package] ?? null;
-            if (\is_string($version) && \is_string($repository['url'] ?? null)) {
+            if (\is_string($version) && \is_string($repository['url'] ?? null)
+                && ($repository['type'] ?? null) === 'path' && ($repository['options']['symlink'] ?? null) === false) {
                 return [$version, $repository['url']];
             }
         }
         throw new Incomplete("This house was not built with a local $package.");
+    }
+
+    /** @return list<array<mixed>> */
+    private function repositories(): array
+    {
+        $repositories = Files::json("$this->root/composer.json")['repositories'] ?? [];
+
+        return \is_array($repositories) ? array_values(array_filter($repositories, 'is_array')) : [];
     }
 
     /**
@@ -194,28 +209,13 @@ final readonly class House
      */
     public function sowProbe(): void
     {
-        $probe = "$this->root/src/ReleaseProbe.php";
-        if (is_file($probe)) {
-            return;
-        }
-        $this->edit('config/operations.php', "\nreturn [\n", "\nreturn [\n    App\\ReleaseProbe::class,\n");
-        $this->edit('config/http.php', "    'expose' => [],\n", "    'expose' => ['rcread', 'rcwrite'],\n");
-        Files::write($probe, (string) file_get_contents(\dirname(__DIR__) . '/stubs/ReleaseProbe.php.stub'));
+        Template::sowProbe($this->root);
     }
 
     /** Whether the operation that writes ran since the last time this was asked. It leaves a file when it does. */
     public function wrote(): bool
     {
         return file_exists("$this->root/rc-written") && unlink("$this->root/rc-written");
-    }
-
-    private function edit(string $file, string $from, string $to): void
-    {
-        $text = (string) file_get_contents("$this->root/$file");
-        if (substr_count($text, $from) !== 1) {
-            throw new Incomplete("The probe does not fit in $file: the template changed, and the gate has to change with it.");
-        }
-        Files::write("$this->root/$file", str_replace($from, $to, $text));
     }
 
     /**

@@ -27,8 +27,9 @@ final class Gate
      * @param list<string>                     $flags
      * @param \Closure(Options, Verdict): void $proof
      * @param (\Closure(string): void)|null    $say
+     * @param list<string>                     $repeatable
      */
-    public static function main(array $argv, array $required, array $optional, array $flags, \Closure $proof, ?\Closure $say = null): int
+    public static function main(array $argv, array $required, array $optional, array $flags, \Closure $proof, ?\Closure $say = null, array $repeatable = []): int
     {
         $verdict = new Verdict($say ?? static function (string $line): void {
             echo $line, \PHP_EOL;
@@ -42,7 +43,7 @@ final class Gate
             throw new \ErrorException($message, 0, $level, $file, $line);
         });
         try {
-            $options = Options::parse($argv, $required, $optional, $flags);
+            $options = Options::parse($argv, $required, $optional, $flags, $repeatable);
             $proof($options, $verdict);
         } catch (\Throwable $stopped) {
             $verdict->check('the gate', static fn () => throw $stopped);

@@ -10,8 +10,8 @@ use Milpa\Sql\MigrationInterface;
 /**
  * Versioned SQL schema migration for {{plugin}}.
  *
- * Register this class in your MigrationProviderInterface implementation and apply it
- * with `php bin/coa db:migrate` (or inspect with `php bin/coa db:status`).
+ * The plugin lists it in its `migrations()`. See it with `php bin/coa db:status` and apply it with
+ * `php bin/coa db:migrate`.
  */
 final readonly class {{class}} implements MigrationInterface
 {

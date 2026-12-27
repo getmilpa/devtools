@@ -20,13 +20,18 @@ use Milpa\DevTools\Make\GenerationContext;
 use Milpa\DevTools\Make\GenerationResult;
 use Milpa\DevTools\Make\GeneratorInterface;
 use Milpa\DevTools\Make\OptInPackage;
+use Milpa\DevTools\Make\PhpSource;
 use Milpa\DevTools\Make\PlannedFile;
+use Milpa\DevTools\Make\PluginRegistration;
+use Milpa\DevTools\Make\PluginSplice;
+use Milpa\DevTools\Make\PluginSurgeon;
 use Milpa\DevTools\Make\StubLocator;
 use Milpa\DevTools\Make\StubRenderer;
 
 /**
  * Generates a versioned SQL schema migration implementing `Milpa\Sql\MigrationInterface` under
- * `{appDir}/Plugins/{plugin}/Migrations/{name}.php`.
+ * `{appDir}/Plugins/{plugin}/Migrations/{name}.php`, and lists it in the `migrations()` of its plugin, which is where
+ * `db:status` and `db:migrate` read from. A plugin that does not exist is written with it.
  */
 final class MigrationGenerator implements GeneratorInterface
 {
@@ -34,6 +39,7 @@ final class MigrationGenerator implements GeneratorInterface
         private readonly StubRenderer $renderer = new StubRenderer(),
         private readonly ConventionDetector $detector = new ConventionDetector(),
         private readonly StubLocator $locator = new StubLocator(),
+        private readonly PluginSplice $splice = new PluginSplice(),
     ) {
     }
 
@@ -44,7 +50,7 @@ final class MigrationGenerator implements GeneratorInterface
     }
 
     /**
-     * Renders a runtime `MigrationInterface` class for `milpa/sql`.
+     * Renders a runtime `MigrationInterface` class for `milpa/sql` and registers it in its plugin.
      *
      * @throws \RuntimeException for {@see Flavor::Legacy} or an installed app without milpa/sql
      */
@@ -80,16 +86,74 @@ final class MigrationGenerator implements GeneratorInterface
         ]);
 
         $fqcn = $namespace . '\\' . $context->name;
-        $guidance = "Register new \\{$fqcn}() in your Milpa\\Sql\\MigrationProviderInterface implementation, "
-            . 'then run `php bin/coa db:status` and `php bin/coa db:migrate`.';
+        [$plugin, $guidance] = $this->register($context, $fqcn, \dirname($path, 2) . "/{$context->plugin}.php");
 
         return new GenerationResult(
-            files: [new PlannedFile($path, $contents)],
+            files: [new PlannedFile($path, $contents), ...($plugin === null ? [] : [$plugin])],
             verifyKind: null,
             verifyTarget: $fqcn,
             flavor: Flavor::Runtime,
             guidance: $guidance,
         );
+    }
+
+    /**
+     * Whether a plugin gives the house this migration: the class says it provides them, and its `migrations()` names this
+     * one. The generator and the postcondition ask the same question.
+     *
+     * @param string $fqcn the migration, with its namespace
+     */
+    public static function registeredIn(string $pluginSource, string $fqcn): bool
+    {
+        try {
+            return self::lists($pluginSource, $fqcn) && (new PhpSource($pluginSource))->implementing('Milpa\\Sql\\MigrationProviderInterface');
+        } catch (\ParseError|\RuntimeException) {
+            return false;
+        }
+    }
+
+    private static function lists(string $pluginSource, string $fqcn): bool
+    {
+        try {
+            return (new PhpSource($pluginSource))->uses($fqcn, 'migrations') !== [];
+        } catch (\ParseError|\RuntimeException) {
+            return false;
+        }
+    }
+
+    /** @return array{?PlannedFile, string} the plugin that lists the migration, when it has to change, and what to do next */
+    private function register(GenerationContext $context, string $fqcn, string $path): array
+    {
+        $next = '`php bin/coa db:status` and `php bin/coa db:migrate`.';
+        $entry = "new \\{$fqcn}(),";
+        if (!is_file($path)) {
+            $plugin = $this->renderer->render($this->locator->at($context->root)->path('plugin.standalone.runtime.php.stub'), [
+                'namespace' => substr($fqcn, 0, -\strlen("\\Migrations\\{$context->name}")),
+                'class' => $context->plugin,
+                'metadataArgs' => '',
+            ]);
+
+            return [
+                new PlannedFile($path, $this->splice->migrations($plugin, $entry)),
+                PluginRegistration::guidance($context->plugin) . " Once it is registered, run {$next}",
+            ];
+        }
+
+        $existing = (string) file_get_contents($path);
+        if (self::registeredIn($existing, $fqcn)) {
+            return [null, "Already registered: {$path} already lists {$context->name}. Run {$next}"];
+        }
+        try {
+            $wired = self::lists($existing, $fqcn)
+                ? (new PluginSurgeon())->ensureImplements($existing, 'Milpa\\Sql\\MigrationProviderInterface')
+                : $this->splice->migrations($existing, $entry);
+
+            return [new PlannedFile($path, $wired, merge: true), "Wired into {$path}. Run {$next}"];
+        } catch (\RuntimeException $e) {
+            return [null, "The migration could not be registered in {$path} ({$e->getMessage()}) — the file is left untouched, and "
+                . 'until the plugin provides it `db:status` does not show it. Make it implement '
+                . "\\Milpa\\Sql\\MigrationProviderInterface, list this in the array its migrations() returns, and run {$next}\n\n{$entry}\n"];
+        }
     }
 
     private function nextSequenceNumber(string $migrationsDir): int

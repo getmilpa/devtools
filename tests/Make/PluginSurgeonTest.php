@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\DevTools\Tests\Make;
 
 use Milpa\DevTools\Make\PluginSurgeon;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -169,6 +170,46 @@ final class PluginSurgeonTest extends TestCase
             $this->surgeon->ensureImplements($appended, 'Milpa\\Runtime\\Http\\RouteProviderInterface'),
             'a declaration already carrying the interface must come back byte-identical',
         );
+    }
+
+    /** @return iterable<string, array{string}> a class that already implements it, however the file says so */
+    public static function implementing(): iterable
+    {
+        yield 'imported' => ['use Milpa\Runtime\Http\RouteProviderInterface; final class P implements RouteProviderInterface {}'];
+        yield 'with all its name' => ['final class P implements \Countable, \Milpa\Runtime\Http\RouteProviderInterface {}'];
+        yield 'under another name' => ['use Milpa\Runtime\Http\RouteProviderInterface as Routes; final class P implements Routes {}'];
+        yield 'in a group' => ['use Milpa\Runtime\{Config, Http\RouteProviderInterface as Routes, Kernel}; final class P implements Routes {}'];
+        yield 'by its namespace' => ['use Milpa\Runtime\Http; final class P implements Http\RouteProviderInterface {}'];
+        yield 'from its own namespace' => ['namespace Milpa\Runtime\Http; final class P implements RouteProviderInterface {}'];
+        yield 'after a closure that uses the word' => ['use Milpa\Runtime\Http\RouteProviderInterface; $f = function () use ($argv) { return RouteProviderInterface; }; final class P implements RouteProviderInterface {}'];
+        yield 'in other letters' => ['use milpa\runtime\http\routeproviderinterface; final class P implements RouteProviderInterface {}'];
+    }
+
+    #[DataProvider('implementing')]
+    public function testAnInterfaceThatIsThereIsNotAddedAgain(string $code): void
+    {
+        $this->assertSame("<?php\n{$code}\n", $this->surgeon->ensureImplements("<?php\n{$code}\n", 'Milpa\\Runtime\\Http\\RouteProviderInterface'));
+    }
+
+    /** @return iterable<string, array{string}> a class that does not implement it, however much it looks like it */
+    public static function notImplementing(): iterable
+    {
+        yield 'in a comment' => ['final class P implements \Countable /* RouteProviderInterface */ {}'];
+        yield 'a longer name' => ['final class P implements MyRouteProviderInterface {}'];
+        yield 'a name that goes on' => ['final class P implements RouteProviderInterfaceDraft {}'];
+        yield 'the class it extends' => ['use Milpa\Runtime\Http\RouteProviderInterface; final class P extends RouteProviderInterface {}'];
+        yield 'one of somebody else' => ['use App\RouteProviderInterface; final class P implements RouteProviderInterface {}'];
+        yield 'imported and not used' => ['use Milpa\Runtime\Http\RouteProviderInterface; use function App\p; $f = function () use ($argv) {}; final class P {}'];
+    }
+
+    #[DataProvider('notImplementing')]
+    public function testAMentionOfAnInterfaceDoesNotImplementIt(string $code): void
+    {
+        $added = $this->surgeon->ensureImplements("<?php\n{$code}\n", 'Milpa\\Runtime\\Http\\RouteProviderInterface');
+
+        $this->assertSame(1, preg_match('/(implements|,) \\\\Milpa\\\\Runtime\\\\Http\\\\RouteProviderInterface\b/', $added), $added);
+        $this->assertPhpLints($added);
+        $this->assertSame($added, $this->surgeon->ensureImplements($added, 'Milpa\\Runtime\\Http\\RouteProviderInterface'));
     }
 
     public function testHasMethodSeesConcreteMethodsOnly(): void

@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\DevTools\Make;
 
 use Milpa\DevTools\Make\Generators\ResourceGenerator;
+use Milpa\DevTools\Make\Support\GeneratorSupport;
 use Milpa\DevTools\Support\ComposerAutoload;
 
 /**
@@ -82,6 +83,12 @@ final class PostconditionVerifier
     /** The rules a person owns, which `schema-crud` writes once. */
     public const RULES_FILE = 'rules_file';
 
+    /** The migration class file `make:migration` promised, checked on disk. */
+    public const MIGRATION_FILE = 'migration_file';
+
+    /** The plugin provides the migration, which is where `db:status` and `db:migrate` read it from. */
+    public const MIGRATION_REGISTERED = 'migration_registered';
+
     /** Dynamic prefix: one check per enum a --fields entry referenced, named `enum:<Class>`. */
     public const PREFIX_ENUM = 'enum:';
 
@@ -112,7 +119,10 @@ final class PostconditionVerifier
         self::OPERATION_REGISTERED,
         self::PLUGIN_REGISTERED,
         self::RULES_FILE,
+        self::MIGRATION_FILE,
+        self::MIGRATION_REGISTERED,
     ];
+
     public function __construct(
         private readonly FieldParser $parser = new FieldParser(),
         private readonly PluginSurgeon $surgeon = new PluginSurgeon(),
@@ -123,14 +133,16 @@ final class PostconditionVerifier
      * Builds the {@see PostconditionReport} for a completed `$kind` generation, checking each
      * consequence that `$kind` promised against the tree under `$context->root`.
      *
-     * Kinds other than `entity`/`crud`/`schema-crud`/`resource`/`operation` have no filesystem consequences beyond the
-     * class the shape verifier already covers, so they get an empty (always-ok) report.
+     * Kinds other than `entity`/`crud`/`schema-crud`/`resource`/`operation`/`migration`/`form` have no filesystem
+     * consequences beyond the class the shape verifier already covers, so they get an empty (always-ok) report.
      */
     public function verify(string $kind, GenerationContext $context, Flavor $flavor): PostconditionReport
     {
         return match (true) {
             $kind === 'operation' => $this->verifyOperation($context),
             $kind === 'schema-crud' => $this->verifySchemaCrud($context),
+            $kind === 'migration' => $this->verifyMigration($context),
+            $kind === 'form' => $this->verifyForm($context),
             !\in_array($kind, ['entity', 'crud', 'resource'], true) => new PostconditionReport([]),
             $flavor === Flavor::Legacy => new PostconditionReport([$this->legacyEntityFile($context)]),
             default => $this->verifyRuntime($kind, $context),
@@ -217,6 +229,52 @@ final class PostconditionVerifier
         ]);
     }
 
+    /** Checks a `make:form`: what it keeps, and that its plugin serves the page behind CSRF and lists the operation it runs. */
+    private function verifyForm(GenerationContext $context): PostconditionReport
+    {
+        [$namespace, $dir] = $this->appLayout($context->root);
+        $plugin = $this->pluginDir($context, $dir);
+        $path = $this->pluginPath($context, $dir);
+        $wired = Generators\FormGenerator::wiredIn($this->pluginSource($context, $dir) ?? '', $context);
+        $check = fn (string $name, bool $ok, string $done, string $missing): PostconditionCheck => new PostconditionCheck(
+            $name,
+            $ok,
+            $ok ? "{$done} {$path}" : "{$missing} {$path}" . $this->autoWireObstacle($context, $dir),
+        );
+
+        return new PostconditionReport([
+            self::classFile(self::ENTITY_FILE, 'entity', "{$plugin}/Entities/{$context->name}.php"),
+            self::classFile(self::CONTROLLER_FILE, 'controller', "{$plugin}/Controllers/{$context->name}FormController.php"),
+            ...$this->enumChecks($context, $dir, $this->fields($context)),
+            $this->registration($context, $dir, self::REPOSITORY_REGISTERED),
+            $check(self::CONTROLLER_REGISTERED, $wired['controller'], 'form controller registered in', 'the form controller is NOT registered by the boot() of'),
+            $check(self::OPERATION_REGISTERED, $wired['operation'], 'the operation of the form is listed by', 'the operation of the form is NOT listed by the operations() of'),
+            $check(self::ROUTES_DECLARED, $wired['route'], 'the form is served behind CSRF by', 'the route of the form, behind FormMiddlewareStack, is NOT declared by the routes() of'),
+            $this->pluginRegistered($context, $namespace, $dir),
+        ]);
+    }
+
+    /** Checks a `make:migration`: the class, and that its plugin provides it — unlisted, `db:status` answers that there is none. */
+    private function verifyMigration(GenerationContext $context): PostconditionReport
+    {
+        [$namespace, $dir] = $this->appLayout($context->root);
+        $source = $this->pluginSource($context, $dir);
+        $provided = $source !== null && Generators\MigrationGenerator::registeredIn($source, "{$namespace}\\Plugins\\{$context->plugin}\\Migrations\\{$context->name}");
+        $path = $this->pluginPath($context, $dir);
+
+        return new PostconditionReport([
+            self::classFile(self::MIGRATION_FILE, 'migration', $this->pluginDir($context, $dir) . "/Migrations/{$context->name}.php"),
+            new PostconditionCheck(
+                self::MIGRATION_REGISTERED,
+                $provided,
+                $provided
+                    ? "{$context->name} provided by migrations() in {$path}"
+                    : "{$context->name} is NOT provided — {$path} must implement Milpa\\Sql\\MigrationProviderInterface and list it in migrations()"
+                        . $this->autoWireObstacle($context, $dir),
+            ),
+            $this->pluginRegistered($context, $namespace, $dir),
+        ]);
+    }
 
     /** The behavioral judge the resource run promised — `tests/Plugins/<Plugin>/<Name>Test.php` under the app root. */
     private function testFile(GenerationContext $context): PostconditionCheck
@@ -345,9 +403,8 @@ final class PostconditionVerifier
             self::CONTROLLER_REGISTERED => 'Controller',
             self::SERVICE_REGISTERED => 'Service',
         };
-        $needle = $class . ($repository ? "::class . 'Repository'" : '::class');
-        // The whole name, so SparePart does not answer for Part; and not a route, which names the class before its action.
-        $ok = preg_match('/\b' . preg_quote($needle, '/') . "(?!\\s*,\\s*')/", $this->pluginSource($context, $appDir) ?? '') === 1;
+        $source = $this->pluginSource($context, $appDir) ?? '';
+        $ok = $repository ? GeneratorSupport::registersRepository($source, $class) : GeneratorSupport::registers($source, $class);
         $name = $class . ($repository ? ' repository' : '');
 
         return new PostconditionCheck(

@@ -45,4 +45,12 @@ final class StubRendererTest extends TestCase
         $this->expectExceptionMessage('unreplaced placeholder {{base}}');
         (new StubRenderer())->render($this->stub, ['class' => 'Post']);
     }
+
+    /** What somebody wrote is not a template: braces in a value stay as they are, known to the stub or not. */
+    public function testAValueIsNotReadAsATemplate(): void
+    {
+        $out = (new StubRenderer())->render($this->stub, ['class' => '{{base}}{{currency}}', 'base' => '{{class}}']);
+
+        $this->assertSame("class {{base}}{{currency}} extends {{class}} {}\n", $out);
+    }
 }

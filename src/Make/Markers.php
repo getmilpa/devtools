@@ -62,6 +62,12 @@ final class Markers
      */
     public const OPERATIONS = 'coa:operations';
 
+    /**
+     * Inside `migrations(): array`'s return list: `Milpa\Sql\MigrationInterface` entries —
+     * {@see Generators\MigrationGenerator} inserts here.
+     */
+    public const MIGRATIONS = 'coa:migrations';
+
     /** A static catalog of marker names — never instantiated. */
     private function __construct()
     {

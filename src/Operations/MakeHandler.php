@@ -24,6 +24,7 @@ use Milpa\DevTools\Make\PlannedFile;
 use Milpa\DevTools\Make\Generators\ControllerGenerator;
 use Milpa\DevTools\Make\Generators\CrudGenerator;
 use Milpa\DevTools\Make\Generators\EntityGenerator;
+use Milpa\DevTools\Make\Generators\FormGenerator;
 use Milpa\DevTools\Make\Generators\JobGenerator;
 use Milpa\DevTools\Make\Generators\MigrationGenerator;
 use Milpa\DevTools\Make\Generators\OperationGenerator;
@@ -129,6 +130,7 @@ final class MakeHandler
             new PluginGenerator(),
             new CrudGenerator(),
             new SchemaCrudGenerator(),
+            new FormGenerator(),
             new ResourceGenerator(),
             new ServiceGenerator(),
             new ToolGenerator(),
@@ -191,7 +193,7 @@ final class MakeHandler
             return $this->falla("there is no plugin directory «{$plugin}» under plugins/ — create it before scaffolding inside it");
         }
         $runtime = $detector->detect($root, \is_string($input['flavor'] ?? null) ? $input['flavor'] : null) === Flavor::Runtime;
-        if ($kind === self::PAGE || ($runtime && \in_array($kind, ['controller', 'crud', 'schema-crud'], true))) {
+        if ($kind === self::PAGE || ($runtime && \in_array($kind, ['controller', 'crud', 'schema-crud', 'form'], true))) {
             return $this->routed($input, $kind, $root, $plugin, $name);
         }
 
@@ -457,7 +459,7 @@ final class MakeHandler
     /** Inspect promised consequences on disk only for generators which declare them. */
     private function postconditions(string $kind, GenerationContext $context, GenerationResult $result): ?PostconditionReport
     {
-        return \in_array($kind, ['crud', 'schema-crud', 'entity', 'resource', 'operation'], true)
+        return \in_array($kind, ['crud', 'schema-crud', 'entity', 'resource', 'operation', 'migration', 'form'], true)
             ? (new PostconditionVerifier())->verify($kind, $context, $result->flavor ?? Flavor::Runtime) : null;
     }
 

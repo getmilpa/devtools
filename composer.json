@@ -33,16 +33,25 @@
         "composer/semver": "^3.4",
         "doctrine/orm": "^3",
         "friendsofphp/php-cs-fixer": "^3.65",
+        "milpa/forms": ">=0.4.1 <1.0",
         "milpa/runtime": ">=0.7 <1.0",
+        "milpa/sql": ">=0.4 <1.0",
+        "milpa/web-security": ">=0.4.1 <1.0",
         "phpstan/phpdoc-parser": "^2.3",
         "phpstan/phpstan": "^2.1",
         "phpunit/phpunit": "^11.5",
         "psr/http-message": "^2.0",
         "nyholm/psr7": "^1.8"
     },
+    "conflict": {
+        "milpa/forms": "<0.4.1",
+        "milpa/web-security": "<0.4.1"
+    },
     "suggest": {
         "doctrine/orm": "Required to scaffold or verify Doctrine entities (coa:make entity / EntityVerifier) — the CONTROLLER path never needs it.",
-        "ext-pdo": "Required by make schema-crud, with the driver of the database it reads (pdo_sqlite, pdo_mysql or pdo_pgsql)."
+        "ext-pdo": "Required by make schema-crud, with the driver of the database it reads (pdo_sqlite, pdo_mysql or pdo_pgsql).",
+        "milpa/forms": "Required by make form, for the page and its CSRF protection.",
+        "milpa/web-security": "Required by make form, for the session behind the page."
     },
     "autoload": {
         "psr-4": {

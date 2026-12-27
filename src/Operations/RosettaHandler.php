@@ -58,7 +58,7 @@ final class RosettaHandler
             'title' => 'Request Validation, Forms & Input Coercion',
             'laravel' => 'FormRequest::rules() / $request->validate([...])',
             'symfony' => 'symfony/validator #[Assert\\Length], #[Assert\\Email], #[Assert\\Range]',
-            'milpa' => 'Typed constructor parameters + #[Length(min:, max:)], #[Range(min:, max:)], #[Pattern(...)], #[Format("email"|"uuid"|"date"|"date-time"|"uri")] enforced by SchemaCoercer (HTTP 422 + CLI/MCP) + optional milpa/forms for HTML forms',
+            'milpa' => 'Typed constructor parameters + #[Length(min:, max:)], #[Range(min:, max:)], #[Pattern(...)], #[Format("email"|"uuid"|"date"|"date-time"|"uri")] enforced by SchemaCoercer (HTTP 422 + CLI/MCP) + php bin/coa make form for a page with its form (milpa/forms)',
             'why' => 'Validation compiles directly into JSON Schema so HTTP, CLI, HTML forms, OpenAPI, and AI agents enforce one exact contract.',
             'packages' => [
                 ['package' => 'milpa/command', 'capability' => null],
@@ -114,7 +114,7 @@ final class RosettaHandler
             'title' => 'Code Generation & Diagnostics',
             'laravel' => 'php artisan make:model -mcr / php artisan route:list',
             'symfony' => 'php bin/console make:entity / make:crud / debug:router',
-            'milpa' => 'php bin/coa make resource|entity|crud|operation|service|controller|plugin|page|migration|job + php bin/coa recipe:list|recipe:plan|recipe:apply + php bin/coa doctor + php bin/coa discover <query>',
+            'milpa' => 'php bin/coa make resource|entity|crud|form|operation|service|controller|plugin|page|migration|job + php bin/coa recipe:list|recipe:plan|recipe:apply + php bin/coa doctor + php bin/coa discover <query>',
             'why' => 'Every scaffold runs deterministic postcondition verifiers and rolls back cleanly if generated code does not satisfy contracts.',
             'packages' => [
                 ['package' => 'milpa/devtools', 'capability' => 'devtools'],

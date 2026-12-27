@@ -22,8 +22,8 @@ namespace Milpa\DevTools\Make;
 final class StubRenderer
 {
     /**
-     * Renders `$stubPath`, replacing every `{{key}}` token from `$vars`; throws if any placeholder
-     * is left unreplaced.
+     * Renders `$stubPath`, replacing every `{{key}}` token from `$vars` in one pass: a value that holds
+     * braces of its own is written as it is. Throws if the stub asks for a key that `$vars` does not have.
      *
      * @param array<string, string> $vars
      */
@@ -34,14 +34,10 @@ final class StubRenderer
             throw new \RuntimeException("cannot read stub: {$stubPath}");
         }
 
-        foreach ($vars as $key => $value) {
-            $template = str_replace('{{' . $key . '}}', $value, $template);
-        }
-
-        if (preg_match('/{{(\w+)}}/', $template, $m) === 1) {
-            throw new \RuntimeException("unreplaced placeholder {{{$m[1]}}} in {$stubPath}");
-        }
-
-        return $template;
+        return (string) preg_replace_callback(
+            '/{{(\w+)}}/',
+            static fn (array $m): string => $vars[$m[1]] ?? throw new \RuntimeException("unreplaced placeholder {{{$m[1]}}} in {$stubPath}"),
+            $template,
+        );
     }
 }

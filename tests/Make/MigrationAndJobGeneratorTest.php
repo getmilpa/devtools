@@ -55,7 +55,7 @@ final class MigrationAndJobGeneratorTest extends TestCase
         ));
 
         self::assertSame(Flavor::Runtime, $first->flavor);
-        self::assertCount(1, $first->files);
+        self::assertCount(2, $first->files, 'the migration, and the plugin that lists it');
         $file = $first->files[0];
         self::assertSame($this->root . '/src/Plugins/Billing/Migrations/CreateInvoicesTable.php', $file->path);
         self::assertStringContainsString('namespace App\\Plugins\\Billing\\Migrations;', $file->contents);

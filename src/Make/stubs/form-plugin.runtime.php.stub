@@ -1,0 +1,85 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{namespace}};
+
+use {{controllerNamespace}}\{{controllerClass}};
+use {{entityImport}};
+use Milpa\Attributes\PluginMetadata;
+use Milpa\Command\CommandProvider;
+use Milpa\Command\Operation;
+use Milpa\Data\RepositoryFactory;
+use Milpa\Forms\FormMiddlewareStack;
+use Milpa\Http\HttpMethod;
+use Milpa\Http\Routing\HandlerReference;
+use Milpa\Http\Routing\Route;
+use Milpa\Runtime\Config;
+use Milpa\Runtime\Http\RouteProviderInterface;
+use Milpa\Runtime\Support\RootResolver;
+use Milpa\Support\AbstractPlugin;
+use Milpa\WebSecurity\SessionCookiePolicy;
+use Nyholm\Psr7\Factory\Psr17Factory;
+
+#[PluginMetadata(
+    version: '0.1.0',
+    author: 'Your Name',
+    site: 'https://example.com',
+    name: '{{class}}',
+    type: 'Web',
+)]
+final class {{class}} extends AbstractPlugin implements CommandProvider, RouteProviderInterface
+{
+    public function boot(): void
+    {
+        // The backend is one config line: add a 'storage' block to config/app.php — driver 'file', 'sqlite' or 'mysql'
+        // (with its 'path' or 'dsn') or 'memory' — and the factory builds it behind the same RepositoryInterface.
+        // Without one, what is sent is kept in the JSON file below.
+        $storage = $this->container->get(Config::class)->get('storage', [
+            'driver' => 'file',
+            'path' => (new RootResolver())->resolve() . '/var/{{table}}.json',
+        ]);
+        \assert(\is_array($storage));
+
+        $repository = RepositoryFactory::fromConfig($storage, {{entityRef}}::class);
+
+        $this->container->registerService({{entityRef}}::class . 'Repository', $repository);
+        $this->container->registerService({{controllerClass}}::class, new {{controllerClass}}($repository));
+        // {coa:services}
+    }
+
+    /**
+     * What the terminal and MCP can call: the operation the form runs.
+     *
+     * @return list<Operation>
+     */
+    public function operations(): array
+    {
+        return [
+            $this->container->get({{controllerClass}}::class)->operation(),
+            // {coa:operations}
+        ];
+    }
+
+    /** @return list<Route> */
+    public function routes(): array
+    {
+        return [
+            new Route(
+                path: '{{base}}',
+                methods: [HttpMethod::GET, HttpMethod::POST],
+                name: '{{table}}_form',
+                // A session of its own and a CSRF token, on this path alone. The cookie goes without `Secure` only to
+                // http on this machine, where some clients would drop it.
+                middleware: FormMiddlewareStack::forPath(
+                    '{{base}}',
+                    (new RootResolver())->resolve() . '/var/csrf',
+                    new Psr17Factory(),
+                    cookiePolicy: new SessionCookiePolicy(cookieName: 'milpa_form_session', secure: true, allowInsecureLoopback: true),
+                ),
+                handler: new HandlerReference({{controllerClass}}::class, 'index'),
+            ),
+            // {coa:routes}
+        ];
+    }
+}

@@ -24,10 +24,11 @@ use Milpa\DevTools\Make\GeneratorInterface;
 use Milpa\DevTools\Make\MarkerInserter;
 use Milpa\DevTools\Make\Markers;
 use Milpa\DevTools\Make\PlannedFile;
+use Milpa\DevTools\Make\PluginRegistration;
 use Milpa\DevTools\Make\PluginSurgeon;
 use Milpa\DevTools\Make\StubLocator;
 use Milpa\DevTools\Make\StubRenderer;
-use Milpa\DevTools\Make\PluginRegistration;
+use Milpa\DevTools\Make\Support\GeneratorSupport;
 use Milpa\DevTools\Support\ComposerAutoload;
 
 /**
@@ -379,7 +380,7 @@ final class CrudGenerator implements GeneratorInterface
         $bootHandled = false;
 
         $bootSnippet = $this->fullyQualifiedBootSnippet($entityFqcn, $controllerFqcn, $table, $gateFqcn);
-        if (str_contains($merged, $repositoryId)) {
+        if (GeneratorSupport::registersRepository($merged, $context->name)) {
             $bootHandled = true;
         } elseif ($this->markers->hasMarker($merged, Markers::SERVICES)) {
             $merged = $this->markers->insertBefore($merged, Markers::SERVICES, $bootSnippet, $force);
@@ -436,7 +437,11 @@ final class CrudGenerator implements GeneratorInterface
         } elseif ($reason === null) {
             try {
                 if ($this->surgeon->hasMethod($merged, 'routes')) {
-                    $merged = $this->surgeon->insertIntoReturnArray($merged, 'routes', $routesSnippet);
+                    $merged = $this->surgeon->insertIntoReturnArray(
+                        $this->surgeon->ensureImplements($merged, 'Milpa\\Runtime\\Http\\RouteProviderInterface'),
+                        'routes',
+                        $routesSnippet,
+                    );
                 } else {
                     $merged = $this->surgeon->appendMethod(
                         $this->surgeon->ensureImplements($merged, 'Milpa\\Runtime\\Http\\RouteProviderInterface'),

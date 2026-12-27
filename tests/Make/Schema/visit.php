@@ -19,6 +19,7 @@ declare(strict_types=1);
  */
 
 use Composer\InstalledVersions;
+use Milpa\Command\CommandProvider;
 use Milpa\Runtime\Http\RequestHandler;
 use Milpa\Runtime\Kernel;
 use Nyholm\Psr7\Factory\Psr17Factory;
@@ -36,7 +37,7 @@ set_exception_handler(static function (\Throwable $e): never {
     exit(1);
 });
 
-/** @var array{root: string, plugin: class-string, shell?: bool, requests: list<array{method: string, uri: string, headers?: array<string, string>, body?: string, form?: array<string, mixed>, actor?: string, csrf?: string}>} $visit */
+/** @var array{root: string, plugin: class-string, shell?: bool, requests: list<array{method: string, uri: string, headers?: array<string, string>, body?: string, form?: array<string, mixed>, actor?: string, csrf?: string, host?: string, cookies?: array<string, string>}>, call?: array{string, array<string, mixed>}} $visit */
 $visit = unserialize((string) stream_get_contents(\STDIN), ['allowed_classes' => false]);
 chdir($visit['root']);
 // Composer tells an app where its root is. This autoloader is the package's, so it has to be told of the app's.
@@ -54,12 +55,23 @@ if ($visit['shell'] ?? false) {
 }
 
 $kernel = Kernel::boot(['root' => $visit['root'], 'plugins' => [$visit['plugin']], 'config' => require $visit['root'] . '/config/app.php']);
+if (isset($visit['call'])) {
+    // The same house as the terminal sees it: what its plugins list, called by name.
+    foreach ($kernel->plugins() as $plugin) {
+        foreach ($plugin instanceof CommandProvider ? $plugin->operations() : [] as $operation) {
+            if ($operation->name === $visit['call'][0]) {
+                $said = ['operation' => array_diff_key(get_object_vars($operation), ['handler' => 0, 'effects' => 0]), 'effects' => $operation->effects?->toArray(), 'result' => ($operation->handler)($visit['call'][1])];
+            }
+        }
+    }
+    exit(json_encode($said ?? null, \JSON_THROW_ON_ERROR));
+}
 $app = new RequestHandler($kernel, new Psr17Factory());
 $answers = [];
 foreach ($visit['requests'] as $given) {
-    $request = new ServerRequest($given['method'], 'http://shop.test' . $given['uri'], $given['headers'] ?? [], $given['body'] ?? '');
+    $request = new ServerRequest($given['method'], ($given['host'] ?? 'http://shop.test') . $given['uri'], $given['headers'] ?? [], $given['body'] ?? '');
     parse_str($request->getUri()->getQuery(), $query);
-    $request = $request->withQueryParams($query);
+    $request = $request->withQueryParams($query)->withCookieParams($given['cookies'] ?? []);
     if (isset($given['form'])) {
         // What PHP hands over: a POST arrives parsed, any other method does not.
         $request = $request->withHeader('Content-Type', 'application/x-www-form-urlencoded');

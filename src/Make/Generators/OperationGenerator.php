@@ -26,6 +26,7 @@ use Milpa\DevTools\Make\PluginRegistration;
 use Milpa\DevTools\Make\PluginSurgeon;
 use Milpa\DevTools\Make\StubLocator;
 use Milpa\DevTools\Make\StubRenderer;
+use Milpa\DevTools\Make\Support\GeneratorSupport;
 use Milpa\DevTools\Support\ComposerAutoload;
 
 /**
@@ -436,11 +437,11 @@ final class OperationGenerator implements GeneratorInterface
     }
 
     /**
-     * Whether a plugin's source already lists the operation class, by its short or its qualified name.
+     * Whether a plugin's source already lists the operation class, by its short or its qualified name. A comment does not.
      */
     public static function lists(string $pluginSource, string $class): bool
     {
-        return preg_match('/(?<![A-Za-z0-9_])' . preg_quote($class, '/') . '::class\b/', $pluginSource) === 1;
+        return preg_match('/(?<![A-Za-z0-9_])' . preg_quote($class, '/') . '::class\b/', GeneratorSupport::withoutComments($pluginSource)) === 1;
     }
 
     /**

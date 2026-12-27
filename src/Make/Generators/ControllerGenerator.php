@@ -240,10 +240,11 @@ final class ControllerGenerator implements GeneratorInterface
             $reason = $this->surgeon->diagnose($existing);
             if ($reason === null) {
                 try {
-                    $merged = $this->surgeon->hasMethod($existing, 'routes')
-                        ? $this->surgeon->insertIntoReturnArray($existing, 'routes', $routeSnippet)
+                    $provider = $this->surgeon->ensureImplements($existing, 'Milpa\\Runtime\\Http\\RouteProviderInterface');
+                    $merged = $this->surgeon->hasMethod($provider, 'routes')
+                        ? $this->surgeon->insertIntoReturnArray($provider, 'routes', $routeSnippet)
                         : $this->surgeon->appendMethod(
-                            $this->surgeon->ensureImplements($existing, 'Milpa\\Runtime\\Http\\RouteProviderInterface'),
+                            $provider,
                             $this->surgeon->wrapMethod(
                                 '/** @return list<\\Milpa\\Http\\Routing\\Route> */' . "\npublic function routes(): array",
                                 "return [\n" . (string) preg_replace('/^(?=.)/m', '    ', $routeSnippet) . "\n    // {" . Markers::ROUTES . "}\n];",

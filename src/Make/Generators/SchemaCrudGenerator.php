@@ -208,8 +208,7 @@ final class SchemaCrudGenerator implements GeneratorInterface
         $open = $context->flag('public-reads');
         $wired = $source;
         $byHand = [];
-        // A route names the controller too, with its action after it: that is not registering it.
-        if (preg_match("/\\b{$name}Controller::class(?!\\s*,\\s*')/", $source) !== 1) {
+        if (!GeneratorSupport::registers($source, "{$name}Controller")) {
             $statements = self::registration($plugin, $name);
             try {
                 $wired = $this->splice->services($wired, $statements);

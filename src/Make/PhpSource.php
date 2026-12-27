@@ -53,12 +53,14 @@ final readonly class PhpSource
         return null;
     }
 
-    /** Match a body or literal array, including nested interpolation braces and attributes. */
+    /** Match a body, a literal array or the arguments of a call, including nested interpolation braces and attributes. */
     public function closing(int $open): int
     {
-        $array = $this->tokens[$open]->is('[');
-        $starts = $array ? [ord('['), T_ATTRIBUTE] : [ord('{'), T_CURLY_OPEN, T_DOLLAR_OPEN_CURLY_BRACES];
-        $end = ord($array ? ']' : '}');
+        [$starts, $end] = match ($this->tokens[$open]->text) {
+            '[' => [[ord('['), T_ATTRIBUTE], ord(']')],
+            '(' => [[ord('(')], ord(')')],
+            default => [[ord('{'), T_CURLY_OPEN, T_DOLLAR_OPEN_CURLY_BRACES], ord('}')],
+        };
         $depth = 1;
         for ($i = $open + 1, $n = \count($this->tokens); $i < $n; ++$i) {
             $token = $this->tokens[$i];
@@ -114,6 +116,90 @@ final readonly class PhpSource
         }
 
         return null;
+    }
+
+    /** Whether the class says it implements this interface, by whatever name the file gives it. */
+    public function implementing(string $interface): bool
+    {
+        $body = $this->classBody();
+        $from = $this->find([T_IMPLEMENTS], $body['keyword'], $body['open']);
+
+        return $from !== null && $this->named($interface, $from, $body['open']) !== [];
+    }
+
+    /**
+     * Where the class, or one of its methods, uses this other class: `new Name` and `Name::`. A method or a constant of
+     * that name is not it, and neither is a class of that name in another namespace.
+     *
+     * @return list<int>
+     */
+    public function uses(string $class, ?string $method = null): array
+    {
+        $span = $method === null ? $this->classBody() : $this->method($method);
+
+        return $span === null ? [] : array_values(array_filter(
+            $this->named($class, $span['open'], $span['close']),
+            fn (int $at): bool => $this->tokens[$at - 1]->is(T_NEW)
+                || ($this->tokens[$at + 1]->is(T_DOUBLE_COLON) && !$this->tokens[$at - 1]->is([T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON])),
+        ));
+    }
+
+    /** Whether the code goes on like this after a token, one text for each of the next. */
+    public function follows(int $at, string ...$texts): bool
+    {
+        return $texts === array_column(\array_slice($this->tokens, $at + 1, \count($texts)), 'text');
+    }
+
+    /** @return list<int> the names between two tokens that stand for this class, read through the imports of the file */
+    private function named(string $class, int $after, int $before): array
+    {
+        [$namespace, $imports] = $this->imports();
+        $found = [];
+        for ($i = $after + 1; $i < $before; ++$i) {
+            if (!$this->tokens[$i]->is([T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE])) {
+                continue;
+            }
+            $name = $this->tokens[$i]->text;
+            $parts = explode('\\', $name, 2);
+            [$first, $rest] = [strtolower($parts[0]), $parts[1] ?? null];
+            $name = match (true) {
+                $first === '' => (string) $rest,
+                $this->tokens[$i]->is(T_NAME_RELATIVE) => $namespace . $rest,
+                isset($imports[$first]) => $imports[$first] . ($rest === null ? '' : '\\' . $rest),
+                default => $namespace . $name,
+            };
+            if (strcasecmp($name, ltrim($class, '\\')) === 0) {
+                $found[] = $i;
+            }
+        }
+
+        return $found;
+    }
+
+    /** @return array{string, array<string, string>} the namespace of the class, and what each imported name stands for */
+    private function imports(): array
+    {
+        $namespace = '';
+        $imports = [];
+        for ($i = 0, $class = $this->classBody()['keyword']; $i < $class; ++$i) {
+            if ($this->tokens[$i]->is(T_NAMESPACE)) {
+                $namespace = $this->tokens[$i + 1]->is('{') ? '' : $this->tokens[$i + 1]->text . '\\';
+            }
+            if (!$this->tokens[$i]->is(T_USE) || $this->tokens[$i + 1]->is([ord('('), T_FUNCTION, T_CONST])) {
+                continue;
+            }
+            for ($group = ''; !$this->tokens[++$i]->is(';');) {
+                $name = $this->tokens[$i]->text;
+                if ($this->tokens[$i + 1]->is(T_NS_SEPARATOR)) {
+                    $group = ltrim($name, '\\') . '\\';
+                } elseif ($this->tokens[$i]->is([T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED])) {
+                    $as = $this->tokens[$i + 1]->is(T_AS) ? $this->tokens[$i += 2]->text : substr('\\' . $name, (int) strrpos('\\' . $name, '\\') + 1);
+                    $imports[strtolower($as)] = $group . ltrim($name, '\\');
+                }
+            }
+        }
+
+        return [$namespace, $imports];
     }
 
     /** @return array{keyword: int, open: int, close: int} */

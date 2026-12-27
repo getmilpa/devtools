@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.59.2](https://github.com/getmilpa/devtools/compare/v0.59.1...v0.59.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **make-form:** derive house design URLs dynamically and serve form stylesheet ([#241](https://github.com/getmilpa/devtools/issues/241)) ([c4c2592](https://github.com/getmilpa/devtools/commit/c4c2592a30993dbaf061a2159ca6ff3c258184ad))
+
 ## [0.59.1](https://github.com/getmilpa/devtools/compare/v0.59.0...v0.59.1) (2026-12-27)
 
 

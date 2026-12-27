@@ -163,10 +163,10 @@ final class FakeHouse
         if ($argv[1] === 'dump-autoload') { exit($fault === 'a class is defined twice' ? 2 : 0); }
         if ($argv[1] === 'require') {
             [$package, $version] = explode(':', end($argv));
-            $lock['packages'][] = ['name' => $package, 'version' => $version, 'dist' => ['type' => 'path']];
-            file_put_contents("$root/composer.lock", json_encode($lock));
             foreach (json_decode(file_get_contents("$root/composer.json"), true)['repositories'] as $repository) {
                 if (!isset($repository['options']['versions'][$package])) { continue; }
+                $lock['packages'][] = ['name' => $package, 'version' => $version, 'dist' => ['type' => 'path', 'url' => $repository['url']]];
+                file_put_contents("$root/composer.lock", json_encode($lock));
                 mkdir("$root/vendor/$package", 0777, true);
                 foreach (glob($repository['url'] . '/*') as $file) { copy($file, "$root/vendor/$package/" . basename($file)); }
             }

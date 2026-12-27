@@ -62,7 +62,17 @@ exit(Gate::main($argv, ['package', 'profile', 'checkout'], ['framework', 'stack'
                 FreshHouse::profile($house, $package, $options->value('profile'));
             }
             [$siblings, $added] = ComposedStack::of($options->optional('stack') ?? 'auto', $package, $everywhere);
-            ComposedStack::prove($house->with($signer->environment()), $siblings, $added, $candidate ? $package : null, $verdict);
+            // Enabling a stack writes its declarations in config/. Check the template at both
+            // ends of that transaction. Libraries are checked once the stack has installed them.
+            $template = $candidate && $package === 'milpa/framework';
+            $verify = static fn (): string => $package . ' ' . $house->holds($package, $local['candidate']);
+            if ($template && !$verdict->check('the house runs the candidate', $verify)) {
+                return;
+            }
+            ComposedStack::prove($house->with($signer->environment()), $siblings, $added, $candidate && !$template ? $package : null, $verdict);
+            if ($template && $verdict->regressions() === [] && $verdict->gaps() === []) {
+                $verdict->check('the template is intact after taking back the stack', $verify);
+            }
         });
     } finally {
         $signer?->discard();

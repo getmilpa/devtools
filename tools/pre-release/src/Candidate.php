@@ -32,9 +32,14 @@ final readonly class Candidate
      */
     public static function fromCheckout(string $package, string $checkout, string $dists): self
     {
+        if (preg_match('~^milpa/[a-z0-9]+(?:-[a-z0-9]+)*$~D', $package) !== 1) {
+            throw new Incomplete('A candidate must be named milpa/<name>.');
+        }
         if (!is_dir($checkout)) {
             throw new Incomplete("There is no checkout of $package at $checkout.");
         }
+        $checkout = (string) realpath($checkout);
+        $commit = trim(self::git($checkout, ['rev-parse', 'HEAD']));
         $manifest = Files::json("$checkout/composer.json");
         $name = \is_string($manifest['name'] ?? null) ? $manifest['name'] : '(none)';
         if ($name !== $package) {
@@ -45,18 +50,30 @@ final readonly class Candidate
             throw new Incomplete("$package has changes that are not committed, and the archive would leave them out.");
         }
 
+        $tree = self::archive($package, $checkout, $commit, $dists);
+
+        return new self($package, $version, $commit, \is_string($manifest['type'] ?? null) ? $manifest['type'] : 'library', $checkout, $tree);
+    }
+
+    private static function archive(string $package, string $checkout, string $commit, string $dists): string
+    {
         $tree = $dists . '/' . basename($package) . '-' . bin2hex(random_bytes(3));
         if (!mkdir($tree, 0777, true)) {
             throw new Incomplete("$tree cannot be created.");
         }
-        self::git($checkout, ['archive', '--format=tar', "--output=$tree.tar", 'HEAD']);
+        $tree = (string) realpath($tree);
+        self::git($checkout, ['archive', '--format=tar', "--output=$tree.tar", $commit]);
         $unpacked = Process::run(['tar', '-xf', "$tree.tar", '-C', $tree], $dists);
         unlink("$tree.tar");
         if ($unpacked->exit !== 0) {
             throw new Incomplete("The archive of $package could not be unpacked: " . $unpacked->excerpt());
         }
 
-        return new self($package, $version, trim(self::git($checkout, ['rev-parse', 'HEAD'])), \is_string($manifest['type'] ?? null) ? $manifest['type'] : 'library', $checkout, (string) realpath($tree));
+        if ($commit !== trim(self::git($checkout, ['rev-parse', 'HEAD'])) || (Files::json("$tree/composer.json")['name'] ?? null) !== $package) {
+            throw new Incomplete("The archive of $package does not match the selected checkout.");
+        }
+
+        return $tree;
     }
 
     /** The release version declared at the root of the checkout. */

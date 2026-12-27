@@ -40,6 +40,33 @@ php tools/pre-release/surface-cli-proof.php --package=milpa/app-runtime --house=
 `profile` is `core` for a package the template already requires and `capability` for one a house adds. The gate
 checks it against the template and ends in 2 when it is the other one, because half of the proofs would be skipped.
 
+## Try sibling commits together
+
+The old package, checkout and profile options still select one candidate. For several repositories, repeat
+`--candidate milpa/name=checkout`. Use a clean commit with a release-please version in each checkout.
+The workbench checks each version, archive path, copy in `vendor/` and the template's `bin/`, `public/`,
+`config/` and `src/`. The only probe exception is the exact operation and both of its configuration edits.
+The stack proof checks the template before enabling capabilities and again after removing them.
+
+```bash
+php tools/pre-release/fresh-house.php --house=trial --suites \
+    --candidate milpa/framework=../framework \
+    --candidate milpa/runtime=../runtime --candidate milpa/http=../http
+
+php tools/pre-release/fresh-house.php --house=minimum --prefer-lowest --suites \
+    --framework=../framework --candidate milpa/runtime=../runtime --candidate milpa/http=../http
+```
+
+A template supplied with `--framework` stays in the control. One supplied with `--candidate` is withdrawn
+with the other candidates. Any missing capabilities are required together. Keep the adjacent `<house>-dist`
+directory for the life of the house. Use a different, absent house directory on every run.
+
+Run the regular and minimum commands with the same candidates on PHP 8.3 and 8.4. Use `--prefer-lowest`
+to resolve a fresh lock with `composer update --prefer-lowest --prefer-stable`, including after adding
+capabilities. Both preferences must appear in the lock. The suites also reject deprecations at the minimum.
+If a suite fails, the control must reach and pass that suite to attribute the failure to the candidate set.
+Use `--no-dev` separately for a deployment proof.
+
 ## Call it from a repository
 
 ```yaml

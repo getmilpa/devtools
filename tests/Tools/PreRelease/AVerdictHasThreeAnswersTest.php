@@ -275,4 +275,17 @@ final class AVerdictHasThreeAnswersTest extends TestCase
         self::assertSame(2, $missing->exit, $missing->out . $missing->err);
         self::assertStringContainsString('absent', $missing->out);
     }
+
+    public function testAnEarlierFailureOnTheControlCannotProveALaterRegression(): void
+    {
+        $verdict = $this->verdict();
+        $verdict->compared(static function (Verdict $side, bool $candidate): void {
+            if ($side->check('build', static fn (): string => $candidate ? 'installed' : throw new Regression('solver failed'))) {
+                $side->check('test', static fn () => throw new Regression('failed'));
+            }
+        });
+
+        self::assertSame([], $verdict->regressions());
+        self::assertSame(2, $verdict->close());
+    }
 }

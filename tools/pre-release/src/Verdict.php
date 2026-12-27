@@ -31,6 +31,9 @@ final class Verdict
 
     private int $proven = 0;
 
+    /** @var array<string, true> */
+    private array $passed = [];
+
     /** @var array<string, string> */
     private array $regressions = [];
 
@@ -65,6 +68,7 @@ final class Verdict
             return false;
         }
         ++$this->proven;
+        $this->passed[$what] = true;
         ($this->say)("ok    $what: $seen");
 
         return true;
@@ -90,7 +94,7 @@ final class Verdict
         foreach ($this->regressions as $what => $why) {
             $reason = match (true) {
                 isset($without->regressions[$what]) => 'it also breaks without the candidate',
-                $without->gaps !== [] => 'it could not be compared with a house without the candidate',
+                $without->gaps !== [] || !isset($without->passed[$what]) => 'it could not be compared with a house without the candidate',
                 default => null,
             };
             if ($reason !== null) {

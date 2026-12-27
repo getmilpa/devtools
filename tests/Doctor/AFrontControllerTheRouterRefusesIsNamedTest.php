@@ -160,6 +160,39 @@ final class AFrontControllerTheRouterRefusesIsNamedTest extends TestCase
         self::assertSame([], $this->warnings('0.7.0', null), 'there is no public/index.php');
     }
 
+    /** @return iterable<string, array{string}> */
+    public static function entriesThatMayWellAnswer(): iterable
+    {
+        yield 'the Host is taken off afterwards' => [self::RAW . "\n" . '$request = $request->withoutHeader("Host");'];
+        yield 'one Host is written over both' => [str_replace('->fromGlobals();', '->fromGlobals()->withHeader("Host", $_SERVER["HTTP_HOST"]);', self::RAW)];
+        yield 'another factory builds the request' => [str_replace('Creator($psr17,', 'Creator(new OneHost($psr17),', self::RAW)];
+        yield 'the four are a factory of the house' => [str_replace('new Psr17Factory()', 'new OurFactory()', self::RAW)];
+    }
+
+    /** A warning is a question to a person. A service issue stops an integration, so it is only given for what cannot answer. */
+    #[DataProvider('entriesThatMayWellAnswer')]
+    public function testAnEntryTheAppAdaptedIsWarnedOfAndIsNoServiceIssue(string $source): void
+    {
+        self::assertNotSame(self::RAW, $source);
+        self::assertCount(1, $this->warnings('0.7.0', $source));
+        self::assertSame([], (new AppDoctor())->diagnose([], $this->root)->serviceIssues);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function otherWaysToWriteTheSameEntry(): iterable
+    {
+        yield 'as it was shipped' => [self::RAW];
+        yield 'fully qualified, with a last comma' => ['<?php $f = new \Nyholm\Psr7\Factory\Psr17Factory(); $r = (new \Nyholm\Psr7Server\ServerRequestCreator($f, $f, $f, $f,))->fromGlobals();'];
+        yield 'over a comment that names withoutHeader' => [self::RAW . "\n// withoutHeader() would do"];
+    }
+
+    #[DataProvider('otherWaysToWriteTheSameEntry')]
+    public function testAnEntryThatCannotAnswerIsOneHoweverItIsWritten(string $source): void
+    {
+        self::assertCount(1, $this->warnings('0.7.0', $source));
+        self::assertCount(1, (new AppDoctor())->diagnose([], $this->root)->serviceIssues);
+    }
+
     /** What a machine reads is the same finding as the warning a person reads: which file, what is wrong, what to do. */
     public function testTheEntryIsAlsoAServiceIssueAMachineCanRead(): void
     {

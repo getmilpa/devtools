@@ -104,9 +104,9 @@ final readonly class AppDoctor
             $errores[] = $error->toArray();
         }
 
-        $serviceIssues = $raiz !== null ? $this->ambiguousHostIssues(rtrim($raiz, '/')) : [];
+        $entries = $raiz !== null ? $this->ambiguousHostIssues(rtrim($raiz, '/')) : [];
         $warnings = $raiz !== null ? $this->houseWarnings($raiz, $pluginClasses) : [];
-        foreach ($serviceIssues as $issue) {
+        foreach ($entries as $issue) {
             $warnings[] = "{$issue['message']}. {$issue['action']}";
         }
 
@@ -117,7 +117,10 @@ final readonly class AppDoctor
             errors: $errores,
             graphCloses: $reporte->status !== ResolutionStatus::Blocked,
             warnings: $warnings,
-            serviceIssues: $serviceIssues,
+            serviceIssues: array_values(array_filter(
+                $entries,
+                static fn (array $issue): bool => self::leavesTheHostAsItFalls((string) file_get_contents(rtrim((string) $raiz, '/') . '/' . $issue['file'])),
+            )),
         );
     }
 
@@ -220,6 +223,23 @@ final readonly class AppDoctor
         }
 
         return $issues;
+    }
+
+    /**
+     * Whether the code builds the request as every template before milpa/framework 0.60 did: one Nyholm factory as the
+     * four of the creator, and no Host taken off or written over. Any other entry is worth a warning, but it may well answer.
+     */
+    private static function leavesTheHostAsItFalls(string $source): bool
+    {
+        $code = ' ';
+        foreach (\PhpToken::tokenize($source) as $token) {
+            $code .= $token->isIgnorable() ? '' : $token->text . ' ';
+        }
+
+        return preg_match('/[ \\\\]ServerRequestCreator \( (\$\w+) , \1 , \1 , \1 (?:, )?\) /', $code, $built) === 1
+            && preg_match('/ ' . preg_quote($built[1], '/') . ' = new (?:[\w\\\\]*\\\\)?Psr17Factory /', $code) === 1
+            && !str_contains($code, ' withoutHeader ')
+            && !str_contains($code, ' withHeader ');
     }
 
     /** Whether the CODE names the raw creator and not the factory that replaces it. Comments and strings do not count. */

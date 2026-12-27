@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.59.4](https://github.com/getmilpa/devtools/compare/v0.59.3...v0.59.4) (2026-12-27)
+
+
+### Bug Fixes
+
+* **make-form:** keep generated designAssets() clean under PHPStan ([#245](https://github.com/getmilpa/devtools/issues/245)) ([e1e626d](https://github.com/getmilpa/devtools/commit/e1e626dede8c082e408a2269308cbe5187f3f0c3))
+
 ## [0.59.3](https://github.com/getmilpa/devtools/compare/v0.59.2...v0.59.3) (2026-12-27)
 
 

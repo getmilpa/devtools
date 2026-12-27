@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.58.1](https://github.com/getmilpa/devtools/compare/v0.58.0...v0.58.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **make:** serve generated CRUD form script as external asset for strict CSP ([7bfb83a](https://github.com/getmilpa/devtools/commit/7bfb83a8b9ebd1edafdaa7921a795faee9f3c8ae))
+* **make:** serve the script of a generated form as a file ([3d6b163](https://github.com/getmilpa/devtools/commit/3d6b16399a4c14bc94134a32512a76ee0ff0e498))
+
 ## [0.58.0](https://github.com/getmilpa/devtools/compare/v0.57.1...v0.58.0) (2026-12-27)
 
 

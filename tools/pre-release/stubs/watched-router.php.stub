@@ -1,0 +1,22 @@
+<?php
+
+/**
+ * This file is part of milpa/devtools — the generate-verify-inspect developer loop of the Milpa
+ * PHP framework.
+ *
+ * (c) Rodrigo Vicente - TeamX Agency — https://teamx.agency <hola@teamx.agency>
+ *
+ * @license Apache-2.0
+ *
+ * @link    https://github.com/getmilpa/devtools
+ */
+
+declare(strict_types=1);
+
+// Written by the release candidate gate for one run. The count goes out after the answer, so it changes nothing in it.
+register_shutdown_function(static function (): void {
+    file_put_contents('{{loads}}', \count(get_included_files()) . "\n", \FILE_APPEND);
+});
+header('X-Release-Candidate: ' . '{{nonce}}');
+
+return require '{{router}}';

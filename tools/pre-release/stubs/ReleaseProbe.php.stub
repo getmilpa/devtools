@@ -1,0 +1,75 @@
+<?php
+
+/**
+ * This file is part of milpa/devtools — the generate-verify-inspect developer loop of the Milpa
+ * PHP framework.
+ *
+ * (c) Rodrigo Vicente - TeamX Agency — https://teamx.agency <hola@teamx.agency>
+ *
+ * @license Apache-2.0
+ *
+ * @link    https://github.com/getmilpa/devtools
+ */
+
+declare(strict_types=1);
+
+namespace App;
+
+use Milpa\Command\CommandProvider;
+use Milpa\Command\Effect\Authority;
+use Milpa\Command\Effect\EffectProfile;
+use Milpa\Command\Effect\Externality;
+use Milpa\Command\Effect\Mutation;
+use Milpa\Command\Effect\Reversibility;
+use Milpa\Command\Effect\Subject;
+use Milpa\Command\Operation;
+
+/** Two operations of an application, one that reads and one that writes, for the release candidate gate. */
+final class ReleaseProbe implements CommandProvider
+{
+    public function operations(): array
+    {
+        $input = ['type' => 'object', 'properties' => ['item' => ['type' => 'string']], 'required' => ['item']];
+
+        return [
+            new Operation(
+                name: 'rcread',
+                description: 'Read one item back.',
+                handler: static function (array $args): array {
+                    if ($args['item'] === 'fault') {
+                        throw new \RuntimeException('release candidate fixture failure');
+                    }
+
+                    return ['seen' => $args['item']];
+                },
+                inputSchema: $input,
+                path: '/rcread',
+                surfaces: ['cli', 'mcp', 'http'],
+                effects: EffectProfile::readOnly(),
+            ),
+            new Operation(
+                name: 'rcwrite',
+                description: 'Leave a file that says this ran.',
+                handler: static function (array $args): array {
+                    touch(\dirname(__DIR__) . '/rc-written');
+
+                    return ['recorded' => $args['item']];
+                },
+                inputSchema: $input,
+                mutating: true,
+                requiresConfirmation: false,
+                scopes: [],
+                path: '/rcwrite',
+                surfaces: ['cli', 'mcp', 'http'],
+                effects: new EffectProfile(
+                    mutation: Mutation::Persistent,
+                    externality: Externality::None,
+                    reversibility: Reversibility::Compensatable,
+                    authority: Authority::WriteAsUser,
+                    subject: Subject::Data,
+                    rollbackContract: 'withdraw',
+                ),
+            ),
+        ];
+    }
+}

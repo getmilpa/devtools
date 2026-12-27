@@ -77,7 +77,7 @@ final class TheGeneratedWriteGateRefusesAnUnknownCallerTest extends TestCase
         $body = json_decode((string) $refused->getBody(), true);
         self::assertIsArray($body);
         // The refusal names the fix — one that does not is one the reader cannot act on.
-        self::assertStringContainsString('capabilities:enable milpa/auth', (string) ($body['how'] ?? ''));
+        self::assertStringContainsString('capabilities:enable milpa/auth --sign', (string) ($body['how'] ?? ''));
         self::assertStringContainsString('TaskWritesGate', (string) ($body['how'] ?? ''));
 
         // THE CONTROL: a recognised caller goes through. Without this, a gate that refused

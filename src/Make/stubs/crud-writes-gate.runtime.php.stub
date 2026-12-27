@@ -54,7 +54,7 @@ final class {{class}} implements MiddlewareInterface
                 // The refusal names the fix, because one that does not is one the reader cannot act
                 // on. Both halves: how to open it, and where to remove the gate if that is wanted.
                 'how' => 'Wire identity so a caller can be recognised — `php bin/coa capabilities:enable '
-                    . 'milpa/auth` and the `milpa.auth` request attribute reaches this middleware. To publish '
+                    . 'milpa/auth --sign` and the `milpa.auth` request attribute reaches this middleware. To publish '
                     . 'these writes to anyone instead, drop {{class}}::class from the write routes in '
                     . '{{pluginClass}}::routes() — deliberately, not by forgetting.',
             ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),

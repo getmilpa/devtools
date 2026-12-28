@@ -74,8 +74,14 @@ final class TheWorkflowRunsTheGateItWasCalledAsTest extends TestCase
     public function testACapabilityRunsTwoJobsAndACorePackageAllOfThem(): void
     {
         $jobs = self::workflow()['jobs'];
-        self::assertSame(['dist-and-house', 'compose-and-flows', 'surface-and-e2e', 'footprint-and-continuity'], array_keys($jobs));
-        self::assertSame([null, null, "inputs.profile == 'core'", "inputs.profile == 'core'"], array_map(static fn (array $job): ?string => $job['if'] ?? null, array_values($jobs)));
+        self::assertSame(['dist-and-house', 'compose-and-flows', 'surface-and-e2e', 'footprint-and-continuity', 'pre-release-smoke'], array_keys($jobs));
+        self::assertSame([
+            null,
+            null,
+            "inputs.profile == 'core'",
+            "inputs.profile == 'core'",
+            'inputs.package != \'milpa/framework\' && (inputs.profile == \'core\' || contains(fromJSON(\'["milpa/auth","milpa/data","milpa/devtools","milpa/filtered-queries","milpa/forms","milpa/jobs","milpa/mcp-server","milpa/openapi","milpa/request-scope","milpa/sql","milpa/state-machine","milpa/telemetry"]\'), inputs.package))',
+        ], array_map(static fn (array $job): ?string => $job['if'] ?? null, array_values($jobs)));
         self::assertSame([], array_filter($jobs, static fn (array $job): bool => isset($job['needs']) || isset($job['continue-on-error'])));
     }
 

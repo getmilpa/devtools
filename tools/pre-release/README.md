@@ -13,6 +13,7 @@ it, and uses that house. Nothing is published, and no secret is read.
 | `surface-cli-proof.php` | Surface and e2e (core) | Rehearsals that write nothing, refusals that end in 1, a short `--help`, a 404 with a body that does not repeat the path, a `HEAD` that is its `GET` without the body, a 403 before the operation runs |
 | `footprint-budget.php` | Footprint and continuity (core) | `budgets.json`: PHP files loaded by one declared operation and bytes of a production `vendor/`. Counted, never timed |
 | `continuity.php` | Footprint and continuity (core) | A house born with 0.59.3 or 0.63.0 answers on the new packages, or is stopped with a reason before it goes dark |
+| `release-smoke.php` | Pre-release smoke (core & recipe capabilities) | Full `milpa/framework` pre-release smoke (`scripts/ci/release-smoke.sh`) with the candidate overlaid from disk: base house, Strict CSP/HTTP, MCP stdio, all 5 recipes with generated house suites + `doctor --ci`, and headless Chromium CDP on `/` and `/contacts` |
 
 ## Exit codes
 

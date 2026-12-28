@@ -196,3 +196,37 @@ jobs:
       - name: Houses born with earlier templates
         if: ${{ !cancelled() }}
         run: php gate/tools/pre-release/continuity.php --package="$PACKAGE" --house="$RUNNER_TEMP/house"
+
+  pre-release-smoke:
+    name: Pre-release smoke
+    if: inputs.package != 'milpa/framework' && (inputs.profile == 'core' || contains(fromJSON('["milpa/auth","milpa/data","milpa/devtools","milpa/filtered-queries","milpa/forms","milpa/jobs","milpa/mcp-server","milpa/openapi","milpa/request-scope","milpa/sql","milpa/state-machine","milpa/telemetry"]'), inputs.package))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Which commit of the gate was called?
+        env:
+          GATE: ${{ job.workflow_sha }}
+        run: |
+          if ! [[ "$GATE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the runner did not say which commit of this workflow it runs, so its tools cannot be pinned to it"
+            exit 2
+          fi
+
+      - name: The gate, at that commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: getmilpa/devtools
+          ref: ${{ job.workflow_sha }}
+          path: gate
+          persist-credentials: false
+
+      - name: Setup
+        uses: ./gate/.github/actions/pre-release-setup
+        with:
+          package: ${{ inputs.package }}
+          profile: ${{ inputs.profile }}
+          php: ${{ inputs.php }}
+          framework_ref: ${{ inputs.framework_ref }}
+
+      - name: Base house, MCP, all five recipes and headless browser CDP
+        run: php gate/tools/pre-release/release-smoke.php --package="$PACKAGE" --checkout=candidate --framework=framework

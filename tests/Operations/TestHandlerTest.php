@@ -425,4 +425,41 @@ final class TestHandlerTest extends TestCase
         self::assertNull($doble->comando);
         self::assertStringContainsString('valid plugin identifier', (string) $r['error']);
     }
+
+    /**
+     * An empty test run (e.g. `--filter` matching zero tests) must never return a false-green `ok: true`.
+     * Exercised against real PHPUnit with both a zero-match filter (red) and a matching test (green).
+     */
+    public function testEmptySuiteOrUnmatchedFilterFailsClosedUnderRealPhpUnit(): void
+    {
+        $doble = $this->doble(['exit' => 0, 'output' => 'OK (1 test, 1 assertion)']);
+        (new TestHandler($this->roots(), $doble))->handle([]);
+        self::assertContains('--fail-on-empty-test-suite', (array) $doble->comando);
+
+        $phpunit = \dirname(__DIR__, 2) . '/vendor/bin/phpunit';
+        if (!is_file($phpunit)) {
+            $phpunit = \dirname(__DIR__, 3) . '/../vendor/bin/phpunit';
+        }
+        unlink($this->raiz . '/vendor/bin/phpunit');
+        symlink($phpunit, $this->raiz . '/vendor/bin/phpunit');
+        file_put_contents(
+            $this->raiz . '/tests/UnaPrueba.php',
+            "<?php\ndeclare(strict_types=1);\nuse PHPUnit\\Framework\\TestCase;\n"
+            . "final class UnaPrueba extends TestCase { public function testRealCase(): void { self::assertTrue(true); } }\n",
+        );
+
+        $real = new TestHandler($this->roots());
+
+        // Single-fault negative control: filter matching zero tests fails closed instead of reporting ok=true.
+        $empty = $real->handle(['path' => 'tests/UnaPrueba.php', 'filter' => 'NonExistentFilterName']);
+        self::assertFalse($empty['ok'], 'a filter matching zero tests must never report ok=true');
+        self::assertTrue($empty['ran']);
+        self::assertStringContainsString('No tests executed!', $empty['output']);
+
+        // Positive control: filter matching the actual test passes with ok=true and real counts.
+        $matched = $real->handle(['path' => 'tests/UnaPrueba.php', 'filter' => 'testRealCase']);
+        self::assertTrue($matched['ok'], $matched['output']);
+        self::assertSame(1, $matched['tests']);
+        self::assertSame(1, $matched['assertions']);
+    }
 }

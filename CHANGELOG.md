@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.59.9](https://github.com/getmilpa/devtools/compare/v0.59.8...v0.59.9) (2026-12-29)
+
+
+### Bug Fixes
+
+* **devtools:** read trial sources by workspace and refuse operations without a contract ([#259](https://github.com/getmilpa/devtools/issues/259)) ([62a649f](https://github.com/getmilpa/devtools/commit/62a649fd48e574a4512c7e13de58a3ea3a1df3a4))
+
 ## [0.59.8](https://github.com/getmilpa/devtools/compare/v0.59.7...v0.59.8) (2026-12-29)
 
 

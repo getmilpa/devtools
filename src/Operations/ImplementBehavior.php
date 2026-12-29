@@ -9,6 +9,7 @@ namespace Milpa\DevTools\Operations;
 use Milpa\DevTools\Make\GenerationContext;
 use Milpa\DevTools\Make\Generators\OperationGenerator;
 use Milpa\DevTools\Make\Generators\TestGenerator;
+use Milpa\DevTools\Make\PlannedFile;
 
 /** Exercise only the class's own test and preserve the selector identity for a failed judgment.
  *
@@ -16,14 +17,39 @@ use Milpa\DevTools\Make\Generators\TestGenerator;
  */
 final class ImplementBehavior
 {
+    /** Snapshot the untouched `make test` placeholder before publishing a subject candidate. */
+    public static function expectedStub(ImplementStaging $target): ?PlannedFile
+    {
+        if (str_starts_with($target->relative, 'tests/')) {
+            return null;
+        }
+        $test = self::testFor($target->root, $target->plugin, $target->class);
+        if ($test === null) {
+            return null;
+        }
+
+        return (new TestGenerator())
+            ->generate(new GenerationContext($target->plugin, basename($test, '.php'), [], $target->root))
+            ->files[0] ?? null;
+    }
+
     /** An unavailable judge is declared explicitly. A failed test retains its own evidence.
      * @return string|array<string,mixed>
      */
-    public static function judge(ImplementStaging $target, ?string $runner, string $content): string|array
+    public static function judge(ImplementStaging $target, ?string $runner, string $content, ?PlannedFile $expectedStub = null): string|array
     {
         $test = self::testFor($target->root, $target->plugin, $target->class);
         if ($test === null) {
             return '; behavior unjudged — no test declares what this class must do';
+        }
+        $judge = basename($test, '.php');
+        // An untouched `make test` stub always calls self::fail(testDeclareWhatItMustDo). Blocking
+        // the subject behind it while PHPStan blocks implementing the test before the subject's
+        // methods exist deadlocks both orders (greenhouse 0648/0661). The stub stays red for `test`
+        // and CI; once ANY byte of the test changes, the hard behavioral gate runs as always.
+        $plan = $expectedStub ?? self::expectedStub($target);
+        if ($plan !== null && TestGenerator::warning($plan, $test) !== null) {
+            return '; behavior unjudged — ' . $judge . ' is still the untouched placeholder testDeclareWhatItMustDo; replace it with behavioral assertions and run `test` before delivery';
         }
         $runner ??= self::defaultBehaviorRunner($target->root);
         if ($runner === null) {
@@ -33,22 +59,17 @@ final class ImplementBehavior
         $selector = hash_file('sha256', $test);
         exec($runner . ' ' . escapeshellarg($test) . ' 2>&1', $lines, $exit);
         if ($exit === 0) {
-            return ', behavior (' . basename($test, '.php') . ' green)';
+            return ', behavior (' . $judge . ' green)';
         }
         // A red judge can name an unfilled collaborator. Surface the specific scaffolds
         // alongside the verdict, without treating a missing count as diagnostic credit (1156).
         $scaffolds = self::scaffoldsNamedBy($target->root, $target->plugin, $target->class, (string) file_get_contents($test));
         $verdict = implode("\n", $lines);
-        $judge = basename($test, '.php');
-        $warning = str_contains($verdict, 'testDeclareWhatItMustDo')
-            ? TestGenerator::warning((new TestGenerator())->generate(new GenerationContext($target->plugin, $judge, [], $target->root))->files[0], $test)
-            : null;
         return [
             'phase' => 'behavior',
             'error' => 'refused: the class\'s own test judges this behavior red — ' . $judge . " said:\n"
                 . self::behaviorExcerpt($lines)
-                . self::overScaffolds($target->plugin, $target->class, $judge, $scaffolds)
-                . ($warning === null ? '' : "\n" . $warning['message']),
+                . self::overScaffolds($target->plugin, $target->class, $judge, $scaffolds),
             'judged' => $judged,
             'stable' => $judged === hash('sha256', $content) && $selector === hash_file('sha256', $test),
             'selector' => ['selector' => substr($test, strlen($target->root) + 1), 'selector_sha256' => $selector],

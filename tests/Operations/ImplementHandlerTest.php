@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\DevTools\Tests\Operations;
 
 use Milpa\DevTools\Make\GenerationContext;
+use Milpa\DevTools\Make\Generators\OperationGenerator;
 use Milpa\DevTools\Make\Generators\TestGenerator;
 use Milpa\DevTools\Operations\ImplementHandler;
 use Milpa\DevTools\Support\RootResolver;
@@ -1017,7 +1018,7 @@ final class ImplementHandlerTest extends TestCase
 
     /**
      * A deep stack trace (such as `TestApp::boot()` failing during plugin boot) must NEVER push the
-     * exception message or the `testDeclareWhatItMustDo` placeholder hint out of the refusal excerpt.
+     * exception message or summary counts out of the refusal excerpt, nor mislabel a replaced judge.
      */
     public function testDeepBehaviorStackTracePreservesTheErrorWithoutMislabelingAReplacedJudge(): void
     {
@@ -1063,11 +1064,105 @@ final class ImplementHandlerTest extends TestCase
         self::assertFalse($result['ok']);
         self::assertStringContainsString('Service "Milpa\\Jobs\\JobStoreInterface" is not registered', $result['error']);
         self::assertStringNotContainsString('untouched placeholder', $result['error']);
-        $plan = (new TestGenerator())->generate(new GenerationContext('Demo', 'GreeterServiceTest', [], $this->raiz))->files[0];
-        file_put_contents($this->raiz . '/' . $plan->path, $plan->contents);
-        $red = $handler->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'content' => $this->contenidoValido()]);
-        self::assertFalse($red['ok']);
-        self::assertStringContainsString('untouched placeholder testDeclareWhatItMustDo', $red['error']);
         self::assertStringContainsString('Tests: 1, Assertions: 0, Errors: 1.', $result['error']);
+    }
+
+    /**
+     * An untouched byte-identical `make test` placeholder must not deadlock landing the subject
+     * first (including Operations whose constructor/run signature changes on landing), while
+     * real PHPUnit stays red on the placeholder and ANY single-fault alteration restores the hard
+     * gate with byte-for-byte rollback.
+     */
+    public function testUntouchedPlaceholderStubUnblocksSubjectLandingWhilePreservingHardGateOnAnyEdit(): void
+    {
+        $this->conJuezConductual();
+        $handler = $this->handlerConJuez();
+        $subjectPath = $this->raiz . '/src/Plugins/Demo/Services/GreeterService.php';
+        $testPath = $this->raiz . '/tests/Plugins/Demo/GreeterServiceTest.php';
+
+        $plan = (new TestGenerator())->generate(new GenerationContext('Demo', 'GreeterServiceTest', [], $this->raiz))->files[0];
+        file_put_contents($testPath, $plan->contents);
+
+        // Positive control 1 (generic service): untouched stub lands body with explicit unjudged verdict.
+        $unjudged = $handler->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'content' => $this->contenidoValido()]);
+        self::assertTrue($unjudged['ok'], $unjudged['error'] ?? '');
+        self::assertStringContainsString('behavior unjudged', (string) ($unjudged['verified'] ?? ''));
+        self::assertStringContainsString('untouched placeholder testDeclareWhatItMustDo', (string) ($unjudged['verified'] ?? ''));
+        self::assertStringContainsString("return 'hola ' . \$name;", (string) file_get_contents($subjectPath));
+
+        // Real PHPUnit red control: running PHPUnit directly on the untouched stub STILL fails red.
+        exec($this->raiz . '/juez.sh ' . escapeshellarg($testPath), $phpunitOut, $phpunitExit);
+        self::assertNotSame(0, $phpunitExit, 'untouched placeholder must remain red in real PHPUnit');
+        self::assertStringContainsString('testDeclareWhatItMustDo', implode("\n", $phpunitOut));
+
+        // Single-fault negative controls: every alteration restores the hard behavioral gate AND rolls back.
+        $prior = $this->cascaron();
+        $alteredCandidate = $this->contenidoValido();
+        $mutants = [
+            '1-byte trailing newline' => $plan->contents . "\n",
+            'edited self::fail message' => str_replace('this judge does not judge anything yet', 'edited placeholder', $plan->contents),
+            'CRLF line endings' => str_replace("\n", "\r\n", $plan->contents),
+            'empty file' => '',
+        ];
+        foreach ($mutants as $label => $mutatedTest) {
+            self::assertNotSame($plan->contents, $mutatedTest, "mutant must differ from untouched stub: {$label}");
+            file_put_contents($subjectPath, $prior);
+            file_put_contents($testPath, $mutatedTest);
+            $refused = $handler->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'content' => $alteredCandidate]);
+            self::assertFalse($refused['ok'], "negative control failed to refuse: {$label}");
+            self::assertSame($prior, file_get_contents($subjectPath), "rollback failed on: {$label}");
+        }
+
+        // Symlink negative control: symlink pointing to an untouched stub must fail closed and roll back.
+        file_put_contents($subjectPath, $prior);
+        $externalStub = $this->raiz . '/untouched-copy.php';
+        file_put_contents($externalStub, $plan->contents);
+        unlink($testPath);
+        symlink($externalStub, $testPath);
+        $symlinkRefused = $handler->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'content' => $alteredCandidate]);
+        self::assertFalse($symlinkRefused['ok'], 'symlinked test stub must fail closed');
+        self::assertSame($prior, file_get_contents($subjectPath), 'rollback failed on symlinked stub');
+        unlink($testPath);
+
+        // Post-replacement control: real assertions refuse a fake body (with rollback) and pass an honest body.
+        file_put_contents(
+            $testPath,
+            "<?php\n\ndeclare(strict_types=1);\n\nuse PHPUnit\\Framework\\TestCase;\n\n"
+            . "final class GreeterServiceTest extends TestCase\n{\n"
+            . "    public function testGreetGreetsForReal(): void\n    {\n"
+            . "        \$g = new App\\Plugins\\Demo\\Services\\GreeterService();\n"
+            . "        self::assertSame('hola rod', \$g->greet('rod'));\n    }\n}\n",
+        );
+        file_put_contents($subjectPath, $prior);
+        $fakeBody = "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\Demo\\Services;\n\n"
+            . "final class GreeterService\n{\n    public function greet(string \$name): string\n    {\n        return 'fake';\n    }\n}\n";
+        $fakeRefused = $handler->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'content' => $fakeBody]);
+        self::assertFalse($fakeRefused['ok'], 'replaced behavioral judge must reject a fake body');
+        self::assertSame($prior, file_get_contents($subjectPath));
+
+        $honestLanded = $handler->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'content' => $this->contenidoValido()]);
+        self::assertTrue($honestLanded['ok'], $honestLanded['error'] ?? '');
+        self::assertStringContainsString('GreeterServiceTest green', (string) ($honestLanded['verified'] ?? ''));
+
+        // Positive control 2 (Operation whose __construct signature changes on landing): expected stub
+        // is captured BEFORE publishing the candidate, so expanding __construct does not re-deadlock.
+        $opPlan = (new OperationGenerator())->generate(new GenerationContext('Demo', 'CreateOrder', ['fields' => 'title:string'], $this->raiz))->files[0];
+        $opPath = str_starts_with($opPlan->path, '/') ? $opPlan->path : $this->raiz . '/' . $opPlan->path;
+        mkdir(\dirname($opPath), 0o775, true);
+        file_put_contents($opPath, $opPlan->contents);
+        $opTestPlan = (new TestGenerator())->generate(new GenerationContext('Demo', 'CreateOrderTest', [], $this->raiz))->files[0];
+        $opTestPath = str_starts_with($opTestPlan->path, '/') ? $opTestPlan->path : $this->raiz . '/' . $opTestPlan->path;
+        file_put_contents($opTestPath, $opTestPlan->contents);
+
+        $expandedOp = str_replace(
+            'public readonly string $title,',
+            "public readonly string \$title,\n        public readonly string \$currency = 'USD',",
+            $opPlan->contents,
+        );
+        self::assertNotSame($opPlan->contents, $expandedOp);
+        $opLanded = $handler->handle(['plugin' => 'Demo', 'class' => 'Operations\\CreateOrder', 'content' => $expandedOp]);
+        self::assertTrue($opLanded['ok'], $opLanded['error'] ?? '');
+        self::assertStringContainsString('behavior unjudged', (string) ($opLanded['verified'] ?? ''));
+        self::assertStringContainsString("currency = 'USD'", (string) file_get_contents($opPath));
     }
 }

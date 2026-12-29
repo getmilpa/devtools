@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.59.8](https://github.com/getmilpa/devtools/compare/v0.59.7...v0.59.8) (2026-12-29)
+
+
+### Bug Fixes
+
+* **implement:** raise the inline ceiling to 32 KiB and flag unwired constructors ([#257](https://github.com/getmilpa/devtools/issues/257)) ([5d0fd19](https://github.com/getmilpa/devtools/commit/5d0fd199eb8284fcc84b67b5ea4ea267e6eb35d0))
+
 ## [0.59.7](https://github.com/getmilpa/devtools/compare/v0.59.6...v0.59.7) (2026-12-29)
 
 

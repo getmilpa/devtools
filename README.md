@@ -162,6 +162,12 @@ Incomplete reports, foreign files, internal errors, timeouts and changed subject
 The default analyzer separates JSON stdout from stderr notes; older injected raw analyzers still
 reject and restore, but cannot supply this structured witness.
 
+An operation whose declaration has no contract — a collaborator typed in the constructor, neither `#[Reads]` nor
+`#[Mutates]`, an input handed to `run()` — is refused with the sentence `milpa/command` says it in, whether or not a
+plugin lists it yet: a house that lists it does not boot. The receipt has the same phase, with one finding identified
+as `milpa.operationDeclaration`. When another operation is what keeps the house down, one that is sound by itself
+still lands and its answer names the other, so two broken declarations can be mended one at a time.
+
 The static result retains messages, identifiers and lines. Its fingerprint uses the sorted unique
 message/identifier pairs, ignoring lines and duplicate occurrences; local app-root prefixes are
 removed from messages. Thus a comment that only shifts line numbers does not create new information.
@@ -260,6 +266,11 @@ coa make crud Inventario Producto --fields=sku:string,existencia:int --sign
 so both names are the same value. Everything else is optional and per-kind: `--fields`, `--route`,
 `--methods`, `--table`, `--provides`, `--requires`, `--interface`, `--needs`, `--tool-name`,
 `--description`, `--operation`, `--flavor`, `--dsn`, `--public-reads`.
+
+The `--fields` of an `operation` are its input: `string`, `text`, `int`, `bigint`, `bool`, `float`, `decimal`, `date`,
+`datetime`, `timestamp` and `uuid`, with `?` for an optional one and `name:type=value` for a default. `string:120`,
+`decimal:10` and `decimal:10,2` are read as they are for an entity. The input contract holds the PHP type only — a date
+arrives as text — so the answer lists the lengths, precisions and forms that `run()` has to check.
 
 `what=form` writes a public form that works as written, with `milpa/forms` and `milpa/web-security` installed: the page
 with its CSRF protection, the entity it keeps, and one operation the page, the terminal and MCP all run.
@@ -513,5 +524,13 @@ php bin/coa source:page --path=src/App.php --max_chars=6144 --cursor=PREVIOUS_NE
 ```
 
 MCP exposes `source_page` with the same inputs. Pass `next_cursor` unchanged; `null` means complete. Inside the model loop, the transport supplies the budget. Outside it, specify `max_chars` (integer, at least 256). An explicit value can only tighten a transport budget. Very small budgets may fail because metadata and one character cannot fit. The bound covers the handler's JSON result, not outer CLI/MCP envelopes.
+
+`source:read` and `source:page` take an optional `workspace`, the id of an open trial as `sandbox:list` gives it. `path` is then a file of that trial's copy, spelled as the house spells it, and the answer's `path` is its whole name in the house, which either call takes back:
+
+```sh
+php bin/coa source:read --workspace=w0123456789abcdef --path=src/Plugins/Ledger/Ledger.php --json
+```
+
+It opens nothing that `var/trials/<workspace>/copy/<path>` did not: the secrets and the state of the copy, and those of the house, stay withheld. An id that is not one, a copy reached through a link, an absolute path, `..` and a link that leaves the copy are refused.
 
 The cursor identifies canonical relative path, whole-file SHA-256 and a UTF-8 byte boundary. Changed files and cross-file cursors fail; restart without a cursor after a content change. Paths resolve through the same realpath boundary as `source:read`, including symlinks. A cursor carries no permission and is not an authenticated token. Each page rereads the whole file: this API does not provide streaming memory bounds or a snapshot across concurrent file writes. Native progress policy can still stop long diagnostic sequences.

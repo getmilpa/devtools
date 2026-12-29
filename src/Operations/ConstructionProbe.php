@@ -31,7 +31,8 @@ use Milpa\DevTools\Make\ControllerDependencies;
  * Only a class some route names is built: the house builds nothing else by name, and a judge that
  * constructs what nothing constructs invents the use. A house that does not boot is left UNJUDGED and
  * says so — the boot witness refuses a broken boot at the promotion (0512/0515); a second judge of the
- * same fact would be a second authority.
+ * same fact would be a second authority. One reason is not left to it: a declaration no contract can be
+ * derived from is known from the class alone, and is said here in the words of `milpa/command`.
  */
 final class ConstructionProbe
 {
@@ -63,7 +64,10 @@ final class ConstructionProbe
      * name, whether the entry that lists it handed `run()` everything it works through, and — when it did not —
      * each type it could not hand with what the house answered.
      *
-     * @return array{unjudged?: string, routes?: list<string>, built?: bool, error?: string, unresolvable?: list<array{parameter: string, type: string}>, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string}>}}
+     * `declaration` is there, alone, when the contract of a declared operation cannot be derived — of this class, or
+     * of one that keeps the house down while this class is not itself a sound operation: the contract's own sentence.
+     *
+     * @return array{unjudged?: string, declaration?: string, routes?: list<string>, built?: bool, error?: string, unresolvable?: list<array{parameter: string, type: string}>, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string}>}}
      */
     public function probe(string $root, string $class): array
     {
@@ -78,6 +82,9 @@ final class ConstructionProbe
         $answer = json_decode(implode("\n", $lines), true);
         if (!\is_array($answer)) {
             return ['unjudged' => 'the house gave no answer when booted (exit ' . $exit . ')'];
+        }
+        if (($answer['declaration_error'] ?? false) === true && ($answer['elsewhere'] ?? null) === false && \is_string($answer['reason'] ?? null)) {
+            return ['declaration' => $answer['reason']];
         }
         if (($answer['booted'] ?? false) !== true) {
             return ['unjudged' => 'the house did not boot: ' . (\is_string($answer['reason'] ?? null) ? $answer['reason'] : 'no reason given')];

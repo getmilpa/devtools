@@ -15,8 +15,9 @@ declare(strict_types=1);
 /*
  * Boots the house at argv[1] the way its front controller does and asks its container for the class in
  * argv[2] — but only when a route of that house names the class as its controller, because that is the
- * only way the house ever builds it (`ContainerHandlerResolver` → `$container->get()`). One JSON object on
- * STDOUT is the whole answer; whatever the house prints while booting is held and discarded.
+ * only way the house ever builds it (`ContainerHandlerResolver` → `$container->get()`). Of a class that declares
+ * itself an operation it derives the contract, listed by a plugin or not. One JSON object on STDOUT is the whole
+ * answer; whatever the house prints while booting is held and discarded.
  *
  * Run as a child of {@see \Milpa\DevTools\Operations\ConstructionProbe}: a boot that fatals must kill this
  * process, never the operation that asked (greenhouse decisions/0541).
@@ -40,6 +41,7 @@ $phase = 'boot';
 $failed = static function () use ($say, &$phase): never {
     $reason = match ($phase) {
         'surface' => 'route and command inspection failed',
+        'declaration' => 'operation declaration inspection failed',
         'collaborators' => 'operation collaborator inspection failed',
         'construction' => 'controller construction failed',
         default => 'house boot failed',
@@ -52,6 +54,25 @@ register_shutdown_function(static function () use ($failed): void {
         $failed();
     }
 });
+
+// ONE MESSAGE IS PUBLIC: the one the contract of a declared operation writes, out of class, parameter and type names.
+// The class of the exception is not enough to know it by — an app can throw the same one with anything inside — so it
+// is known by the file that threw it.
+$contractSays = static fn (\Throwable $error): ?string => $error instanceof \Milpa\Command\Declaration\DeclarationException
+    && $error->getFile() === (new \ReflectionClass(\Milpa\Command\Declaration\DeclaredOperation::class))->getFileName()
+        ? $error->getMessage() : null;
+$isOperation = static function () use ($class): bool {
+    try {
+        return $class !== '' && class_exists($class) && class_exists(\Milpa\Command\Declaration\DeclaredOperation::class)
+            && (new \ReflectionClass($class))->getAttributes(\Milpa\Command\Declaration\Operation::class) !== [];
+    } catch (\Throwable) {
+        return false;
+    }
+};
+// Deriving asks for no collaborator: that there is a way to ask is all the contract wants to know here.
+$derive = static function () use ($class, &$boot): void {
+    \Milpa\Command\Declaration\DeclaredOperation::from($class, static fn (string $type): object => $boot['container']->get($type));
+};
 
 ini_set('display_errors', 'stderr');
 ob_start();
@@ -83,8 +104,23 @@ try {
         'container' => $boot['container'],
     ]);
     $boot['container']->registerService(\Milpa\Runtime\Kernel::class, $kernel);
-} catch (\Throwable) {
-    $failed();
+} catch (\Throwable $error) {
+    $said = $contractSays($error);
+    if ($said === null) {
+        $failed();
+    }
+    // A house stops at its first broken declaration, which need not be that of the class asked about. When that class
+    // is an operation whose own contract holds, and what stopped the house does not name it, the defect is elsewhere.
+    $elsewhere = false;
+    if ($isOperation()) {
+        try {
+            $derive();
+            $elsewhere = preg_match('/(?<![\w\\\\])' . preg_quote($class, '/') . '(?![\w\\\\])/', $said) !== 1;
+        } catch (\Throwable $own) {
+            $said = $contractSays($own) ?? $said;
+        }
+    }
+    $say(['booted' => false, 'reason' => $said, 'declaration_error' => true, 'elsewhere' => $elsewhere]);
 }
 
 // WITH NO CLASS TO BUILD, THE HOUSE IS ASKED FOR ITS WHOLE ROUTE TABLE (greenhouse decisions/0567, slice BV-2):
@@ -112,6 +148,20 @@ if ($class === '') {
         ]);
     } catch (\Throwable) {
         $failed();
+    }
+}
+
+// A DECLARED OPERATION NO PLUGIN LISTS YET has been derived by nobody: the first house that listed it would not boot.
+$phase = 'declaration';
+if ($isOperation()) {
+    try {
+        $derive();
+    } catch (\Throwable $error) {
+        $said = $contractSays($error);
+        if ($said === null) {
+            $failed();
+        }
+        $say(['booted' => true, 'reason' => $said, 'declaration_error' => true, 'elsewhere' => false]);
     }
 }
 

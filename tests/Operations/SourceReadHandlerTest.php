@@ -446,7 +446,8 @@ final class SourceReadHandlerTest extends TestCase
             [
                 'ok' => false,
                 'error' => "file not found in {$this->root}: {$path} (if it exists only in an unpromoted trial "
-                    . "workspace, check sandbox:list and read var/trials/<workspace>/copy/{$expected})",
+                    . "workspace, check sandbox:list and pass its id as workspace with path={$expected}, or read "
+                    . "var/trials/<workspace>/copy/{$expected} without it)",
             ],
             $result,
         );

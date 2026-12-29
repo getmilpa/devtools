@@ -176,16 +176,23 @@ and judged digests differ. Inline calls and `mode=finish` use this same gate. Mi
 remain `null`; a timeout or an unexecuted suite is not an executed diagnostic. This receipt
 never grants permission, publishes a rejected body, or claims positive verification.
 
-`implement` accepts at most **8192 bytes (8 KiB)** of decoded `content` per call.
-Larger files use `mode=start`, then `mode=append` with sections of at most 8192 bytes,
+`implement` accepts at most **32768 bytes (32 KiB)** of decoded `content` per call.
+Larger files use `mode=start`, then `mode=append` with sections of at most 32768 bytes,
 and `mode=finish` without content. Sections stay in a staging sibling until `finish`
 passes the same syntax, linkage and behavioral checks as a complete-file call.
-For current-file `edit`, the same 8192-byte ceiling counts all `find` and `replace`
+For current-file `edit`, the same 32768-byte ceiling counts all `find` and `replace`
 strings together. The existing file may be larger: its patched result passes the
 same syntax, linkage and behavioral gate without re-entering the inline-input path.
 This does not consume or alter an existing multipart staging file. Malformed pairs,
 missing or ambiguous matches and oversized patch input refuse without changing the
 current file. The inline, start and append limits remain unchanged.
+
+A landed service or controller can require constructor arguments that its plugin does not
+pass yet: `make` registers the scaffold as `new Ledger()`. When `src/Plugins/<Plugin>/<Plugin>.php`
+still builds the class with no arguments, the successful result also carries `wiring_warning`, with
+the line and the required parameters, and `next`, which asks for an `edit` of that call before `make`
+or `test`. The notice never refuses a landing. Both files are read as tokens and never run, so an
+inherited constructor or a plugin file that does not parse is not reported.
 
 To repair an assembled staging file, call `implement` with `mode=amend`, the same
 `plugin` and `class`, its current `expected_sha256`, and an `edits` list of exact
@@ -193,7 +200,7 @@ To repair an assembled staging file, call `implement` with `mode=amend`, the sam
 `{start_line, end_line, replace}` ranges. Each find or anchor must occur exactly
 once, in order. Line ranges are 1-based and inclusive in the content produced by
 preceding edits; replacement bytes are verbatim. All transmitted edit values
-together are limited to 8192 bytes; `content` is forbidden in this mode. Start,
+together are limited to 32768 bytes; `content` is forbidden in this mode. Start,
 append and amend return the staging path and SHA-256. A stale hash,
 missing or ambiguous match, or linked staging path refuses without changing it.
 Amend replaces only the unverified staging sibling, never the live PHP class.
@@ -208,7 +215,7 @@ An anchored amendment uses `{before, after, replace}`. Both anchors must each oc
 exactly once and in that order; they remain in staging while only the bytes between
 them are replaced. This keeps a large current block out of the tool call while still
 binding the mutation to its staging hash, two unambiguous boundaries and the same
-8192-byte transmitted-input ceiling. A line-range amendment avoids quoting either
+32768-byte transmitted-input ceiling. A line-range amendment avoids quoting either
 the old block or its boundaries while the staging hash still binds the complete
 input. Exact, anchored and line-range edits may be ordered together.
 

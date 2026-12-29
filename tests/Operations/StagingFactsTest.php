@@ -107,7 +107,6 @@ final class StagingFactsTest extends TestCase
             self::assertSame($mode, $result['phase']);
             self::assertTrue($result['staged']);
             self::assertFalse($result['verified']);
-            self::assertSame(8192, $result['max_inline_bytes']);
             self::assertSame(ImplementHandler::MAX_INLINE_BYTES, $result['max_inline_bytes']);
             self::assertSame(self::LIVE, file_get_contents($file));
             self::assertSame(hash_file('sha256', $result['staging']), $result['sha256']);

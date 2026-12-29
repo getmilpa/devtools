@@ -461,7 +461,7 @@ final class ImplementHandlerTest extends TestCase
     public function testAnOversizedSingleShotIsRefusedBeforeAnyWriteTeachingTheParts(): void
     {
         $antes = (string) file_get_contents($this->archivo());
-        $grande = $this->padded($this->contenidoValido(), 8193);
+        $grande = $this->padded($this->contenidoValido(), ImplementHandler::MAX_INLINE_BYTES + 1);
 
         $r = $this->implement($grande);
 
@@ -488,7 +488,7 @@ final class ImplementHandlerTest extends TestCase
     }
 
     /** Pad valid PHP with a multibyte comment to an exact byte length. */
-    private function padded(string $content, int $bytes = 8192): string
+    private function padded(string $content, int $bytes = ImplementHandler::MAX_INLINE_BYTES): string
     {
         $content .= "\n// límite á ";
 
@@ -498,10 +498,10 @@ final class ImplementHandlerTest extends TestCase
     /** Boundary counts bytes, includes the exact cap, and preserves staged work on refusal. */
     public function testInlineByteBoundaryAcrossCompleteAndPartialWrites(): void
     {
-        self::assertSame(8192, ImplementHandler::MAX_INLINE_BYTES);
+        self::assertSame(32768, ImplementHandler::MAX_INLINE_BYTES);
         self::assertSame(ImplementHandler::MAX_INLINE_BYTES, ImplementHandler::MAX_INLINE_CHARS);
         $content = $this->padded($this->contenidoValido());
-        self::assertLessThan(8192, mb_strlen($content, 'UTF-8'));
+        self::assertLessThan(ImplementHandler::MAX_INLINE_BYTES, mb_strlen($content, 'UTF-8'));
         $before = (string) file_get_contents($this->archivo());
         foreach ([null, 'start', 'append'] as $mode) {
             file_put_contents($this->archivo(), $before);
@@ -518,7 +518,7 @@ final class ImplementHandlerTest extends TestCase
             if ($mode === null) {
                 self::assertSame('replaced', $r['staging_cleanup']['action']);
                 self::assertFileDoesNotExist($this->staging());
-                // Re-arm the same guarded replacement to prove that 8193 bytes preserve both files.
+                // Re-arm the same guarded replacement to prove that one byte over the cap preserves both files.
                 file_put_contents($this->staging(), 'previous stage');
             }
             $stage = (string) file_get_contents($this->staging());
@@ -530,7 +530,7 @@ final class ImplementHandlerTest extends TestCase
             $live = (string) file_get_contents($this->archivo());
             $r = $this->handler()->handle([...$input, 'content' => $content . 'x']);
             self::assertFalse($r['ok']);
-            self::assertStringContainsString('8193 bytes', $r['error']);
+            self::assertStringContainsString(ImplementHandler::MAX_INLINE_BYTES + 1 . ' bytes', $r['error']);
             self::assertStringNotContainsString('JSON', $r['error']);
             self::assertSame($live, file_get_contents($this->archivo()));
             self::assertSame($stage, file_get_contents($this->staging()));

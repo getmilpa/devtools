@@ -37,7 +37,7 @@ final class PhpUnitRun
             $filter = is_string($input['filter'] ?? null) ? trim($input['filter']) : '';
             $timeout = is_int($input['timeout'] ?? null) ? $input['timeout'] : 300;
             $command = [
-                PHP_BINARY, $root . '/vendor/bin/phpunit', '--colors=never', '--do-not-cache-result', '--cache-directory', $cache,
+                PHP_BINARY, $root . '/vendor/bin/phpunit', '--colors=never', '--do-not-cache-result', '--fail-on-empty-test-suite', '--cache-directory', $cache,
                 ...($junit === null ? [] : ['--log-junit', $junit]),
                 ...($filter === '' ? [] : ['--filter', $filter]),
                 ...($path === null ? [] : [$path]),

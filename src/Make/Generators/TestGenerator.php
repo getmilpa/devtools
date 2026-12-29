@@ -28,8 +28,10 @@ use Milpa\DevTools\Support\ComposerAutoload;
  * The landing gate runs this judge whenever its subject lands (`implement`/`edit`). A scaffold that
  * passed vacuously — an empty method, a `markTestIncomplete` — would GREEN-LIGHT every body the
  * moment the file exists: a judge that judges nothing, wearing a verdict. So the scaffold's one
- * test is `self::fail(...)` with instructions: until somebody declares what the class must DO, no
- * body lands past it. The red is not a defect — it is TDD's starting position, made unskippable.
+ * test is `self::fail(...)` with instructions: it stays red for `test` and CI until somebody
+ * declares what the class must DO. While the generated placeholder is still byte-for-byte untouched,
+ * landing the subject reports `behavior unjudged` instead of deadlocking against PHPStan level 6;
+ * any edit to the test restores the hard behavioral landing gate.
  *
  * The judge itself lands through the SAME gate (implement reaches `tests/Plugins/`), and the gate
  * knows a judge never judges itself — otherwise this red would be unlandable.

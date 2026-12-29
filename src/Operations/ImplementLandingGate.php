@@ -6,6 +6,8 @@ declare(strict_types=1);
 
 namespace Milpa\DevTools\Operations;
 
+use Milpa\DevTools\Make\PlannedFile;
+
 /**
  * The one judge for inline content, a finished assembly and a current-file edit.
  * Syntax is checked off the boot path. Linkage, construction and behavior need
@@ -53,12 +55,13 @@ final readonly class ImplementLandingGate
         if (!str_ends_with($content, "\n") && preg_match('/\}\s*\z/', $content) === 1) {
             $content .= "\n";
         }
+        $expectedStub = ImplementBehavior::expectedStub($this->target);
         if (!$step->publish($content)) {
             return $step->abort("verified clean but could not write {$this->target->relative} safely");
         }
         $fqcn = $expected . '\\' . $class;
         try {
-            $verdict = $this->judge($fqcn, $content);
+            $verdict = $this->judge($fqcn, $content, $expectedStub);
         } catch (\Throwable $error) {
             return $step->abort('verification failed: ' . $error->getMessage());
         }
@@ -135,7 +138,7 @@ final readonly class ImplementLandingGate
      *
      * @return string|array<string,mixed>
      */
-    private function judge(string $fqcn, string $content): string|array
+    private function judge(string $fqcn, string $content, ?PlannedFile $expectedStub = null): string|array
     {
         $analyzer = $this->analyzer ?? $this->defaultAnalyzer($this->target->root);
         $static = $analyzer === null ? null : $this->analyze($analyzer);
@@ -151,7 +154,7 @@ final readonly class ImplementLandingGate
         if (is_array($construction)) {
             return $construction;
         }
-        $behavior = ImplementBehavior::judge($this->target, $this->behaviorRunner, $content);
+        $behavior = ImplementBehavior::judge($this->target, $this->behaviorRunner, $content, $expectedStub);
         return is_string($behavior) ? $verified . $construction . $behavior : $behavior;
     }
 

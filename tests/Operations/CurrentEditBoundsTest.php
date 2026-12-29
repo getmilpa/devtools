@@ -24,7 +24,7 @@ final class CurrentEditBoundsTest extends TestCase
         mkdir($this->root . '/src/Plugins/Demo/Services', 0o775, true);
         $this->file = $this->root . '/src/Plugins/Demo/Services/LargeService.php';
         $this->original = "<?php\ndeclare(strict_types=1);\nnamespace App\\Plugins\\Demo\\Services;\n"
-            . '/* ' . str_repeat('retained ', 1300) . " */\n"
+            . '/* ' . str_repeat('retained ', intdiv(ImplementHandler::MAX_INLINE_BYTES, 9) + 1) . " */\n"
             . "final class LargeService { public function greet(): string { return 'hello'; } }\n";
         file_put_contents($this->file, $this->original);
         file_put_contents($this->file . ImplementHandler::STAGING_SUFFIX, 'unrelated unfinished assembly');
@@ -62,8 +62,8 @@ final class CurrentEditBoundsTest extends TestCase
 
     public function testExactByteBudgetAllowsUtf8AndOneAdditionalByteRefuses(): void
     {
-        $replacement = str_repeat('é', 4093) . 'x';
-        self::assertSame(8192, strlen('hello') + strlen($replacement));
+        $replacement = str_repeat('é', intdiv(ImplementHandler::MAX_INLINE_BYTES, 2) - 3) . 'x';
+        self::assertSame(ImplementHandler::MAX_INLINE_BYTES, strlen('hello') + strlen($replacement));
         $tooLarge = $this->edit([['find' => 'hello', 'replace' => $replacement . 'y']]);
         self::assertFalse($tooLarge['ok']);
         self::assertStringContainsString('MAX_INLINE_BYTES', $tooLarge['error']);
@@ -75,9 +75,10 @@ final class CurrentEditBoundsTest extends TestCase
 
     public function testBudgetCountsFindAndReplaceAcrossAllPairs(): void
     {
+        $half = intdiv(ImplementHandler::MAX_INLINE_BYTES, 2);
         $result = $this->edit([
-            ['find' => 'hello', 'replace' => str_repeat('a', 4089)],
-            ['find' => 'LargeService', 'replace' => str_repeat('b', 4089)],
+            ['find' => 'hello', 'replace' => str_repeat('a', $half - 7)],
+            ['find' => 'LargeService', 'replace' => str_repeat('b', $half - 7)],
         ]);
         self::assertFalse($result['ok']);
         self::assertStringContainsString('total find + replace', $result['error']);

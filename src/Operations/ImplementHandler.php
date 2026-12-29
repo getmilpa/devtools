@@ -65,9 +65,11 @@ use Milpa\DevTools\Support\RootResolver;
  *
  * Historical truncated tool calls led to a 4,000-byte ceiling. That cannot repair a transport
  * which has already decoded the arguments: greenhouse 0763 received a complete 7,854-byte body
- * which the ceiling refused before any code judge could inspect it. Bound accepted content at
- * 8 KiB, measured in bytes, and let the SAME syntax, linkage and behavior gates decide whether
- * a complete body can land. Transport truncation remains a gateway failure, not a size diagnosis.
+ * which the ceiling refused before any code judge could inspect it. The 8 KiB that followed did the
+ * same to complete bodies of 8,845, 11,661 and 13,270 bytes in real sessions, and each refusal cost
+ * the whole generation. Bound accepted content at 32 KiB, measured in bytes, and let the SAME
+ * syntax, linkage and behavior gates decide whether a complete body can land. Transport truncation
+ * remains a gateway failure, not a size diagnosis.
  *
  * Larger bodies use `mode=start` and `mode=append`, each within the same byte ceiling. These
  * write unverified staging only; `mode=finish` judges the whole assembly through the single-shot
@@ -75,8 +77,8 @@ use Milpa\DevTools\Support\RootResolver;
  */
 final class ImplementHandler
 {
-    /** Maximum bytes of inline content per single-shot, start or append call (8 KiB). */
-    public const MAX_INLINE_BYTES = 8192;
+    /** Maximum bytes of inline content per single-shot, start or append call, and of all edits in one call (32 KiB). */
+    public const MAX_INLINE_BYTES = 32768;
 
     /**
      * Compatibility alias; this ceiling has always counted bytes, not Unicode characters.

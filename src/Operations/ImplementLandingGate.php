@@ -66,7 +66,12 @@ final readonly class ImplementLandingGate
             return $step->abort('verification failed: ' . $error->getMessage());
         }
         return is_string($verdict)
-            ? $step->complete(['ok' => true, 'file' => $this->target->relative, 'class' => $fqcn, 'verified' => $verdict])
+            ? ConstructorWiring::advise(
+                $step->complete(['ok' => true, 'file' => $this->target->relative, 'class' => $fqcn, 'verified' => $verdict]),
+                $this->target,
+                $fqcn,
+                $content,
+            )
             : $this->reject($verdict, $step, $submitted, hash('sha256', $content));
     }
 

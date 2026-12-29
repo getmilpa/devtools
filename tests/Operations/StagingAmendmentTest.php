@@ -137,7 +137,7 @@ final class StagingAmendmentTest extends TestCase
             ['find' => 'absent', 'replace' => 'x']]], 'matches nothing'];
         yield 'content mixed in' => [['content' => 'ignored?'], 'no `content`'];
         yield 'empty content mixed in' => [['content' => ''], 'no `content`'];
-        yield 'oversized multibyte edit' => [['edits' => [['find' => 'first', 'replace' => str_repeat('é', 4094)]]], '8192'];
+        yield 'oversized multibyte edit' => [['edits' => [['find' => 'first', 'replace' => str_repeat('é', intdiv(ImplementHandler::MAX_INLINE_BYTES, 2) - 2)]]], (string) ImplementHandler::MAX_INLINE_BYTES];
         yield 'path-shaped plugin' => [['plugin' => '../Demo'], 'plugin directory'];
         yield 'path-shaped class' => [['class' => '../Demo'], 'class name'];
         yield 'no plugin' => [['plugin' => 'Absent'], 'no plugin'];
@@ -162,8 +162,8 @@ final class StagingAmendmentTest extends TestCase
     public function testExactByteBoundaryAndDeletion(): void
     {
         $args = $this->arguments();
-        $args['edits'] = [['find' => 'first', 'replace' => str_repeat('é', 4093) . 'x']];
-        self::assertSame(8192, strlen($args['edits'][0]['find'] . $args['edits'][0]['replace']));
+        $args['edits'] = [['find' => 'first', 'replace' => str_repeat('é', intdiv(ImplementHandler::MAX_INLINE_BYTES, 2) - 3) . 'x']];
+        self::assertSame(ImplementHandler::MAX_INLINE_BYTES, strlen($args['edits'][0]['find'] . $args['edits'][0]['replace']));
         $result = $this->handler->handle($args);
         self::assertTrue($result['ok'], $result['error'] ?? '');
         $args['expected_sha256'] = $result['sha256'];

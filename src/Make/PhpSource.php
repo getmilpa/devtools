@@ -227,19 +227,64 @@ final readonly class PhpSource
     /** @return array{open: int, close: int}|null */
     private function methodIn(string $name, int $begin, int $end): ?array
     {
+        $at = $this->functionIn($name, $begin, $end);
+        $open = $at === null ? null : $this->find([ord('{'), ord(';')], $at, $end);
+
+        return $open !== null && $this->tokens[$open]->id === ord('{')
+            ? ['open' => $open, 'close' => $this->closing($open)] : null;
+    }
+
+    /** Where a method of this class body is named, whether or not it has a body of its own. */
+    private function functionIn(string $name, int $begin, int $end): ?int
+    {
         for ($i = $begin + 1; $i < $end; ++$i) {
             $token = $this->tokens[$i];
             if ($token->id === ord('{')) {
                 $i = $this->closing($i);
             } elseif ($token->is(T_FUNCTION) && $this->tokens[$i + 1]->is(T_STRING)
                 && strcasecmp($this->tokens[$i + 1]->text, $name) === 0) {
-                $open = $this->find([ord('{'), ord(';')], $i + 1, $end);
-                if ($open !== null && $this->tokens[$open]->id === ord('{')) {
-                    return ['open' => $open, 'close' => $this->closing($open)];
-                }
+                return $i + 1;
             }
         }
 
         return null;
+    }
+
+    /**
+     * The parameters a call of this method cannot leave out: neither a default nor variadic. Empty when the class
+     * does not declare the method here, which says nothing about one it inherits.
+     *
+     * @return list<string>
+     */
+    public function required(string $class, string $method): array
+    {
+        $body = $this->namedClass($class);
+        $at = $body === null ? null : $this->functionIn($method, $body['open'], $body['close']);
+        if ($at === null) {
+            return [];
+        }
+        $names = [];
+        $name = null;
+        // A default, an attribute and a property hook hold commas, variables and equals signs of their own.
+        for ($i = $at + 2, $depth = 1; $depth > 0; ++$i) {
+            $token = $this->tokens[$i];
+            if ($token->is(['(', '[', '{', T_ATTRIBUTE, T_CURLY_OPEN, T_DOLLAR_OPEN_CURLY_BRACES])) {
+                ++$depth;
+            } elseif ($token->is([')', ']', '}'])) {
+                --$depth;
+            }
+            if ($depth === 0 || ($depth === 1 && $token->is(','))) {
+                $names[] = $name;
+                $name = null;
+            } elseif ($depth === 1) {
+                $name = match (true) {
+                    $token->is(T_VARIABLE) => $name ?? $token->text,
+                    $token->is(['=', T_ELLIPSIS]) => '',
+                    default => $name,
+                };
+            }
+        }
+
+        return array_values(array_filter($names));
     }
 }

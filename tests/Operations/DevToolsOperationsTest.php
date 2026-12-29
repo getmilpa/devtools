@@ -17,6 +17,7 @@ namespace Milpa\DevTools\Tests\Operations;
 use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\Mutation;
 use Milpa\DevTools\Operations\DevToolsOperations;
+use Milpa\DevTools\Operations\ImplementHandler;
 use Milpa\DevTools\Operations\MakeHandler;
 use Milpa\DevTools\Operations\ValidateHandler;
 use Milpa\DevTools\Support\RootResolver;
@@ -174,8 +175,8 @@ final class DevToolsOperationsTest extends TestCase
             ],
         ], $schema['properties']['edits']['items']['oneOf']);
         self::assertStringContainsString('parts', $porNombre['implement']->description);
-        self::assertStringContainsString('8192 bytes', $porNombre['implement']->description);
-        self::assertStringContainsString('8192 bytes', $schema['properties']['content']['description']);
+        self::assertStringContainsString(ImplementHandler::MAX_INLINE_BYTES . ' bytes', $porNombre['implement']->description);
+        self::assertStringContainsString(ImplementHandler::MAX_INLINE_BYTES . ' bytes', $schema['properties']['content']['description']);
         self::assertStringNotContainsString('JSON', $porNombre['implement']->description);
         self::assertSame('class', $porNombre['implement']->namedTarget, 'every mode names the class — the intent gate keeps working');
     }

@@ -98,7 +98,9 @@ final class ContractHandler
             return [
                 'ok' => false,
                 'error' => "no artifact «{$name}»" . ($plugin !== '' ? " in plugin «{$plugin}»" : '')
-                    . ' — make it first, or check the name',
+                    . ' — make it first, or check the name'
+                    . ' (if it exists only in an unpromoted trial workspace, check sandbox:list and read'
+                    . ' var/trials/<workspace>/copy/... with source:read or source:page)',
             ];
         }
 

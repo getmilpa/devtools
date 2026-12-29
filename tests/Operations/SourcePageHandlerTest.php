@@ -33,13 +33,7 @@ final class SourcePageHandlerTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (glob($this->root . '/*') as $file) {
-            unlink($file);
-        }
-        if (is_file($this->root . '/.env')) {
-            unlink($this->root . '/.env');
-        }
-        rmdir($this->root);
+        $this->removeDirectory($this->root);
     }
 
     public static function budgets(): iterable
@@ -160,16 +154,357 @@ final class SourcePageHandlerTest extends TestCase
     /**
      * A SECRET HAS ONE PLACE TO LIVE (greenhouse evidence/1161): a page of source does not hand back a file
      * the house keeps a secret in.
+     *
+     * @param string $path the relative path of a secret file inside the house or a trial copy
      */
-    public function testAFileThatHoldsASecretIsNotPaged(): void
+    #[DataProvider('existingSecretFiles')]
+    public function testAFileThatHoldsASecretIsNotPaged(string $path): void
     {
-        file_put_contents($this->root . '/.env', "SECRET=canary\n");
+        $full = $this->root . '/' . $path;
+        @mkdir(\dirname($full), 0o775, true);
+        file_put_contents($full, "SECRET=canary\n");
         $context = new ToolContext(resultBudget: ResultBudget::json(8000));
 
-        $result = $this->handler->handle(['path' => '.env'], null, $context);
+        $result = $this->handler->handle(['path' => $path], null, $context);
 
-        self::assertFalse($result['ok']);
+        self::assertSame(
+            ['ok' => false, 'error' => 'that file is where this house keeps a secret: it is not read'],
+            $result,
+            $path,
+        );
         self::assertArrayNotHasKey('content', $result);
-        self::assertStringNotContainsString('canary', (string) ($result['error'] ?? ''));
+        self::assertStringNotContainsString('canary', (string) $result['error']);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function existingSecretFiles(): iterable
+    {
+        yield 'the environment file' => ['.env'];
+        yield 'an env-local file' => ['.env.local'];
+        yield 'the secret envelope' => ['.milpa/secrets.json'];
+        yield 'composer credentials' => ['auth.json'];
+        yield 'a trial copy of the environment file' => ['var/trials/w1/copy/.env'];
+        yield 'the passkey session store' => ['var/passkey/sessions.json'];
+        yield 'the HTTP confirm tokens' => ['storage/confirm-tokens.json'];
+        yield 'the agent session log' => ['var/agent-sessions.jsonl'];
+        yield 'a trial copy own session store' => ['var/trials/w1/copy/var/passkey/sessions.json'];
+    }
+
+    /**
+     * Existing runtime state files keep their state refusal and never expose content.
+     *
+     * @param string $path a non-secret file under the house's runtime state
+     */
+    #[DataProvider('existingHouseStateFiles')]
+    public function testExistingHouseStateFilesKeepTheirStateRefusal(string $path): void
+    {
+        $full = $this->root . '/' . $path;
+        @mkdir(\dirname($full), 0o775, true);
+        file_put_contents($full, "{\"canary\":\"value\"}\n");
+
+        $result = $this->handler->handle(['path' => $path, 'max_chars' => 800]);
+
+        self::assertSame(
+            ['ok' => false, 'error' => 'that path is the running house\'s state, not its source: it is not read'],
+            $result,
+            $path,
+        );
+        self::assertArrayNotHasKey('content', $result);
+        self::assertStringNotContainsString('canary', (string) $result['error']);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function existingHouseStateFiles(): iterable
+    {
+        yield 'runtime var log' => ['var/coa-tui.log'];
+        yield 'runtime storage cache' => ['storage/cache.json'];
+        yield 'git config' => ['.git/config'];
+        yield 'comal state' => ['.comal/sessions/run.jsonl'];
+        yield 'claude state' => ['.claude/settings.local.json'];
+        yield 'codex state' => ['.codex/config.toml'];
+        yield 'a trial copy own var log' => ['var/trials/w1/copy/var/coa-tui.log'];
+        yield 'a trial copy own storage cache' => ['var/trials/w1/copy/storage/cache.json'];
+    }
+
+    /** Source files inside an open trial copy remain readable as source. */
+    public function testExistingSourceFileInsideAnOpenTrialCopyReadsSuccessfully(): void
+    {
+        $relative = 'var/trials/w1/copy/src/Plugins/Ledger/Entities/Account.php';
+        $full = $this->root . '/' . $relative;
+        mkdir(\dirname($full), 0o775, true);
+        $source = "<?php\n\ndeclare(strict_types=1);\n\nfinal class Account {}\n";
+        file_put_contents($full, $source);
+
+        $result = $this->handler->handle(['path' => $relative, 'max_chars' => 800]);
+
+        self::assertTrue($result['ok']);
+        self::assertSame($relative, $result['path']);
+        self::assertSame($source, $result['content']);
+        self::assertNull($result['next_cursor']);
+    }
+
+    /**
+     * ABSENT IS NOT FORBIDDEN. A proven missing source file inside the app root reports itself as missing
+     * and points readers to unpromoted trial workspaces, matching `source:read`.
+     *
+     * @param string $path     the path as asked; `{root}` stands for the house's root
+     * @param string $expected the name the hint gives it inside a trial's copy
+     */
+    #[DataProvider('missingSource')]
+    public function testAMissingSourceFileIsAnsweredAsMissing(string $path, string $expected): void
+    {
+        mkdir($this->root . '/src', 0o775, true);
+        mkdir($this->root . '/var/trials/w1/copy/src', 0o775, true);
+        symlink($this->root . '/src', $this->root . '/alias');
+        $path = str_replace('{root}', $this->root, $path);
+
+        $result = $this->handler->handle(['path' => $path, 'max_chars' => 800]);
+
+        self::assertSame(
+            [
+                'ok' => false,
+                'error' => "file not found in {$this->root}: {$path} (if it exists only in an unpromoted trial "
+                    . "workspace, check sandbox:list and read var/trials/<workspace>/copy/{$expected})",
+            ],
+            $result,
+        );
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function missingSource(): iterable
+    {
+        yield 'entity under missing plugin tree' => ['src/Plugins/Ledger/Entities/Account.php', 'src/Plugins/Ledger/Entities/Account.php'];
+        yield 'relative' => ['src/Nope.php', 'src/Nope.php'];
+        yield 'absolute inside the root' => ['{root}/src/Plugins/Ledger/Entities/Account.php', 'src/Plugins/Ledger/Entities/Account.php'];
+        yield 'at the top of the house' => ['nope.md', 'nope.md'];
+        yield 'with redundant separators' => ['./src//./Nope.php', 'src/Nope.php'];
+        yield 'with the other separator' => ['src\\Nope.php', 'src/Nope.php'];
+        yield 'through a link that stays inside' => ['alias/Nope.php', 'src/Nope.php'];
+        yield 'in the copy of a trial' => ['var/trials/w1/copy/src/Plugins/Ledger/Entities/Account.php', 'src/Plugins/Ledger/Entities/Account.php'];
+        yield 'an environment template, which is no secret' => ['.env.example', '.env.example'];
+        yield 'a directory that merely looks like state' => ['src/var/Nope.php', 'src/var/Nope.php'];
+    }
+
+    /**
+     * ONLY A PROVEN ABSENCE OF SOURCE IS SAID (fail closed). Every forbidden or adversarial path keeps the
+     * opaque refusal word for word so existence and names are never leaked.
+     *
+     * @param string $path the path as asked; `{root}` stands for the house's root
+     */
+    #[DataProvider('neverSaidToBeMissing')]
+    public function testWhatIsNotAMissingSourceFileKeepsItsOpaqueRefusal(string $path): void
+    {
+        $outside = $this->root . '-outside';
+        mkdir($outside . '/deep', 0o775, true);
+        mkdir($this->root . '/src', 0o775, true);
+        file_put_contents($this->root . '/src/Existing.php', "<?php\n");
+        chmod($this->root . '/src/Existing.php', 0o755);
+        mkdir($this->root . '/var/trials/w1/copy/src', 0o775, true);
+        mkdir($this->root . '/.milpa', 0o775, true);
+        mkdir($this->root . '/.git/hooks', 0o775, true);
+        mkdir($this->root . '/storage', 0o775, true);
+        mkdir($this->root . '/conf', 0o775, true);
+        symlink($outside . '/deep', $this->root . '/src/out');
+        symlink($this->root . '/src', $outside . '/deep/back');
+        symlink($outside . '/nope.php', $this->root . '/src/dangling.php');
+        symlink($this->root . '/src/nope-either.php', $this->root . '/src/dangling-inside.php');
+        symlink($this->root . '/var', $this->root . '/src/state');
+        symlink($this->root . '/src', $this->root . '/var/way-out');
+        symlink($this->root . '/storage', $this->root . '/src/storage-link');
+        symlink($this->root . '/src', $this->root . '/storage/way-out');
+        symlink($this->root . '/.git', $this->root . '/src/git-link');
+        symlink($this->root . '/src', $this->root . '/.git/way-out');
+        symlink($this->root . '/.milpa', $this->root . '/envelope');
+        symlink($this->root . '/conf', $this->root . '/conf/.milpa');
+        $path = str_replace('{root}', $this->root, $path);
+
+        try {
+            self::assertSame($this->opaqueRefusal(), $this->handler->handle(['path' => $path, 'max_chars' => 800]), $path);
+        } finally {
+            $this->removeDirectory($outside);
+        }
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function neverSaidToBeMissing(): iterable
+    {
+        yield 'empty path' => [''];
+        yield 'whitespace path' => ['   '];
+        yield 'an escape' => ['../etc/passwd'];
+        yield 'an escape from a directory inside' => ['src/../../nope.php'];
+        yield 'an escape behind a missing directory' => ['src/nope/../../../etc/nope'];
+        yield 'an escape with the other separator' => ['..\\etc\\nope'];
+        yield 'a .. that stays inside' => ['src/../src/Nope.php'];
+        yield 'a .. that bounces off a state directory' => ['src/../.git/hooks/../../src/Nope.php'];
+        yield 'a .. that bounces off a state directory that is not there' => ['src/../.git/nope/../../src/Nope.php'];
+        yield 'a leading slash targeting var/trials outside root' => ['/var/trials/w1/copy/src/Plugins/Ledger/Entities/Account.php'];
+        yield 'an absolute path outside' => ['/nope-of-this-house/Nope.php'];
+        yield 'an absolute path that escapes the root it names' => ['{root}/../nope.php'];
+        yield 'a sibling that shares the root as a prefix' => ['{root}-outside/Nope.php'];
+        yield 'a link to a directory outside' => ['src/out/Nope.php'];
+        yield 'a link outside, hidden by a ..' => ['src/out/../Nope.php'];
+        yield 'a way back in that goes through the outside' => ['src/out/back/Nope.php'];
+        yield 'a dangling link that points outside' => ['src/dangling.php'];
+        yield 'a dangling link used as a directory' => ['src/dangling.php/Nope.php'];
+        yield 'a dangling link that points inside' => ['src/dangling-inside.php'];
+        yield 'the environment file' => ['.env'];
+        yield 'a local environment file' => ['.env.local'];
+        yield 'a nested environment file, in capitals' => ['config/.ENV.local'];
+        yield 'the secret envelope' => ['.milpa/secrets.json'];
+        yield 'the secret envelope, with redundant separators' => ['.milpa/.//secrets.json'];
+        yield 'below the environment file' => ['.env/foo'];
+        yield 'below a local environment file' => ['.env.local/foo'];
+        yield 'below the secret envelope' => ['.milpa/secrets.json/foo'];
+        yield 'below the secret envelope through an innocent link' => ['envelope/secrets.json/foo'];
+        yield 'below a secret name that resolves to an innocent one' => ['conf/.milpa/secrets.json/foo'];
+        yield 'below composer credentials' => ['auth.json/foo/bar'];
+        yield 'below an environment file in the copy of a trial' => ['var/trials/w1/copy/.env/x'];
+        yield 'below an environment file in a copy that is not there' => ['var/trials/nope/copy/.env/x'];
+        yield 'below composer credentials in the copy of a trial' => ['var/trials/w1/copy/auth.json/x'];
+        yield 'the secret envelope through an innocent link' => ['envelope/secrets.json'];
+        yield 'a secret name that resolves to an innocent one' => ['conf/.milpa/secrets.json'];
+        yield 'the same, with a doubled separator' => ['conf/.milpa//secrets.json'];
+        yield 'the same, with a dot in the middle' => ['conf/.milpa/./secrets.json'];
+        yield 'the same, with a separator at the end' => ['conf/.milpa/secrets.json/'];
+        yield 'composer credentials' => ['auth.json'];
+        yield 'an environment file in the copy of a trial' => ['var/trials/w1/copy/.env'];
+        yield 'the agent session log' => ['var/agent-sessions.jsonl'];
+        yield 'storage state' => ['storage/x'];
+        yield 'the same, behind a dot' => ['./storage/x'];
+        yield 'the same, behind the root and a dot' => ['{root}/./storage/x'];
+        yield 'state in capitals' => ['VAR/x'];
+        yield 'state after a ..' => ['src/../var/x'];
+        yield 'state through a link' => ['src/state/x'];
+        yield 'a way through var state, in by one link and out by another' => ['src/state/way-out/Nope.php'];
+        yield 'storage through a link' => ['src/storage-link/x'];
+        yield 'a way through storage state, in by one link and out by another' => ['src/storage-link/way-out/Nope.php'];
+        yield 'git through a link' => ['src/git-link/config'];
+        yield 'a way through git state, in by one link and out by another' => ['src/git-link/way-out/Nope.php'];
+        yield 'git state' => ['.git/config'];
+        yield 'comal state' => ['.comal/x'];
+        yield 'claude state' => ['.claude/x'];
+        yield 'codex state' => ['.codex/x'];
+        yield 'a trial, outside its copy' => ['var/trials/w1/nope.json'];
+        yield 'a trial copy that is not there' => ['var/trials/w2/copy'];
+        yield 'the state of a trial copy' => ['var/trials/w1/copy/var/x'];
+        yield 'the storage of a trial copy' => ['var/trials/w1/copy/storage/x'];
+        yield 'a copy inside a copy' => ['var/trials/w1/copy/var/trials/w2/copy/src/Nope.php'];
+        yield 'an existing directory' => ['src'];
+        yield 'the root itself' => ['.'];
+        yield 'an existing file with the other separator' => ['src\\Existing.php'];
+        yield 'a file used as a directory' => ['src/Existing.php/Nope.php'];
+        yield 'a missing directory' => ['src/Nope.php/'];
+        yield 'a missing directory with the other separator' => ['src/Nope.php\\'];
+        yield 'a missing directory by its dot' => ['src/Nope.php/.'];
+        yield 'a null byte' => ["src/No\0pe.php"];
+        yield 'a null byte after a file that exists' => ["sample.txt\0.txt"];
+        yield 'a control character' => ["src/No\npe.php"];
+        yield 'a letter some disks fold into a state name' => ["\u{017F}torage/x"];
+        yield 'a letter some disks fold into a secret name' => [".milpa/\u{017F}ecrets.json/x"];
+        yield 'an accented name, which disks do not all compare alike' => ["src/Peque\u{00F1}o.php"];
+    }
+
+    /** A `storage` symlink inside the root is still withheld before resolving to its target directory. */
+    public function testASymlinkedStorageDirectoryStillReturnsOpaqueRefusal(): void
+    {
+        mkdir($this->root . '/shared', 0o775, true);
+        symlink($this->root . '/shared', $this->root . '/storage');
+
+        foreach (['storage/x', './storage/x', $this->root . '/./storage/x'] as $path) {
+            self::assertSame($this->opaqueRefusal(), $this->handler->handle(['path' => $path, 'max_chars' => 800]), $path);
+        }
+    }
+
+    /** What lies outside is not described: a file that exists there and one that does not get the same refusal. */
+    public function testAnEscapeIsAnsweredTheSameWhetherItsTargetExistsOrNot(): void
+    {
+        $outside = $this->root . '-outside';
+        mkdir($outside, 0o775, true);
+        mkdir($this->root . '/src', 0o775, true);
+        file_put_contents($outside . '/there.php', 'canary');
+        symlink($outside, $this->root . '/src/out');
+
+        try {
+            foreach (['there.php', 'nope.php'] as $name) {
+                foreach (["src/out/{$name}", '../' . basename($outside) . '/' . $name, "{$outside}/{$name}"] as $path) {
+                    self::assertSame($this->opaqueRefusal(), $this->handler->handle(['path' => $path, 'max_chars' => 800]), $path);
+                }
+            }
+        } finally {
+            $this->removeDirectory($outside);
+        }
+    }
+
+    /**
+     * A directory that cannot be entered or listed proves nothing about absence; every query beneath it
+     * keeps the opaque refusal.
+     *
+     * @param string       $closed the directory that loses a permission, relative to the root
+     * @param list<string> $paths  paths queried below it
+     */
+    #[DataProvider('closedDirectories')]
+    public function testADirectoryThatCannotBeLookedIntoDoesNotProveAnAbsence(string $closed, int $mode, array $paths): void
+    {
+        mkdir($this->root . '/src/closed/inner', 0o775, true);
+        file_put_contents($this->root . '/src/closed/There.php', "<?php\n");
+        $directory = rtrim($this->root . '/' . $closed, '/');
+        chmod($directory, $mode);
+
+        try {
+            if (is_executable($directory) && is_readable($directory)) {
+                self::markTestSkipped('this user looks into every directory');
+            }
+            foreach ($paths as $path) {
+                self::assertSame($this->opaqueRefusal(), $this->handler->handle(['path' => $path, 'max_chars' => 800]), $path);
+            }
+        } finally {
+            chmod($directory, 0o775);
+        }
+    }
+
+    /** @return iterable<string, array{string, int, list<string>}> */
+    public static function closedDirectories(): iterable
+    {
+        $below = ['src/closed/Nope.php', 'src/closed/inner/Nope.php', 'src/closed/nope/Nope.php'];
+        yield 'not entered' => ['src/closed', 0o600, [...$below, 'src/closed/There.php']];
+        yield 'not listed' => ['src/closed', 0o300, $below];
+        yield 'neither' => ['src/closed', 0o000, [...$below, 'src/closed/There.php']];
+        yield 'the root, not listed' => ['', 0o300, ['nope.md', 'src/Nope.php', 'nope/Nope.php']];
+    }
+
+    /** Absence is asked of the disk even when another process removed a previously cached path. */
+    public function testAFileRemovedByAnotherProcessIsMissing(): void
+    {
+        $file = $this->root . '/sample.txt';
+        self::assertNotFalse(realpath($file));
+        exec('rm ' . escapeshellarg($file), result_code: $status);
+        self::assertSame(0, $status);
+
+        $result = $this->handler->handle(['path' => 'sample.txt', 'max_chars' => 800]);
+
+        self::assertStringStartsWith("file not found in {$this->root}: sample.txt ", (string) ($result['error'] ?? ''));
+    }
+
+    /** @return array{ok: false, error: string} */
+    private function opaqueRefusal(): array
+    {
+        return ['ok' => false, 'error' => 'path must name a file inside the app root'];
+    }
+
+    private function removeDirectory(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
+        }
+        @chmod($dir, 0o775);
+        $items = scandir($dir) ?: [];
+        foreach ($items as $item) {
+            if ($item === '.' || $item === '..') {
+                continue;
+            }
+            $path = $dir . '/' . $item;
+            is_dir($path) && !is_link($path) ? $this->removeDirectory($path) : unlink($path);
+        }
+        rmdir($dir);
     }
 }

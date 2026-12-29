@@ -78,6 +78,51 @@ final class ContractHandlerTest extends TestCase
         $this->assertStringContainsString('DoesNotExist', (string) $result['error']);
     }
 
+    /**
+     * When a bare artifact name is absent from the host plugin tree, the refusal points callers to
+     * unpromoted trial workspaces without inspecting or loading any trial copy.
+     */
+    public function testAMissingBareArtifactGuidesToUnpromotedTrialWorkspacesWithoutLoadingCopies(): void
+    {
+        $handler = new ContractHandler(new RootResolver($this->root));
+
+        $bareWithoutTrial = $handler->handle(['name' => 'Account']);
+        $scopedWithoutTrial = $handler->handle(['name' => 'Account', 'plugin' => 'Ledger']);
+
+        self::assertSame(
+            [
+                'ok' => false,
+                'error' => 'no artifact «Account» — make it first, or check the name'
+                    . ' (if it exists only in an unpromoted trial workspace, check sandbox:list and read'
+                    . ' var/trials/<workspace>/copy/... with source:read or source:page)',
+            ],
+            $bareWithoutTrial,
+        );
+        self::assertSame(
+            [
+                'ok' => false,
+                'error' => 'no artifact «Account» in plugin «Ledger» — make it first, or check the name'
+                    . ' (if it exists only in an unpromoted trial workspace, check sandbox:list and read'
+                    . ' var/trials/<workspace>/copy/... with source:read or source:page)',
+            ],
+            $scopedWithoutTrial,
+        );
+
+        // Even when an unpromoted trial copy actually defines the artifact, the handler must never load it
+        // and must return the identical refusal so trial presence is never leaked.
+        $mark = $this->root . '/trial-loaded.mark';
+        $trialDir = $this->root . '/var/trials/w1/copy/src/Plugins/Ledger/Entities';
+        mkdir($trialDir, 0o775, true);
+        file_put_contents(
+            $trialDir . '/Account.php',
+            "<?php\nnamespace App\\Plugins\\Ledger\\Entities;\nfile_put_contents(" . var_export($mark, true) . ", 'x');\nfinal class Account {}\n",
+        );
+
+        self::assertSame($bareWithoutTrial, $handler->handle(['name' => 'Account']));
+        self::assertSame($scopedWithoutTrial, $handler->handle(['name' => 'Account', 'plugin' => 'Ledger']));
+        self::assertFileDoesNotExist($mark, 'unpromoted trial artifacts must never be loaded into the host process');
+    }
+
     public function testResolvesAVendorClassByItsFqcn(): void
     {
         $result = (new ContractHandler(new RootResolver($this->root)))

@@ -17,7 +17,13 @@ use Milpa\DevTools\Support\SourcePath;
 use Milpa\ToolRuntime\Contracts\ResultBudget;
 use Milpa\ToolRuntime\Contracts\ToolContext;
 
-/** Complete JSON pages of UTF-8 source; the cursor binds a byte position to path and content. */
+/**
+ * Complete JSON pages of UTF-8 source; the cursor binds a byte position to path and content.
+ *
+ * A source file proven absent is said to be missing, with the place an unpromoted trial keeps it
+ * ({@see SourcePath::missing()}); every other path that cannot be read keeps the refusal that says
+ * nothing about what is there.
+ */
 final class SourcePageHandler
 {
     public function __construct(private readonly RootResolver $roots = new RootResolver())
@@ -45,9 +51,20 @@ final class SourcePageHandler
             return ['ok' => false, 'error' => 'source:page needs a transport result budget or explicit max_chars'];
         }
         $path = \is_string($input['path'] ?? null) ? trim($input['path']) : '';
+        if ($path === '') {
+            return ['ok' => false, 'error' => 'path must name a file inside the app root'];
+        }
         $root = $this->roots->resolve();
-        $file = $path === '' ? null : SourcePath::inside($root, $path);
+        $file = SourcePath::inside($root, $path);
         if ($file === null) {
+            $missing = SourcePath::missing($root, $path);
+            if ($missing !== null) {
+                // ABSENT IS NOT FORBIDDEN: told that the path is not allowed, a reader retries spellings of a file
+                // that is not there. What an unpromoted trial leaves lives only in the trial's copy, so say so.
+                return ['ok' => false, 'error' => "file not found in {$root}: {$path} (if it exists only in an unpromoted"
+                    . " trial workspace, check sandbox:list and read var/trials/<workspace>/copy/{$missing})"];
+            }
+
             return ['ok' => false, 'error' => 'path must name a file inside the app root'];
         }
         if (SecretFiles::holds($file, $root)) {

@@ -52,6 +52,9 @@ final class SourcePath
     /** Resolve a regular file strictly inside the host, after resolving links and traversal. */
     public static function inside(string $root, string $path): ?string
     {
+        if (str_contains($root . $path, "\0")) {
+            return null;
+        }
         $candidate = str_starts_with($path, '/') ? $path : $root . '/' . $path;
         $real = realpath($candidate);
         $rootReal = realpath($root);
@@ -60,6 +63,62 @@ final class SourcePath
         }
 
         return str_starts_with($real, $rootReal . '/') ? $real : null;
+    }
+
+    /**
+     * The name, inside the house it belongs to, of a SOURCE file that does not exist — null unless that is proven.
+     *
+     * {@see inside()} answers null for a path that is not allowed and for one that is merely absent; this tells the
+     * second apart, and never widens what is read. It walks from the root one component at a time, resolving links, up
+     * to the first one that is not there. At EVERY step the whole path as it stands — what is resolved so far and what
+     * is still ahead — must name neither a secret nor the house's state, so that no link in or out of either can be
+     * used to ask what they hold. Everything short of proof is null (the safe direction): any `..`, a path that names a
+     * directory or is not plain ASCII, a way out of the root, a dangling link, and a directory that cannot be both
+     * entered and listed.
+     */
+    public static function missing(string $root, string $path): ?string
+    {
+        if (str_contains($root, "\0")) {
+            return null;
+        }
+        // What another process removed can still be in PHP's path cache: absence is asked of the disk.
+        clearstatcache(true);
+        $rootReal = realpath($root);
+        if ($rootReal === false) {
+            return null;
+        }
+        $spelled = self::relative($path, $root);
+        $spelled = str_starts_with($spelled, '/') ? self::relative($path, $rootReal) : $spelled;
+        $segments = explode('/', $spelled);
+        if (str_starts_with($spelled, '/') || \in_array('..', $segments, true) || \in_array(end($segments), ['', '.'], true)) {
+            return null;
+        }
+        // Disks differ on which letters are the same one, so beyond visible ASCII a name does not prove what it names.
+        if (preg_match('/[^ -~]/', $spelled) === 1) {
+            return null;
+        }
+
+        $at = $rootReal;
+        $resolved = '';
+        $ahead = array_values(array_filter($segments, static fn (string $name): bool => $name !== '' && $name !== '.'));
+        while ($ahead !== []) {
+            $name = ltrim($resolved . '/' . implode('/', $ahead), '/');
+            if (self::isWithheldName($name) || !is_executable($at) || @scandir($at) === false) {
+                return null;
+            }
+            $entry = $at . '/' . array_shift($ahead);
+            $next = realpath($entry);
+            if ($next === false) {
+                return is_link($entry) ? null : self::insideItsHouse($name);
+            }
+            $at = $next;
+            $resolved = $at === $rootReal ? '' : self::canonical($at, $rootReal);
+            if ($resolved === null) {
+                return null;
+            }
+        }
+
+        return null;
     }
 
     /** A stable relative name for a file already admitted by inside() — the caller's spelling, unfolded. */
@@ -106,11 +165,8 @@ final class SourcePath
     public static function isHouseState(string $file, string $root): bool
     {
         $canonical = self::canonical($file, $root);
-        if ($canonical === null) {
-            return true;
-        }
 
-        return \in_array(strtolower(self::firstSegment($canonical)), self::STATE_DIRS, true);
+        return $canonical === null || self::namesState($canonical);
     }
 
     /**
@@ -150,17 +206,46 @@ final class SourcePath
         return false;
     }
 
+    /**
+     * Whether a name relative to the root is withheld whatever is behind it: the state of the house it belongs to, or a
+     * secret's name at ANY point of it — below a secret's name there is nothing to say either.
+     */
+    private static function isWithheldName(string $name): bool
+    {
+        $upTo = '';
+        foreach (explode('/', $name) as $segment) {
+            $upTo .= $segment;
+            if (SecretFiles::isSecret($upTo)) {
+                return true;
+            }
+            $upTo .= '/';
+        }
+
+        return self::namesState($name);
+    }
+
+    /** Whether a canonical path falls in a state directory of the house it belongs to, matched case-insensitively. */
+    private static function namesState(string $canonical): bool
+    {
+        return \in_array(strtolower(self::firstSegment($canonical)), self::STATE_DIRS, true);
+    }
+
     /** The first path segment of a canonical path, relative to the house it belongs to (the real house, or the copy that contains it). */
     private static function firstSegment(string $canonical): string
     {
+        return explode('/', self::insideItsHouse($canonical))[0];
+    }
+
+    /** A canonical path without the copy root that contains it, if one does: its name in the house it belongs to. */
+    private static function insideItsHouse(string $canonical): string
+    {
         foreach (self::COPY_ROOTS as $pattern) {
             if (preg_match($pattern, $canonical, $match) === 1) {
-                $canonical = substr($canonical, \strlen($match[1]) + 1);
-                break;
+                return substr($canonical, \strlen($match[1]) + 1);
             }
         }
 
-        return explode('/', $canonical)[0];
+        return $canonical;
     }
 
     /** The name the directory $dir actually holds for the entry that IS $target (same device + inode); null when $dir cannot be listed, the spelling when the entry is gone. */

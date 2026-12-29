@@ -52,6 +52,49 @@ final class SourcePathTest extends TestCase
         return $full;
     }
 
+    /** A house reached through a link is one house: both spellings of its root name the same missing file. */
+    public function testAMissingFileIsNamedTheSameThroughALinkedRoot(): void
+    {
+        $this->plant('src/Sample.php');
+        $link = $this->root . '-link';
+        symlink($this->root, $link);
+
+        try {
+            foreach (['src/Nope.php', "{$link}/src/Nope.php", "{$this->root}/src/Nope.php"] as $path) {
+                self::assertSame('src/Nope.php', SourcePath::missing($link, $path), $path);
+            }
+        } finally {
+            unlink($link);
+        }
+    }
+
+    /** The rule about letters is about what is asked for, not about where the house happens to be. */
+    public function testAHouseWithAnAccentedNameStillNamesItsMissingFiles(): void
+    {
+        $house = $this->plant("casa-peque\u{00F1}a", true);
+
+        self::assertSame('src/Nope.php', SourcePath::missing($house, $house . '/src/Nope.php'));
+    }
+
+    /** A null byte is no part of any name: both questions answer null for it, and neither throws. */
+    public function testANullByteNamesNothing(): void
+    {
+        $this->plant('src/Sample.php');
+
+        foreach (["src/Sample.php\0", "src/Nope.php\0", "src\0/Nope.php"] as $path) {
+            self::assertNull(SourcePath::inside($this->root, $path));
+            self::assertNull(SourcePath::missing($this->root, $path));
+        }
+        self::assertNull(SourcePath::inside($this->root . "\0", 'src/Sample.php'));
+        self::assertNull(SourcePath::missing($this->root . "\0", 'src/Nope.php'));
+    }
+
+    /** Without a house there is nothing to be missing from. */
+    public function testNothingIsMissingFromARootThatIsNotThere(): void
+    {
+        self::assertNull(SourcePath::missing($this->root . '/no-house', 'src/Nope.php'));
+    }
+
     /**
      * @param bool $expected whether the resolved path is the running house's STATE (D20)
      */

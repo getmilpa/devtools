@@ -35,7 +35,9 @@ use Milpa\DevTools\Support\SourcePath;
  * the sessions, tokens and ledgers the house writes as it runs. Truncation is declared, never silent,
  * and the default slice is small on purpose — ask again with `from` rather than paging a whole file.
  *
- * Not found is `ok:false` with a reason, never an exception (same contract as {@see ValidateHandler}).
+ * Not found is `ok:false` with a reason, never an exception (same contract as {@see ValidateHandler}). A source file
+ * proven absent is said to be missing, with the place an unpromoted trial keeps it ({@see SourcePath::missing()});
+ * every other path that cannot be read keeps the refusal that says nothing about what is there.
  */
 final class SourceReadHandler
 {
@@ -67,6 +69,14 @@ final class SourceReadHandler
         $root = $this->roots->resolve();
         $file = $this->insideRoot($root, $path);
         if ($file === null) {
+            $missing = SourcePath::missing($root, $path);
+            if ($missing !== null) {
+                // ABSENT IS NOT FORBIDDEN: told that the path is not allowed, a reader retries spellings of a file
+                // that is not there. What a rolled-back promotion leaves lives only in the trial's copy, so say so.
+                return ['ok' => false, 'error' => "file not found in {$root}: {$path} (if it exists only in an unpromoted"
+                    . " trial workspace, check sandbox:list and read var/trials/<workspace>/copy/{$missing})"];
+            }
+
             return ['ok' => false, 'error' => "`path` has to be a file inside {$root} — got: {$path}"];
         }
         if (SecretFiles::holds($file, $root)) {

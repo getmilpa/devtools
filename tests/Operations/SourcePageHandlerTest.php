@@ -264,7 +264,8 @@ final class SourcePageHandlerTest extends TestCase
             [
                 'ok' => false,
                 'error' => "file not found in {$this->root}: {$path} (if it exists only in an unpromoted trial "
-                    . "workspace, check sandbox:list and read var/trials/<workspace>/copy/{$expected})",
+                    . "workspace, check sandbox:list and pass its id as workspace with path={$expected}, or read "
+                    . "var/trials/<workspace>/copy/{$expected} without it)",
             ],
             $result,
         );
@@ -337,7 +338,6 @@ final class SourcePageHandlerTest extends TestCase
         yield 'a .. that stays inside' => ['src/../src/Nope.php'];
         yield 'a .. that bounces off a state directory' => ['src/../.git/hooks/../../src/Nope.php'];
         yield 'a .. that bounces off a state directory that is not there' => ['src/../.git/nope/../../src/Nope.php'];
-        yield 'a leading slash targeting var/trials outside root' => ['/var/trials/w1/copy/src/Plugins/Ledger/Entities/Account.php'];
         yield 'an absolute path outside' => ['/nope-of-this-house/Nope.php'];
         yield 'an absolute path that escapes the root it names' => ['{root}/../nope.php'];
         yield 'a sibling that shares the root as a prefix' => ['{root}-outside/Nope.php'];

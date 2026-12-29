@@ -202,6 +202,9 @@ final readonly class ImplementLandingGate
     private function construct(string $fqcn, string $content): string|array
     {
         $built = $this->construction->probe($this->target->root, $fqcn);
+        if (isset($built['declaration'])) {
+            return self::declarationFailure($built['declaration']);
+        }
         $note = '';
         if (isset($built['unjudged'])) {
             $note = '; construction unjudged — ' . $built['unjudged'];
@@ -211,6 +214,25 @@ final readonly class ImplementLandingGate
             return $this->containerFailure($built);
         }
         return $this->collaborators($built, $fqcn, $content, $note);
+    }
+
+    /**
+     * A declaration no contract can be derived from is a finding about source, like any other static one: the receipt
+     * is that of a finding, so whoever reads it repairs the recorded proposal in place.
+     *
+     * @return array<string,mixed>
+     */
+    private static function declarationFailure(string $said): array
+    {
+        $findings = [['message' => $said, 'identifier' => 'milpa.operationDeclaration', 'line' => null]];
+        return [
+            'phase' => 'static-analysis',
+            'error' => "refused: an operation is declared here in a way no contract can be derived from, and a house that lists it does not boot:\n" . $said,
+            'result' => [
+                'exit' => 1, 'errors' => 1, 'findings' => $findings,
+                'fingerprint' => StaticAnalysisFindings::fingerprint($findings),
+            ],
+        ];
     }
 
     /** @param array<string,mixed> $built

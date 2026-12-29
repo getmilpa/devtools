@@ -14,6 +14,7 @@ use Milpa\Command\InvocationContext;
 use Milpa\DevTools\Support\RootResolver;
 use Milpa\DevTools\Support\SecretFiles;
 use Milpa\DevTools\Support\SourcePath;
+use Milpa\DevTools\Support\TrialSource;
 use Milpa\ToolRuntime\Contracts\ResultBudget;
 use Milpa\ToolRuntime\Contracts\ToolContext;
 
@@ -23,6 +24,8 @@ use Milpa\ToolRuntime\Contracts\ToolContext;
  * A source file proven absent is said to be missing, with the place an unpromoted trial keeps it
  * ({@see SourcePath::missing()}); every other path that cannot be read keeps the refusal that says
  * nothing about what is there.
+ *
+ * `workspace` names the open trial whose copy `path` is read in ({@see TrialSource}); left out, it is the house.
  */
 final class SourcePageHandler
 {
@@ -55,27 +58,11 @@ final class SourcePageHandler
             return ['ok' => false, 'error' => 'path must name a file inside the app root'];
         }
         $root = $this->roots->resolve();
-        $file = SourcePath::inside($root, $path);
-        if ($file === null) {
-            $missing = SourcePath::missing($root, $path);
-            if ($missing !== null) {
-                // ABSENT IS NOT FORBIDDEN: told that the path is not allowed, a reader retries spellings of a file
-                // that is not there. What an unpromoted trial leaves lives only in the trial's copy, so say so.
-                return ['ok' => false, 'error' => "file not found in {$root}: {$path} (if it exists only in an unpromoted"
-                    . " trial workspace, check sandbox:list and read var/trials/<workspace>/copy/{$missing})"];
-            }
-
-            return ['ok' => false, 'error' => 'path must name a file inside the app root'];
+        $found = isset($input['workspace']) ? TrialSource::find($root, $input['workspace'], $path) : $this->inTheHouse($root, $path);
+        if (isset($found['error'])) {
+            return ['ok' => false, 'error' => $found['error']];
         }
-        if (SecretFiles::holds($file, $root)) {
-            // A SECRET HAS ONE PLACE TO LIVE (greenhouse evidence/1161).
-            return ['ok' => false, 'error' => 'that file is where this house keeps a secret: it is not read'];
-        }
-        if (SourcePath::isHouseState($file, $root)) {
-            // SOURCE READS SOURCE, NOT THE RUNNING HOUSE'S STATE (greenhouse decisions/0618): `var/` and
-            // `storage/` are what the house writes as it runs, some of it a live bearer credential.
-            return ['ok' => false, 'error' => 'that path is the running house\'s state, not its source: it is not read'];
-        }
+        $file = $found['file'];
         $path = SourcePath::relative($file, $root);
         $content = file_get_contents($file);
         if ($content === false || !mb_check_encoding($content, 'UTF-8')) {
@@ -127,6 +114,39 @@ final class SourcePageHandler
         }
 
         return $best;
+    }
+
+    /**
+     * The file `$path` names in the house itself, or the reason it is not read.
+     *
+     * @return array{file: string}|array{error: string}
+     */
+    private function inTheHouse(string $root, string $path): array
+    {
+        $file = SourcePath::inside($root, $path);
+        if ($file === null) {
+            $missing = SourcePath::missing($root, $path);
+            if ($missing !== null) {
+                // ABSENT IS NOT FORBIDDEN: told that the path is not allowed, a reader retries spellings of a file
+                // that is not there. What an unpromoted trial leaves lives only in the trial's copy, so say so.
+                return ['error' => "file not found in {$root}: {$path} (if it exists only in an unpromoted trial workspace,"
+                    . " check sandbox:list and pass its id as workspace with path={$missing}, or read"
+                    . " var/trials/<workspace>/copy/{$missing} without it)"];
+            }
+
+            return ['error' => 'path must name a file inside the app root' . TrialSource::way($path)];
+        }
+        if (SecretFiles::holds($file, $root)) {
+            // A SECRET HAS ONE PLACE TO LIVE (greenhouse evidence/1161).
+            return ['error' => 'that file is where this house keeps a secret: it is not read'];
+        }
+        if (SourcePath::isHouseState($file, $root)) {
+            // SOURCE READS SOURCE, NOT THE RUNNING HOUSE'S STATE (greenhouse decisions/0618): `var/` and
+            // `storage/` are what the house writes as it runs, some of it a live bearer credential.
+            return ['error' => 'that path is the running house\'s state, not its source: it is not read'];
+        }
+
+        return ['file' => $file];
     }
 
     /** A continuation token carries identity and position, never authorization. */

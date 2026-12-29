@@ -33,6 +33,7 @@ use Milpa\DevTools\Make\Markers;
 use Milpa\DevTools\Make\PlannedFile;
 use Milpa\Data\RepositoryInterface;
 use Milpa\Interfaces\Di\DIContainerInterface;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -360,6 +361,95 @@ final class OperationGeneratorTest extends TestCase
         $this->make('PrestarHerramienta', ['operation' => 'herramientas:prestar', 'fields' => 'id:int, datos:json']);
     }
 
+    /**
+     * The types and modifiers a resident already writes for an entity are read here too, each as what an operation
+     * receives. Measured on a real run: `address:string:200`, `?daily_rate:decimal:10,2` and `check_in:date` came back
+     * four times as something no operation declares, and the body was then written without its scaffold.
+     */
+    public function testTheFieldsOfAnEntityAreInputsOfAnOperation(): void
+    {
+        $result = $this->make('CreateReservation', [
+            'operation' => 'rentals:create-reservation',
+            'fields' => 'address:string:200, ?daily_rate:decimal:10, amount:decimal:10,2, check_in:date, check_out:datetime, '
+                . 'seen:timestamp, ref:uuid, ?organization_slug:string:120, deposit:decimal:8,2=50.00, ?tax:decimal:4,2, tip:?decimal:4,2, note:?string:80, code:string:3=\'abc\'',
+        ]);
+
+        $file = $this->fileNamed($result->files, 'CreateReservation.php');
+        self::assertSame(
+            [
+                'string $address', 'float $amount', 'string $check_in', 'string $check_out', 'string $seen', 'string $ref',
+                '?float $daily_rate = null', '?string $organization_slug = null', 'float $deposit = 50.00', '?float $tax = null', '?float $tip = null', '?string $note = null', "string \$code = 'abc'",
+            ],
+            $this->inputsOf($file->contents),
+        );
+
+        $this->write($result);
+        $schema = DeclaredOperation::from($this->load($file))->inputSchema ?? [];
+        self::assertSame(['address', 'amount', 'check_in', 'check_out', 'seen', 'ref'], $schema['required'] ?? null);
+        self::assertSame('number', $schema['properties']['amount']['type']);
+        self::assertSame('string', $schema['properties']['check_in']['type'], 'a date crosses a wire as text');
+    }
+
+    #[DataProvider('fieldsThatAreNotInputs')]
+    public function testAModifierThatSaysNothingIsRefusedAndNothingIsGuessed(string $fields, string $named): void
+    {
+        try {
+            $this->make('Lend', ['operation' => 'tools:lend', 'fields' => $fields]);
+            self::fail("«{$fields}» was taken for an input");
+        } catch (\InvalidArgumentException $refused) {
+            self::assertStringContainsString("«{$named}» is not an input an operation scaffold declares", $refused->getMessage());
+            self::assertStringContainsString('string, text, int, bigint, bool, float, decimal, date, datetime, timestamp, uuid', $refused->getMessage());
+            self::assertStringContainsString('name:string:120', $refused->getMessage());
+            self::assertStringContainsString('name:decimal:10,2', $refused->getMessage());
+        }
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function fieldsThatAreNotInputs(): iterable
+    {
+        yield 'a length that is no number' => ['a:string:abc', 'a:string:abc'];
+        yield 'no length' => ['a:string:', 'a:string:'];
+        yield 'a length of nothing' => ['a:string:0', 'a:string:0'];
+        yield 'a length padded with zeros' => ['a:string:0120', 'a:string:0120'];
+        yield 'a negative length' => ['a:string:-1', 'a:string:-1'];
+        yield 'a length and more' => ['a:string:120:5', 'a:string:120:5'];
+        yield 'a length in digits of another script' => ['a:string:١٢', 'a:string:١٢'];
+        yield 'a length and a line break' => ["a:string:120\n:x", "a:string:120\n:x"];
+        yield 'a length with a scale' => ['a:string:120,2', '2'];
+        yield 'an int with a length' => ['a:int:10', 'a:int:10'];
+        yield 'a text with a length' => ['a:text:200', 'a:text:200'];
+        yield 'a float with a precision' => ['a:float:10,2', 'a:float:10'];
+        yield 'a date with a length' => ['a:date:10', 'a:date:10'];
+        yield 'a precision that is no number' => ['a:decimal:x', 'a:decimal:x'];
+        yield 'a precision of nothing' => ['a:decimal:0', 'a:decimal:0'];
+        yield 'a scale past its precision' => ['a:decimal:2,4', 'a:decimal:2,4'];
+        yield 'a scale of a scale' => ['a:decimal:10,2,1', '1'];
+        yield 'a scale after a space' => ['a:decimal:10, 2', '2'];
+        yield 'a precision and its scale in one piece' => ['a:decimal:10|2', 'a:decimal:10|2'];
+        yield 'a scale of no decimal' => ['a:int,2', '2'];
+        yield 'a type nobody reads' => ['a:json', 'a:json'];
+        yield 'a type in capitals' => ['a:Date', 'a:Date'];
+    }
+
+    /** A decimal inside the default of another field is that field's text: the comma after it still ends the field. */
+    public function testADefaultThatLooksLikeADecimalKeepsItsOwnComma(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('«2» is not an input');
+
+        $this->make('Lend', ['operation' => 'tools:lend', 'fields' => 'a:string=b:decimal:1,2']);
+    }
+
+    /** What the scaffold reads and no contract enforces is said: a length that vanished looks like one that is kept. */
+    public function testWhatNobodyEnforcesIsSaidOnce(): void
+    {
+        $said = $this->make('Lend', ['operation' => 'tools:lend', 'fields' => 'a:string:120, b:decimal:10,2, c:date, d:int, e:string, ?f:uuid=null']);
+        $silent = $this->make('Lend', ['operation' => 'tools:lend', 'fields' => 'd:int, e:string, g:decimal']);
+
+        self::assertStringContainsString('run() has to check what the input contract does not: a:string:120, b:decimal:10,2, c:date, f:uuid. ', $said->guidance);
+        self::assertStringNotContainsString('the input contract does not', $silent->guidance);
+    }
+
     public function testWithNoPluginYetItScaffoldsOneThatProvidesTheOperation(): void
     {
         $result = $this->make('PrestarHerramienta', ['operation' => 'herramientas:prestar']);
@@ -624,6 +714,14 @@ final class OperationGeneratorTest extends TestCase
     private function make(string $name, array $options = []): GenerationResult
     {
         return (new OperationGenerator())->generate(new GenerationContext($this->plugin, $name, ['flavor' => 'runtime'] + $options, $this->root));
+    }
+
+    /** @return list<string> the parameters of the constructor, as they were written */
+    private function inputsOf(string $source): array
+    {
+        preg_match_all('/^        public readonly (.+),$/m', $source, $found);
+
+        return $found[1];
     }
 
     private function write(GenerationResult $result): void

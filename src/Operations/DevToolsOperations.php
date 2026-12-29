@@ -154,7 +154,7 @@ final class DevToolsOperations implements CommandProvider
                         'needs' => ['type' => 'string', 'description' => 'Comma-separated classes it receives: the constructor of a tool, the run() of an operation'],
                         'tool_name' => ['type' => 'string', 'description' => 'The name the tool is registered under, instead of the derived one'],
                         'description' => ['type' => 'string', 'description' => 'For tool, operation, migration and form: what it does, the sentence an agent reads'],
-                        'operation' => ['type' => 'string', 'description' => 'For operation: the name it is called by, domain:verb in lower case. Its scope is the domain: <domain>:write, or <domain>:read with reads. For operation, fields are its input (string, int, bool or float). For form, the name of the operation it runs: <plugin>:submit_<name> when omitted'],
+                        'operation' => ['type' => 'string', 'description' => 'For operation: the name it is called by, domain:verb in lower case. Its scope is the domain: <domain>:write, or <domain>:read with reads. For operation, fields are its input: string, text, int, bigint, bool, float, decimal, date, datetime, timestamp or uuid. A date arrives as text, and a length or a precision is for run() to check. For form, the name of the operation it runs: <plugin>:submit_<name> when omitted'],
                         'reads' => ['type' => 'boolean', 'description' => 'For operation: it changes nothing. Omit it and the operation is declared as one that writes'],
                         'flavor' => ['type' => 'string', 'description' => 'Force the convention: runtime or legacy, when it is not detected'],
                         'dry_run' => ['type' => 'boolean', 'description' => 'Plan without writing anything'],
@@ -679,6 +679,7 @@ final class DevToolsOperations implements CommandProvider
                     'type' => 'object',
                     'properties' => [
                         'path' => ['type' => 'string', 'description' => 'The file to read, relative to the app root (or absolute inside it)'],
+                        'workspace' => ['type' => 'string', 'description' => 'The open trial to read in, by its id (w…, as sandbox:list gives it): path is then a file of its copy, as the house spells it, e.g. src/Plugins/<Plugin>/<Class>.php. Omit it to read the house'],
                         'from' => ['type' => 'integer', 'description' => '1-based line to start from (default 1)'],
                         'lines' => ['type' => 'integer', 'description' => 'How many lines to return (default 120, max 400)'],
                     ],
@@ -696,6 +697,7 @@ final class DevToolsOperations implements CommandProvider
                     'type' => 'object',
                     'properties' => [
                         'path' => ['type' => 'string', 'description' => 'Source file inside the app root'],
+                        'workspace' => ['type' => 'string', 'description' => 'The open trial to read in, by its id (w…, as sandbox:list gives it): path is then a file of its copy, as the house spells it, e.g. src/Plugins/<Plugin>/<Class>.php. Omit it to read the house'],
                         'cursor' => ['type' => 'string', 'description' => 'The previous next_cursor, unchanged; omit to start'],
                         'max_chars' => ['type' => 'integer', 'minimum' => 256, 'description' => 'Explicit JSON result character budget outside a model transport; may only tighten the transport budget'],
                     ],

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.59.6](https://github.com/getmilpa/devtools/compare/v0.59.5...v0.59.6) (2026-12-29)
+
+
+### Bug Fixes
+
+* **source-read:** report verified missing source files with trial workspace guidance ([#253](https://github.com/getmilpa/devtools/issues/253)) ([41797c1](https://github.com/getmilpa/devtools/commit/41797c12b828cf183334ec910db96673ac851f14))
+
 ## [0.59.5](https://github.com/getmilpa/devtools/compare/v0.59.4...v0.59.5) (2026-12-29)
 
 

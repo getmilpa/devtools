@@ -135,12 +135,15 @@ final class ImplementBehavior
         return null;
     }
 
-    /** The runner this app ships, or `null` — and `null` is SAID in the result, never silent. */
+    /**
+     * The runner this app ships, or `null` — and `null` is SAID in the result, never silent.
+     * A judge that executes zero tests judged nothing: its run must exit red, as in `PhpUnitRun`.
+     */
     private static function defaultBehaviorRunner(string $root): ?string
     {
         $phpunit = $root . '/vendor/bin/phpunit';
 
-        return is_file($phpunit) ? 'timeout 120 ' . escapeshellarg($phpunit) : null;
+        return is_file($phpunit) ? 'timeout 120 ' . escapeshellarg($phpunit) . ' --fail-on-empty-test-suite' : null;
     }
 
     /**

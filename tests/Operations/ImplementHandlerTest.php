@@ -1165,4 +1165,102 @@ final class ImplementHandlerTest extends TestCase
         self::assertStringContainsString('behavior unjudged', (string) ($opLanded['verified'] ?? ''));
         self::assertStringContainsString("currency = 'USD'", (string) file_get_contents($opPath));
     }
+
+    /**
+     * A judge that executes zero tests judged nothing, so it must not land a body as green. This is
+     * the runner the app ships, not an injected one, under a phpunit.xml that relaxes warnings and
+     * excludes a group: without --fail-on-empty-test-suite PHPUnit exits 0 in both refused cases.
+     */
+    public function testTheDefaultRunnerRefusesAJudgeThatExecutesNoTests(): void
+    {
+        $this->withTheRunnerThisAppShips();
+        $asserts = "    {\n        self::assertSame('hola rod', (new App\\Plugins\\Demo\\Services\\GreeterService())->greet('rod'));\n    }\n";
+        $red = str_replace('hola rod', 'adios rod', $asserts);
+
+        // Single-fault negative controls: the same honest body and config, only the judge changes.
+        $judgesNothing = [
+            'no test methods' => '',
+            'its only test is red and excluded by group' => "    #[PHPUnit\\Framework\\Attributes\\Group('slow')]\n    public function testGreet(): void\n" . $red,
+        ];
+        foreach ($judgesNothing as $label => $methods) {
+            $refused = $this->landUnderDefaultRunner($methods, $this->contenidoValido());
+            self::assertFalse($refused['ok'], $label . ': ' . ($refused['verified'] ?? ''));
+            self::assertStringContainsString('No tests executed!', (string) $refused['error'], $label);
+            self::assertSame($this->cascaron(), file_get_contents($this->archivo()), "rollback failed: {$label}");
+        }
+
+        // Positive control: one test that does run lands the honest body and refuses the fake one.
+        $real = "    public function testGreet(): void\n" . $asserts;
+        $landed = $this->landUnderDefaultRunner($real, $this->contenidoValido());
+        self::assertTrue($landed['ok'], $landed['error'] ?? '');
+        self::assertStringContainsString('behavior (GreeterServiceTest green)', (string) $landed['verified']);
+        self::assertSame($this->contenidoValido(), file_get_contents($this->archivo()));
+
+        $fake = $this->landUnderDefaultRunner($real, str_replace("'hola ' . \$name", "'fake'", $this->contenidoValido()));
+        self::assertFalse($fake['ok'], 'a body that fakes the behavior must be refused');
+        self::assertStringContainsString('hola rod', (string) $fake['error']);
+        self::assertSame($this->cascaron(), file_get_contents($this->archivo()));
+    }
+
+    /** The untouched `make test` placeholder is answered before the runner, so it still lands unjudged. */
+    public function testTheDefaultRunnerLeavesTheUntouchedPlaceholderUnjudged(): void
+    {
+        $this->withTheRunnerThisAppShips();
+        $stub = (new TestGenerator())->generate(new GenerationContext('Demo', 'GreeterServiceTest', [], $this->raiz))->files[0];
+        file_put_contents($this->raiz . '/tests/Plugins/Demo/GreeterServiceTest.php', $stub->contents);
+
+        $landed = $this->fromTheAppRoot(fn (): array => $this->implement($this->contenidoValido()));
+        self::assertTrue($landed['ok'], $landed['error'] ?? '');
+        self::assertStringContainsString('behavior unjudged', (string) $landed['verified']);
+        self::assertStringContainsString('untouched placeholder testDeclareWhatItMustDo', (string) $landed['verified']);
+        self::assertSame($this->contenidoValido(), file_get_contents($this->archivo()));
+    }
+
+    /** Ships the REAL phpunit as the app's own binary, under a config that lets an empty run exit 0. */
+    private function withTheRunnerThisAppShips(): void
+    {
+        $this->conJuezConductual();
+        $phpunit = \dirname(__DIR__, 2) . '/vendor/bin/phpunit';
+        if (!is_file($phpunit)) {
+            $phpunit = \dirname(__DIR__, 3) . '/../vendor/bin/phpunit';
+        }
+        mkdir($this->raiz . '/vendor/bin', 0o775, true);
+        symlink($phpunit, $this->raiz . '/vendor/bin/phpunit');
+        file_put_contents(
+            $this->raiz . '/phpunit.xml',
+            '<phpunit bootstrap="tests/bootstrap.php" cacheResult="false" failOnPhpunitWarning="false">'
+            . '<testsuites><testsuite name="App"><directory>tests</directory></testsuite></testsuites>'
+            . '<groups><exclude><group>slow</group></exclude></groups></phpunit>',
+        );
+    }
+
+    /** @return array<string, mixed> */
+    private function landUnderDefaultRunner(string $testMethods, string $body): array
+    {
+        file_put_contents($this->archivo(), $this->cascaron());
+        file_put_contents(
+            $this->raiz . '/tests/Plugins/Demo/GreeterServiceTest.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nfinal class GreeterServiceTest extends PHPUnit\\Framework\\TestCase\n{\n{$testMethods}}\n",
+        );
+
+        return $this->fromTheAppRoot(fn (): array => $this->implement($body));
+    }
+
+    /**
+     * PHPUnit reads the phpunit.xml of the working directory, which for `coa` is the app root.
+     *
+     * @param \Closure(): array<string, mixed> $act
+     *
+     * @return array<string, mixed>
+     */
+    private function fromTheAppRoot(\Closure $act): array
+    {
+        $before = (string) getcwd();
+        chdir($this->raiz);
+        try {
+            return $act();
+        } finally {
+            chdir($before);
+        }
+    }
 }

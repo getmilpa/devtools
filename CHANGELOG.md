@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.59.7](https://github.com/getmilpa/devtools/compare/v0.59.6...v0.59.7) (2026-12-29)
+
+
+### Bug Fixes
+
+* **source:** add trial workspace guidance to page and contract ([#255](https://github.com/getmilpa/devtools/issues/255)) ([92c8eec](https://github.com/getmilpa/devtools/commit/92c8eece59ca8fdf9e6a6b434ba30e9020bccd76))
+
 ## [0.59.6](https://github.com/getmilpa/devtools/compare/v0.59.5...v0.59.6) (2026-12-29)
 
 

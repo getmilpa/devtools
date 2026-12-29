@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.59.5](https://github.com/getmilpa/devtools/compare/v0.59.4...v0.59.5) (2026-12-29)
+
+
+### Bug Fixes
+
+* **implement:** refuse a behavioral judge that executes no tests ([#252](https://github.com/getmilpa/devtools/issues/252)) ([4c54f45](https://github.com/getmilpa/devtools/commit/4c54f45e1215e812dcae160f53d565b37766c631))
+* **implement:** report untouched test placeholder as unjudged ([#249](https://github.com/getmilpa/devtools/issues/249)) ([2f172bf](https://github.com/getmilpa/devtools/commit/2f172bf4a3edd26521111df28595fc80f377311c))
+* **test:** pass --fail-on-empty-test-suite to PHPUnit ([#251](https://github.com/getmilpa/devtools/issues/251)) ([ca1d6b9](https://github.com/getmilpa/devtools/commit/ca1d6b9a7502897112314d6eeb4a9ebc054b14c6))
+
 ## [0.59.4](https://github.com/getmilpa/devtools/compare/v0.59.3...v0.59.4) (2026-12-27)
 
 

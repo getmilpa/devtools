@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.60.0](https://github.com/getmilpa/devtools/compare/v0.59.9...v0.60.0) (2026-12-30)
+
+
+### Features
+
+* **make:** support nullable ?type prefix and json input in field DSL ([#261](https://github.com/getmilpa/devtools/issues/261)) ([605895d](https://github.com/getmilpa/devtools/commit/605895dae0097d80b56f19ace3555689ed1128df))
+
 ## [0.59.9](https://github.com/getmilpa/devtools/compare/v0.59.8...v0.59.9) (2026-12-29)
 
 

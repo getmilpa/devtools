@@ -55,7 +55,7 @@ use Milpa\DevTools\Support\ComposerAutoload;
  */
 final class ResourceGenerator implements GeneratorInterface
 {
-    private const RELATION_TOKEN = '/^(\??)([A-Za-z_]\w*):belongsTo:([A-Za-z_]\w*)$/';
+    private const RELATION_TOKEN = '/^(\??)([A-Za-z_]\w*):(\??)belongsTo:([A-Za-z_]\w*)$/';
 
     public function __construct(
         private readonly CrudGenerator $crudGenerator = new CrudGenerator(),
@@ -282,9 +282,9 @@ final class ResourceGenerator implements GeneratorInterface
                 continue;
             }
             if (preg_match(self::RELATION_TOKEN, $entry, $m) === 1) {
-                $column = self::relationColumn($m[3]);
-                $relations[] = ['field' => $m[2], 'target' => $m[3], 'column' => $column];
-                $entry = $m[1] . $column . ':int';
+                $column = self::relationColumn($m[4]);
+                $relations[] = ['field' => $m[2], 'target' => $m[4], 'column' => $column];
+                $entry = $m[1] . $column . ':' . $m[3] . 'int';
             }
             $entries[] = $entry;
         }

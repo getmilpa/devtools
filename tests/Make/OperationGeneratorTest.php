@@ -356,9 +356,9 @@ final class OperationGeneratorTest extends TestCase
     public function testAFieldThatIsNotAnInputIsRefusedAndNothingIsGuessed(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('«datos:json»');
+        $this->expectExceptionMessage('«datos:blob»');
 
-        $this->make('PrestarHerramienta', ['operation' => 'herramientas:prestar', 'fields' => 'id:int, datos:json']);
+        $this->make('PrestarHerramienta', ['operation' => 'herramientas:prestar', 'fields' => 'id:int, datos:blob']);
     }
 
     /**
@@ -398,7 +398,7 @@ final class OperationGeneratorTest extends TestCase
             self::fail("«{$fields}» was taken for an input");
         } catch (\InvalidArgumentException $refused) {
             self::assertStringContainsString("«{$named}» is not an input an operation scaffold declares", $refused->getMessage());
-            self::assertStringContainsString('string, text, int, bigint, bool, float, decimal, date, datetime, timestamp, uuid', $refused->getMessage());
+            self::assertStringContainsString('string, text, int, bigint, bool, float, decimal, date, datetime, timestamp, uuid, json', $refused->getMessage());
             self::assertStringContainsString('name:string:120', $refused->getMessage());
             self::assertStringContainsString('name:decimal:10,2', $refused->getMessage());
         }
@@ -427,7 +427,7 @@ final class OperationGeneratorTest extends TestCase
         yield 'a scale after a space' => ['a:decimal:10, 2', '2'];
         yield 'a precision and its scale in one piece' => ['a:decimal:10|2', 'a:decimal:10|2'];
         yield 'a scale of no decimal' => ['a:int,2', '2'];
-        yield 'a type nobody reads' => ['a:json', 'a:json'];
+        yield 'a type nobody reads' => ['a:blob', 'a:blob'];
         yield 'a type in capitals' => ['a:Date', 'a:Date'];
     }
 

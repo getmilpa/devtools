@@ -268,9 +268,10 @@ so both names are the same value. Everything else is optional and per-kind: `--f
 `--description`, `--operation`, `--flavor`, `--dsn`, `--public-reads`.
 
 The `--fields` of an `operation` are its input: `string`, `text`, `int`, `bigint`, `bool`, `float`, `decimal`, `date`,
-`datetime`, `timestamp` and `uuid`, with `?` for an optional one and `name:type=value` for a default. `string:120`,
-`decimal:10` and `decimal:10,2` are read as they are for an entity. The input contract holds the PHP type only — a date
-arrives as text — so the answer lists the lengths, precisions and forms that `run()` has to check.
+`datetime`, `timestamp`, `uuid` and `json`, with `?` before the name or the type for an optional one and `name:type=value`
+for a default. `string:120`, `decimal:10` and `decimal:10,2` are read as they are for an entity. The input contract holds
+the PHP type only — a date arrives as text, a `json` as a list and never an object — so the answer lists the lengths,
+precisions and forms that `run()` has to check.
 
 `what=form` writes a public form that works as written, with `milpa/forms` and `milpa/web-security` installed: the page
 with its CSRF protection, the entity it keeps, and one operation the page, the terminal and MCP all run.

@@ -15,8 +15,8 @@ declare(strict_types=1);
 namespace Milpa\DevTools\Make;
 
 /**
- * Parses the `--fields` DSL (`name:type[:mods]`, comma-separated; leading `?` = nullable) into a
- * list of {@see FieldSpec}. Supports scalars (+ length / precision,scale mods), `enum:<Enum>`, and
+ * Parses the `--fields` DSL (`name:type[:mods]`, comma-separated; a `?` before the name or before the type =
+ * nullable) into a list of {@see FieldSpec}. Supports scalars (+ length / precision,scale mods), `enum:<Enum>`, and
  * `<name>:belongsTo:<Target>` for callers that can honor or deliberately degrade a relation token.
  * Runtime entity callers pass `supportsRelations: false`, which removes that token from unknown-type
  * suggestions and routes every explicit relation token to the scalar-first refusal.
@@ -34,6 +34,8 @@ final class FieldParser
         'decimal' => ['string', 'decimal'],
         'datetime' => ['\DateTime', 'datetime'],
         'date' => ['\DateTime', 'date'],
+        'timestamp' => ['\DateTime', 'datetime'],
+        'uuid' => ['string', 'guid'],
         'json' => ['array', 'json'],
     ];
 
@@ -90,15 +92,11 @@ final class FieldParser
 
     private function parseField(string $token, bool $supportsRelations): FieldSpec
     {
-        $nullable = false;
-        if (str_starts_with($token, '?')) {
-            $nullable = true;
-            $token = substr($token, 1);
-        }
-
-        $parts = explode(':', $token);
-        $name = trim($parts[0]);
-        $type = trim($parts[1] ?? '');
+        $parts = array_map(trim(...), explode(':', $token));
+        // One mark each: before the name, or before the type as PHP writes it. A second one is part of no name and no type.
+        $name = (string) preg_replace('/^\?\s*/', '', $parts[0]);
+        $type = (string) preg_replace('/^\?\s*/', '', $parts[1] ?? '');
+        $nullable = $name !== $parts[0] || $type !== ($parts[1] ?? '');
 
         if ($name === '' || $type === '') {
             throw new \InvalidArgumentException("malformed field '{$token}' (expected name:type)");
@@ -211,15 +209,15 @@ final class FieldParser
         }
 
         if ($type === 'decimal') {
-            if (preg_match('/^(\d+)\|(\d+)$/', $mod, $m) !== 1) {
-                throw new \InvalidArgumentException("invalid decimal modifier '{$mod}' on '{$name}' (expected precision,scale)");
+            if (preg_match('/^([1-9]\d*)\|(\d+)$/D', $mod, $m) !== 1 || (int) $m[2] > (int) $m[1]) {
+                throw new \InvalidArgumentException('invalid decimal modifier \'' . strtr($mod, '|', ',') . "' on '{$name}' (expected precision,scale)");
             }
 
             return ['precision' => (int) $m[1], 'scale' => (int) $m[2]];
         }
 
         if ($type === 'string') {
-            if (!ctype_digit($mod)) {
+            if (preg_match('/^[1-9]\d*$/D', $mod) !== 1) {
                 throw new \InvalidArgumentException("invalid length modifier '{$mod}' on '{$name}'");
             }
 

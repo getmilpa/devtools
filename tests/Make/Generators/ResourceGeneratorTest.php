@@ -21,6 +21,7 @@ use Milpa\DevTools\Make\Generators\PluginGenerator;
 use Milpa\DevTools\Make\Generators\ResourceGenerator;
 use Milpa\DevTools\Make\PlannedFile;
 use Milpa\DevTools\Make\PostconditionVerifier;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -123,9 +124,11 @@ final class ResourceGeneratorTest extends TestCase
      * `make entity` gives, the resource DEGRADES it to the `<target>_id:int` scalar that refusal
      * prescribes, and the postcondition report NAMES the relation as an advisory check.
      */
-    public function testBelongsToDegradesToTheScalarColumnAndIsNamedInTheReport(): void
+    #[TestWith(['?owner:belongsTo:UserGroup'])]
+    #[TestWith(['owner:?belongsTo:UserGroup'])]
+    public function testBelongsToDegradesToTheScalarColumnAndIsNamedInTheReport(string $relation): void
     {
-        $ctx = $this->context('Todos', 'Task', 'title:string, ?owner:belongsTo:UserGroup');
+        $ctx = $this->context('Todos', 'Task', 'title:string, ' . $relation);
 
         $result = (new ResourceGenerator())->generate($ctx);
 

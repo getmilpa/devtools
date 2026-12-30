@@ -378,7 +378,7 @@ final class EntityGeneratorRuntimeTest extends TestCase
             $this->fail('expected an InvalidArgumentException');
         } catch (\InvalidArgumentException $e) {
             $this->assertSame(
-                "unknown field type 'Lista' for field 'belongsTo' — valid: string, text, int, bigint, bool, float, decimal, datetime, date, json",
+                "unknown field type 'Lista' for field 'belongsTo' — valid: string, text, int, bigint, bool, float, decimal, datetime, date, timestamp, uuid, json",
                 $e->getMessage(),
             );
         }

@@ -74,6 +74,42 @@ final class FieldParserTest extends TestCase
         $this->assertTrue($fields[2]->nullable);
     }
 
+    /** The mark reads the same on the name and on the type, whatever the type is. */
+    #[TestWith(['string:120'])]
+    #[TestWith(['decimal:10,2'])]
+    #[TestWith(['datetime'])]
+    #[TestWith(['timestamp'])]
+    #[TestWith(['uuid'])]
+    #[TestWith(['json'])]
+    #[TestWith(['enum:Kind(a,b)'])]
+    #[TestWith(['belongsTo:Client'])]
+    public function testTheNullableMarkMayBeOnTheType(string $type): void
+    {
+        $parser = new FieldParser();
+        [$field, $next] = $parser->parse("f:?{$type}, next:{$type}");
+
+        $this->assertTrue($field->nullable);
+        $this->assertFalse($next->nullable, 'the mark is of one field');
+        $this->assertEquals([$field], $parser->parse("?f:{$type}"));
+        $this->assertEquals([$field], $parser->parse("?f:?{$type}"));
+    }
+
+    #[TestWith(['f:?', "malformed field 'f:?'"])]
+    #[TestWith(['?', "malformed field '?'"])]
+    #[TestWith(['f:??datetime', "unknown field type '?datetime' for field 'f'"])]
+    #[TestWith(['??f:datetime', 'field name «?f» is not a name'])]
+    #[TestWith(['f:?unknown', "unknown field type 'unknown' for field 'f'"])]
+    #[TestWith(['f:?string:0', "invalid length modifier '0' on 'f'"])]
+    #[TestWith(['f:?decimal:0', "invalid decimal modifier '0' on 'f'"])]
+    #[TestWith(['f:decimal:0,0', "invalid decimal modifier '0,0' on 'f'"])]
+    #[TestWith(['f:decimal:2,4', "invalid decimal modifier '2,4' on 'f'"])]
+    public function testWhatIsMarkedAndNoTypeIsRefused(string $dsl, string $said): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage($said);
+        (new FieldParser())->parse($dsl);
+    }
+
     public function testEmptyDslIsNoFields(): void
     {
         $this->assertSame([], (new FieldParser())->parse('  '));

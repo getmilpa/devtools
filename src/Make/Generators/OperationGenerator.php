@@ -71,14 +71,14 @@ final class OperationGenerator implements GeneratorInterface
     /** The inputs a scaffold declares, and the PHP type each one is: a field as it crosses a wire, so a date is its text. */
     private const INPUTS = [
         'string' => 'string', 'text' => 'string', 'int' => 'int', 'bigint' => 'int', 'bool' => 'bool', 'float' => 'float', 'decimal' => 'float',
-        'date' => 'string', 'datetime' => 'string', 'timestamp' => 'string', 'uuid' => 'string',
+        'date' => 'string', 'datetime' => 'string', 'timestamp' => 'string', 'uuid' => 'string', 'json' => 'array',
     ];
 
     /** What may follow a type, as it does in an entity's field, and after which: a length, or a precision and its scale. */
     private const MODIFIERS = ['string' => '/^[1-9]\d*$/D', 'decimal' => '/^([1-9]\d*)(?:,(\d+))?$/D'];
 
-    /** The types whose form no contract holds: they arrive as whatever text was sent. */
-    private const FORMS = ['date', 'datetime', 'timestamp', 'uuid'];
+    /** The types whose form no contract holds: they arrive as whatever text, or whatever list, was sent. */
+    private const FORMS = ['date', 'datetime', 'timestamp', 'uuid', 'json'];
 
     /** How the sentence an unfilled scaffold answers with ends, after its class name: what «unfilled» is read by. */
     public const UNFILLED = '::run() is a scaffold — fill it with implement';
@@ -560,22 +560,23 @@ final class OperationGenerator implements GeneratorInterface
     {
         $required = [];
         $optional = [];
+        $documented = '';
         foreach (self::inputsIn($fields) as ['field' => $field, 'name' => $name, 'php' => $type, 'nullable' => $nullable, 'default' => $default]) {
-            if ($default !== null) {
-                $rendered = self::renderDefault($default, $type, $nullable, $field);
-                $prefix = $nullable ? '?' : '';
-                $optional[] = "        public readonly {$prefix}{$type} \${$name} = {$rendered},";
-            } elseif ($nullable) {
-                $optional[] = "        public readonly ?{$type} \${$name} = null,";
+            $parameter = '        public readonly ' . ($nullable ? '?' : '') . "{$type} \${$name}";
+            if ($default !== null || $nullable) {
+                $optional[] = $parameter . ' = ' . self::renderDefault($default ?? 'null', $type, $nullable, $field) . ',';
             } else {
-                $required[] = "        public readonly {$type} \${$name},";
+                $required[] = $parameter . ',';
             }
+            // An array says nothing of its values, and the analyser of a house asks (missingType.iterableValue).
+            $documented .= $type === 'array' ? '     * @param array<mixed>' . ($nullable ? '|null' : '') . " \${$name}\n" : '';
         }
         if ($required === [] && $optional === []) {
             return '';
         }
 
-        return "    public function __construct(\n" . implode("\n", [...$required, ...$optional]) . "\n    ) {\n    }\n\n";
+        return ($documented === '' ? '' : "    /**\n{$documented}     */\n")
+            . "    public function __construct(\n" . implode("\n", [...$required, ...$optional]) . "\n    ) {\n    }\n\n";
     }
 
     /**
@@ -659,11 +660,13 @@ final class OperationGenerator implements GeneratorInterface
     {
         $unheld = array_filter(array_column(self::inputsIn($fields), 'unheld'));
 
-        return $unheld === [] ? '' : 'run() has to check what the input contract does not: ' . implode(', ', $unheld) . '. ';
+        return $unheld === [] ? '' : 'run() has to check what the input contract does not: ' . implode(', ', $unheld) . '. '
+            . (preg_grep('/:json$/', $unheld) === [] ? '' : 'A json input is a JSON list: its contract (type: array) refuses an object, so take '
+                . 'pairs as a list of {key, value}, or each key as a field of its own. ');
     }
 
     /**
-     * Validates and renders a scalar default literal for an optional operation parameter.
+     * Validates and renders the default literal of an optional operation parameter: a scalar, or the empty list.
      *
      * @throws \InvalidArgumentException when the default does not match the declared PHP type
      */
@@ -701,6 +704,10 @@ final class OperationGenerator implements GeneratorInterface
             }
 
             return $lower;
+        }
+
+        if ($phpType === 'array') {
+            return $trimmed === '[]' ? '[]' : throw new \InvalidArgumentException("«{$field}» has invalid json default «{$trimmed}» — use [], or mark it nullable");
         }
 
         // Strip matching outer single or double quotes when provided, then render safely as single-quoted PHP string.

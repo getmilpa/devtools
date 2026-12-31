@@ -62,12 +62,12 @@ final class ConstructionProbe
      *
      * `operation` is there when the class is an operation the booted house offers (greenhouse evidence/1154): its
      * name, whether the entry that lists it handed `run()` everything it works through, and — when it did not —
-     * each type it could not hand with what the house answered.
+     * each type it could not hand with what the house answered, and the parameter when that entry is told its name.
      *
      * `declaration` is there, alone, when the contract of a declared operation cannot be derived — of this class, or
      * of one that keeps the house down while this class is not itself a sound operation: the contract's own sentence.
      *
-     * @return array{unjudged?: string, declaration?: string, routes?: list<string>, built?: bool, error?: string, unresolvable?: list<array{parameter: string, type: string}>, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string}>}}
+     * @return array{unjudged?: string, declaration?: string, routes?: list<string>, built?: bool, error?: string, unresolvable?: list<array{parameter: string, type: string}>, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}}
      */
     public function probe(string $root, string $class): array
     {
@@ -119,7 +119,7 @@ final class ConstructionProbe
      *
      * @param array<mixed> $answer
      *
-     * @return array{}|array{operation: array{name: string, handed: bool, unhanded: list<array{type: string, error: string}>}}
+     * @return array{}|array{operation: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}}
      */
     private static function operationIn(array $answer): array
     {
@@ -130,7 +130,8 @@ final class ConstructionProbe
         $unhanded = [];
         foreach ((array) ($said['unhanded'] ?? []) as $entry) {
             if (\is_array($entry) && \is_string($entry['type'] ?? null)) {
-                $unhanded[] = ['type' => $entry['type'], 'error' => \is_string($entry['error'] ?? null) ? $entry['error'] : ''];
+                $unhanded[] = ['type' => $entry['type'], 'error' => \is_string($entry['error'] ?? null) ? $entry['error'] : '']
+                    + (\is_string($entry['parameter'] ?? null) ? ['parameter' => $entry['parameter']] : []);
             }
         }
 
@@ -150,16 +151,19 @@ final class ConstructionProbe
      * until the first call. The fix is one exact edit of that entry, and it is written out here: with one entity
      * in the plugin it names it; with several it leaves the name to whoever knows which.
      *
+     * Over several entities the entry goes by the name of each parameter (getmilpa/framework#271). What it does not
+     * hand then is a name it does not have — a parameter renamed in `run()` — and the names it has are said.
+     *
      * Anything else nobody registered is the defect a controller's constructor has, and takes the same fix: its
      * type registered in the plugin's `boot()`.
      *
-     * @param string                                   $pluginDir the plugin's source directory
-     * @param string                                   $fqcn      the operation's class
-     * @param list<array{type: string, error: string}> $unhanded
+     * @param string                                                       $pluginDir the plugin's source directory
+     * @param string                                                       $fqcn      the operation's class
+     * @param list<array{type: string, error: string, parameter?: string}> $unhanded
      */
     public static function unhanded(string $pluginDir, string $plugin, string $class, string $fqcn, string $name, array $unhanded): string
     {
-        $asked = implode('; ', array_map(static fn (array $u): string => $u['type'] . ', and the house answered: ' . rtrim($u['error'], '. '), $unhanded));
+        $asked = implode('; ', array_map(static fn (array $u): string => $u['type'] . (isset($u['parameter']) ? ' $' . $u['parameter'] : '') . ', and the house answered: ' . rtrim($u['error'], '. '), $unhanded));
         $text = "refused: the house cannot hand «{$class}» what its run() works through — «{$name}» asked for {$asked}.\n"
             . "What run() takes is found by the entry that lists this operation in operations() of its plugin, and by nothing else.\n";
         $again = "Then send this same implement plugin={$plugin} class={$class} again.";
@@ -167,12 +171,17 @@ final class ConstructionProbe
         $types = array_column($unhanded, 'type');
         $others = array_values(array_filter($types, static fn (string $type): bool => $type !== self::REPOSITORY));
         $steps = [];
-        if (\in_array(self::REPOSITORY, $types, true)) {
+        $source = (string) @file_get_contents($pluginDir . '/' . $plugin . '.php');
+        $byName = array_diff_key(\Milpa\DevTools\Make\Generators\OperationGenerator::entitiesHandedTo($source, $class), ['' => true]);
+        if ($byName !== [] && \in_array(self::REPOSITORY, $types, true)) {
+            $text .= 'Its entry hands each repository by the name of its parameter: '
+                . implode(', ', array_map(static fn (string $name, string $entity): string => "\${$name} (" . substr((string) strrchr('\\' . $entity, '\\'), 1) . ')', array_keys($byName), $byName)) . ".\n";
+            $steps = self::handedByName($plugin, $byName, array_column(array_filter($unhanded, static fn (array $u): bool => $u['type'] === self::REPOSITORY), 'parameter'));
+        } elseif (\in_array(self::REPOSITORY, $types, true)) {
             $entities = \Milpa\DevTools\Make\Generators\OperationGenerator::entitiesIn($pluginDir);
             $text .= 'A repository has no class to be found by: it is reached by its entity, under the id `make entity` registered it with. '
                 . ($entities === [] ? "This plugin has no entity yet.\n" : "This plugin's entities: " . implode(', ', $entities) . ".\n");
             $byClass = \Milpa\DevTools\Make\Generators\OperationGenerator::entry($fqcn);
-            $source = (string) @file_get_contents($pluginDir . '/' . $plugin . '.php');
             $namespace = substr($fqcn, 0, (int) strrpos($fqcn, '\\Operations\\'));
             $entity = \count($entities) === 1 ? $entities[0] : '<Entity>';
             $byEntity = \Milpa\DevTools\Make\Generators\OperationGenerator::entry($fqcn, $namespace . '\\Entities\\' . $entity);
@@ -190,6 +199,33 @@ final class ConstructionProbe
         $steps[] = $again;
 
         return $text . "In this order:\n" . implode("\n", array_map(static fn (int $n, string $step): string => ($n + 1) . '. ' . $step, array_keys($steps), $steps));
+    }
+
+    /**
+     * What fixes an entry that hands repositories by name, for each it could not hand: a name it does not have, or one
+     * whose repository nobody registered. With no name at all, nobody told it one.
+     *
+     * @param array<string, string> $byName the entity of each name the entry has
+     * @param list<string>          $asked  the parameters it handed nothing for
+     *
+     * @return list<string>
+     */
+    private static function handedByName(string $plugin, array $byName, array $asked): array
+    {
+        if ($asked === []) {
+            return ['Update milpa/command to 0.32.3 or later: the one installed tells an entry the type alone, and this one goes by the name of the parameter.'];
+        }
+        $steps = [];
+        $renamed = array_diff($asked, array_keys($byName));
+        if ($renamed !== []) {
+            $steps[] = 'Name the parameters of run() as its entry does, or add an arm for $' . implode(' and $', $renamed)
+                . " to the match of its entry — edit plugin={$plugin} class={$plugin}.";
+        }
+        foreach (array_intersect_key($byName, array_flip($asked)) as $entity) {
+            $steps[] = 'Register the repository of ' . substr((string) strrchr('\\' . $entity, '\\'), 1) . " in boot() of {$plugin}, under \\{$entity}::class . 'Repository', as `make entity` does.";
+        }
+
+        return $steps;
     }
 
     /**

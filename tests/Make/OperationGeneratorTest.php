@@ -34,6 +34,7 @@ use Milpa\DevTools\Make\PlannedFile;
 use Milpa\Data\RepositoryInterface;
 use Milpa\Interfaces\Di\DIContainerInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -429,6 +430,57 @@ final class OperationGeneratorTest extends TestCase
         yield 'a scale of no decimal' => ['a:int,2', '2'];
         yield 'a type nobody reads' => ['a:blob', 'a:blob'];
         yield 'a type in capitals' => ['a:Date', 'a:Date'];
+        yield 'a type that only begins like an enum' => ['plan:enum-type', 'plan:enum-type'];
+        yield 'an enum under a name that is none' => ['123:enum:2nd(a,b)', '123:enum:2nd(a,b)'];
+        yield 'cases of no class' => ['plan:enum(a,b)', 'plan:enum(a,b)'];
+        yield 'a parenthesis nobody opened' => ['a:blob), b:int', 'a:blob)'];
+        yield 'a parenthesis closed before it opens' => ['a:blob)(x,y), b:int', 'a:blob)(x,y)'];
+        yield 'one parenthesis after another' => ['a:blob(x,y)(z,w), b:int', 'a:blob(x,y)(z,w)'];
+        yield 'an equals inside a parenthesis' => ['a:blob(x=1,y), b:int', 'a:blob(x=1,y)'];
+    }
+
+    /**
+     * An enum is no input the scaffold writes, and the refusal has to say so of the WHOLE field: cut at its first comma
+     * it read «plan:enum:PlanKind(free» is not an input, and a real build went looking for a parenthesis
+     * (getmilpa/framework#272).
+     */
+    #[TestWith(['plan:enum:PlanKind(free,pro)', 'plan:enum:PlanKind(free,pro)', 'plan:string', 'PlanKind'])]
+    #[TestWith(['id:int, plan:enum:PlanKind(free, pro, team), seats:int', 'plan:enum:PlanKind(free, pro, team)', 'plan:string', 'PlanKind'])]
+    #[TestWith(['plan:enum:PlanKind', 'plan:enum:PlanKind', 'plan:string', 'PlanKind'])]
+    #[TestWith(['plan:enum:\PlanKind(free,pro)', 'plan:enum:\PlanKind(free,pro)', 'plan:string', 'PlanKind'])]
+    #[TestWith(['?plan:enum:PlanKind(free,pro)', '?plan:enum:PlanKind(free,pro)', '?plan:string', 'PlanKind'])]
+    #[TestWith(['plan:?enum:PlanKind(free,pro)', 'plan:?enum:PlanKind(free,pro)', '?plan:string', 'PlanKind'])]
+    #[TestWith(['plan:enum:PlanKind(free,pro)=free', 'plan:enum:PlanKind(free,pro)=free', 'plan:string', 'PlanKind'])]
+    #[TestWith(['plan:enum', 'plan:enum', 'plan:string', 'the enum'])]
+    #[TestWith(['plan:enum:Other\PlanKind(free,pro)', 'plan:enum:Other\PlanKind(free,pro)', 'plan:string', 'the enum'])]
+    #[TestWith(['plan:enum:PlanKind(free, seats:int', 'plan:enum:PlanKind(free, seats:int', 'plan:string', 'PlanKind'])]
+    #[TestWith(['plan:enum:PlanKind((a,b),c), seats:int', 'plan:enum:PlanKind((a,b),c)', 'plan:string', 'PlanKind'])]
+    #[TestWith(['id:int, plan:enum:PlanKind(a,(b,(c,d)),e)=a, seats:int', 'plan:enum:PlanKind(a,(b,(c,d)),e)=a', 'plan:string', 'PlanKind'])]
+    #[TestWith(['plan : enum : PlanKind(a,b)', 'plan : enum : PlanKind(a,b)', 'plan:string', 'PlanKind'])]
+    #[TestWith(['plan:enum=free', 'plan:enum=free', 'plan:string', 'the enum'])]
+    #[TestWith(['plan:enum:2nd(a,b)', 'plan:enum:2nd(a,b)', 'plan:string', 'the enum'])]
+    public function testAnEnumIsRefusedWholeSayingHowAnOperationTakesOne(string $fields, string $named, string $instead, string $enum): void
+    {
+        try {
+            $this->make('Override', ['operation' => 'plans:override', 'fields' => $fields]);
+            self::fail("«{$fields}» was taken for an input");
+        } catch (\InvalidArgumentException $refused) {
+            self::assertStringStartsWith("«{$named}» is an enum, and an operation scaffold declares scalar inputs — write {$instead} and check it against {$enum} in run()", $refused->getMessage());
+            self::assertStringContainsString('or, once scaffolded, give that parameter of the constructor the enum as its type', $refused->getMessage());
+            self::assertStringContainsString('enum:<Class>(case1,case2) is for make entity, crud, resource and form', $refused->getMessage());
+        }
+    }
+
+    /** A parenthesis in a type is of its field, whatever the type: the refusal names it whole. In a default it is text. */
+    public function testAParenthesisBelongsToTheTypeItFollowsAndToNoDefault(): void
+    {
+        $operation = $this->fileNamed($this->make('Lend', ['operation' => 'tools:lend', 'fields' => 'a:string=(, b:int, c:string=)'])->files, 'Lend.php')->contents;
+        self::assertSame(['int $b', "string \$a = '('", "string \$c = ')'"], $this->inputsOf($operation));
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('«plan:PlanKind(free,pro)» is not an input an operation scaffold declares');
+
+        $this->make('Lend', ['operation' => 'tools:lend', 'fields' => 'b:int, plan:PlanKind(free,pro)']);
     }
 
     /** A decimal inside the default of another field is that field's text: the comma after it still ends the field. */

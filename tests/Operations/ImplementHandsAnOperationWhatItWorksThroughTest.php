@@ -18,6 +18,7 @@ use Milpa\Command\Declaration\DeclaredOperation;
 use Milpa\DevTools\Operations\ConstructionProbe;
 use Milpa\DevTools\Operations\ImplementHandler;
 use Milpa\DevTools\Support\RootResolver;
+use Milpa\DevTools\Tests\Fixtures\ResolverToldTheName;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -34,6 +35,8 @@ final class ImplementHandsAnOperationWhatItWorksThroughTest extends TestCase
 {
     private const BY_CLASS = 'fn (string $type): object => $this->container->get($type)';
     private const BY_ENTITY = "fn (string \$type): object => \$type === \\Milpa\\Data\\RepositoryInterface::class ? \$this->container->get(\\App\\Plugins\\Bodega\\Entities\\Caja::class . 'Repository') : \$this->container->get(\$type)";
+
+    private const BY_NAME = "fn (string \$type, string \$name): object => \$type === \\Milpa\\Data\\RepositoryInterface::class ? \$this->container->get(match (\$name) { 'cajas' => \\App\\Plugins\\Bodega\\Entities\\Caja::class . 'Repository', 'estantes' => \\App\\Plugins\\Bodega\\Entities\\Estante::class . 'Repository', default => \$type }) : \$this->container->get(\$type)";
 
     private string $root;
 
@@ -156,6 +159,122 @@ final class ImplementHandsAnOperationWhatItWorksThroughTest extends TestCase
         self::assertStringNotContainsString('Entities\\Caja::class . \'Repository\'', $error);
     }
 
+    /**
+     * OVER SEVERAL ENTITIES (getmilpa/framework#271). One interface is several repositories, and the entry tells them
+     * apart by the name of the parameter: the body lands, and called through its plugin it writes in each its own.
+     */
+    public function testARunOverTwoEntitiesLandsAndWritesInTheRepositoryOfEach(): void
+    {
+        $this->needsTheNameOfTheParameter();
+        $this->withAnotherEntity();
+
+        $r = $this->implement($this->moves('RepositoryInterface $estantes, ?\Milpa\Command\InvocationContext $context, RepositoryInterface $cajas'));
+
+        self::assertTrue($r['ok'], (string) ($r['error'] ?? ''));
+        self::assertStringContainsString('run() is handed what it works through', (string) $r['verified']);
+        exec(\PHP_BINARY . ' -r ' . escapeshellarg(
+            'require ' . var_export($this->root . '/vendor/autoload.php', true) . '; $c = new \Milpa\Container\DIContainer();'
+            . ' $p = new \App\Plugins\Bodega\Bodega($c); $p->boot(); $op = $p->operations()[0];'
+            . ' ($op->handler)(["etiqueta" => "A"]); echo json_encode(($op->handler)(["etiqueta" => "B"]));',
+        ) . ' 2>&1', $out, $exit);
+        self::assertSame(0, $exit, implode("\n", $out));
+        self::assertSame(
+            ['ok' => true, 'cajas' => ['Caja', 'Caja'], 'estantes' => ['Estante']],
+            json_decode(implode("\n", $out), true),
+            'two boxes and one shelf: a repository handed twice would hold the three',
+        );
+    }
+
+    /** A parameter its entry has no name for is handed nothing. It is refused saying which names there are. */
+    public function testARunThatRenamesARepositoryIsRefusedNamingTheOnesItsEntryHands(): void
+    {
+        $this->needsTheNameOfTheParameter();
+        $this->withAnotherEntity();
+
+        $r = $this->implement($this->moves('RepositoryInterface $estantes, RepositoryInterface $guardadas', '$guardadas'));
+
+        self::assertFalse($r['ok'], 'an operation the house cannot run landed');
+        $error = (string) $r['error'];
+        self::assertStringContainsString('asked for Milpa\\Data\\RepositoryInterface $guardadas, and the house answered: the collaborator is not registered in the container.', $error);
+        self::assertStringNotContainsString('$estantes, and the house answered', $error, 'the one it was handed is not a gap');
+        self::assertStringContainsString('Its entry hands each repository by the name of its parameter: $cajas (Caja), $estantes (Estante).', $error);
+        self::assertMatchesRegularExpression('/1\. Name the parameters of run\(\) as its entry does, or add an arm for \$guardadas to the match of its entry — edit plugin=Bodega class=Bodega\.\n2\. Then send this same implement/', $error);
+        self::assertStringNotContainsString('find:', $error, 'an entry for one entity is no fix of this');
+        self::assertSame(
+            [['type' => 'Milpa\\Data\\RepositoryInterface', 'error' => 'the collaborator is not registered in the container', 'parameter' => 'guardadas']],
+            $r['diagnostic']['result']['unhanded'] ?? null,
+        );
+    }
+
+    /**
+     * What an entry by name could not hand has three reasons, and each its way: a name it does not have, a repository
+     * nobody registered, and a `milpa/command` that tells it no name.
+     */
+    public function testEachReasonAnEntryByNameHandsNothingHasItsOwnWay(): void
+    {
+        $this->withAnotherEntity();
+        $way = fn (array $unhanded): string => ConstructionProbe::unhanded(
+            $this->root . '/src/Plugins/Bodega',
+            'Bodega',
+            'GuardarCaja',
+            'App\\Plugins\\Bodega\\Operations\\GuardarCaja',
+            'bodega:guardar',
+            array_map(static fn (string $parameter): array => ['type' => 'Milpa\\Data\\RepositoryInterface', 'error' => 'no'] + ($parameter === '' ? [] : ['parameter' => $parameter]), $unhanded),
+        );
+        $rename = 'Name the parameters of run() as its entry does, or add an arm for $guardadas';
+        $register = "Register the repository of Estante in boot() of Bodega, under \\App\\Plugins\\Bodega\\Entities\\Estante::class . 'Repository', as `make entity` does.";
+        $update = 'Update milpa/command to 0.32.3 or later: the one installed tells an entry the type alone';
+
+        self::assertStringContainsString("1. {$rename}", $way(['guardadas']));
+        self::assertStringNotContainsString($register, $way(['guardadas']));
+        self::assertStringContainsString("1. {$register}\n2. Then send", $way(['estantes']));
+        self::assertStringContainsString("1. {$rename}", $way(['guardadas', 'estantes']));
+        self::assertStringContainsString("\n2. {$register}\n3. Then send", $way(['guardadas', 'estantes']));
+        self::assertStringContainsString("1. {$update}", $way(['', '']));
+        self::assertStringContainsString("\n2. Then send", $way(['', '']), 'said once, however many it could not hand');
+
+        $this->plugin(self::BY_ENTITY);
+        self::assertStringNotContainsString('by the name of its parameter', $way(['']), 'an entry for one entity goes by no name');
+        self::assertStringContainsString('the resolver `make` writes is', $way(['']));
+    }
+
+    /** The entry that knows the type alone cannot hand two: the contract says so before anything is called. */
+    public function testARunOverTwoEntitiesWhoseEntryKnowsTheTypeAloneIsRefused(): void
+    {
+        $this->needsTheNameOfTheParameter();
+        $this->plugin(self::BY_ENTITY);
+        $before = (string) file_get_contents($this->operationFile());
+
+        $r = $this->implement($this->moves('RepositoryInterface $estantes, RepositoryInterface $cajas'));
+
+        self::assertFalse($r['ok']);
+        self::assertStringContainsString('run() takes more than one Milpa\\Data\\RepositoryInterface ($estantes, $cajas)', (string) $r['error']);
+        self::assertStringContainsString('fn (string $type, string $parameter): object', (string) $r['error']);
+        self::assertSame($before, (string) file_get_contents($this->operationFile()));
+    }
+
+    /** Listed by nobody yet, its declaration is judged as the entry `make` writes for it would have it. */
+    public function testARunOverTwoEntitiesThatNoPluginListsYetLands(): void
+    {
+        file_put_contents($this->root . '/config/boot.php', "<?php\n\nreturn ['container' => new \\Milpa\\Container\\DIContainer(), 'plugins' => []];\n");
+
+        $r = $this->implement($this->moves('RepositoryInterface $estantes, RepositoryInterface $cajas'));
+
+        self::assertTrue($r['ok'], (string) ($r['error'] ?? ''));
+        self::assertStringContainsString('what run() works through unjudged', (string) $r['verified']);
+    }
+
+    /** Who is running it is handed by the house and asked of nobody: an entry that has no answer for it is no gap. */
+    public function testTheContextIsNotAskedOfTheEntry(): void
+    {
+        $this->plugin('fn (string $type): object => throw new \\LogicException("asked for {$type}")');
+
+        $r = $this->implement($this->operation('', '?\Milpa\Command\InvocationContext $context', "return ['ok' => true, 'by' => \$context?->actor];"));
+
+        self::assertTrue($r['ok'], (string) ($r['error'] ?? ''));
+        self::assertStringContainsString('run() is handed what it works through', (string) $r['verified']);
+    }
+
     /** Anything else nobody registered is the same defect, and its fix is the one a controller's has. */
     public function testAServiceNobodyRegisteredIsRefusedNamingItsType(): void
     {
@@ -235,6 +354,44 @@ final class ImplementHandsAnOperationWhatItWorksThroughTest extends TestCase
         self::assertSame($class, $closed['class'] ?? null);
         self::assertSame(['Milpa\\Data\\RepositoryInterface'], $closed['collaborators'] ?? null);
         self::assertSame($resolve, $closed['resolve'] ?? null);
+
+        $this->needsTheNameOfTheParameter();
+        self::assertSame([], $closed['names'] ?? null, 'a resolver that knows the type alone is told no name');
+        $told = (new \ReflectionFunction(DeclaredOperation::from($class, static fn (string $type, string $name): object => new \stdClass())->handler))->getStaticVariables();
+        self::assertSame(['repository'], $told['names'] ?? null, 'and one that takes it is told this one');
+    }
+
+    /** `milpa/command` tells a resolver the name of the parameter from 0.32.3 on. Before it no entry hands several. */
+    private function needsTheNameOfTheParameter(): void
+    {
+        if (!ResolverToldTheName::byTheInstalledCommand()) {
+            self::markTestSkipped(ResolverToldTheName::OTHERWISE);
+        }
+    }
+
+    /** A second entity, Estante, and a plugin that hands both by name. */
+    private function withAnotherEntity(): void
+    {
+        $entities = $this->root . '/src/Plugins/Bodega/Entities/';
+        file_put_contents($entities . 'Estante.php', str_replace('class Caja', 'class Estante', (string) file_get_contents($entities . 'Caja.php')));
+        $this->plugin(self::BY_NAME);
+        $plugin = $this->root . '/src/Plugins/Bodega/Bodega.php';
+        $caja = "        \$this->container->registerService(\n            \\App\\Plugins\\Bodega\\Entities\\Caja::class . 'Repository',\n"
+            . "            new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Bodega\\Entities\\Caja::class),\n        );\n";
+        file_put_contents($plugin, str_replace($caja, $caja . str_replace('Caja', 'Estante', $caja), (string) file_get_contents($plugin), $added));
+        self::assertSame(1, $added);
+    }
+
+    /** A body over two repositories: a box each time, and a shelf when there is none. */
+    private function moves(string $parameters, string $cajas = '$cajas'): string
+    {
+        return $this->operation(
+            "use App\\Plugins\\Bodega\\Entities\\Caja;\nuse App\\Plugins\\Bodega\\Entities\\Estante;\nuse Milpa\\Data\\RepositoryInterface;\n",
+            $parameters,
+            "{$cajas}->save(new Caja(null, \$this->etiqueta));\n        if (\$estantes->all() === []) {\n            \$estantes->save(new Estante(null, \$this->etiqueta));\n        }\n"
+            . "        \$named = static fn (object \$row): string => substr((string) strrchr(\$row::class, '\\\\'), 1);\n\n"
+            . "        return ['ok' => true, 'cajas' => array_map(\$named, {$cajas}->all()), 'estantes' => array_map(\$named, \$estantes->all())];",
+        );
     }
 
     private function operationFile(): string

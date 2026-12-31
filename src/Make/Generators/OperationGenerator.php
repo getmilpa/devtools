@@ -125,29 +125,28 @@ final class OperationGenerator implements GeneratorInterface
         $path = $context->root . '/' . $appDir . '/Plugins/' . $context->plugin . '/Operations/' . $context->name . '.php';
 
         $reads = $context->flag('reads');
-        $named = self::entityOf($context, $appDir);
+        $named = self::entitiesNamed($context, $appDir);
         // WHERE ITS STATE LIVES IS NOT SOMETHING TO REMEMBER TO SAY (greenhouse evidence/1154): a plugin's only
         // entity is the one its operations work over. Which of several is a decision, and nobody made it.
-        $entities = $named === null ? self::entitiesOf($context, $appDir) : [];
-        $entity = $named ?? (\count($entities) === 1 ? $entities[0] : null);
-        $entityFqcn = $entity === null ? null : $appNamespace . '\\Plugins\\' . $context->plugin . '\\Entities\\' . $entity;
+        $has = $named === [] ? self::entitiesOf($context, $appDir) : [];
+        $entities = \count($has) === 1 ? $has : $named;
+        $entityFqcns = array_map(static fn (string $entity): string => "{$appNamespace}\\Plugins\\{$context->plugin}\\Entities\\{$entity}", $entities);
         $name = self::operationName($context);
         $httpPath = self::httpPathOf($context);
         $scope = self::domainOf($name) . ($reads ? ':read' : ':write');
         $description = self::describe($context);
 
         $pluginDir = $context->root . '/' . $appDir . '/Plugins/' . $context->plugin;
-        $entityContract = $entity === null
-            ? null
-            : self::entityContractLine($pluginDir . '/Entities/' . $entity . '.php', $entity);
+        $contracts = [];
+        foreach ($entities as $entity) {
+            $contracts[] = self::entityContractLine($pluginDir . '/Entities/' . $entity . '.php', $entity);
+            $contracts[] = "RepositoryInterface<{$entity}>::find() returns {$entity}|null and all() returns list<{$entity}> directly (no redundant instanceof checks). Prefer {$entity}'s immutable with*() or domain methods over positional new {$entity}(...) clones when updating rows.";
+        }
         $siblings = self::siblingOperationsLine($pluginDir, $context->name);
         $readContract = $reads
             ? 'Filtered listing contract: when listing rows matching a state or filter, return ONLY the matching rows in one list key — never include non-matching rows with a status flag and never add a parallel unfiltered list key. Optional query, filter, pagination, or version constructor parameters MUST carry default values (e.g. ?string $category = null, int $page = 1, string $order = \'asc\') so callers omitting optional inputs pass schema validation.'
             : null;
-        $typingContract = $entity === null
-            ? null
-            : "RepositoryInterface<{$entity}>::find() returns {$entity}|null and all() returns list<{$entity}> directly (no redundant instanceof checks). Prefer {$entity}'s immutable with*() or domain methods over positional new {$entity}(...) clones when updating rows.";
-        $contextLines = array_values(array_filter([$entityContract, $typingContract, $siblings, $readContract]));
+        $contextLines = array_values(array_filter([...$contracts, $siblings, $readContract]));
         $entityContextDoc = $contextLines === []
             ? ''
             : " *\n" . implode("\n", array_map(static fn (string $line): string => ' * ' . str_replace('*/', '* /', $line), $contextLines)) . "\n";
@@ -155,7 +154,7 @@ final class OperationGenerator implements GeneratorInterface
         $contents = $this->renderer->render($this->stubs->path('operation.runtime.php.stub'), [
             'namespace' => $namespace,
             'class' => $context->name,
-            'uses' => self::uses($reads, $entityFqcn),
+            'uses' => self::uses($reads, $entityFqcns),
             'docDescription' => str_replace('*/', '* /', $description),
             'entityContext' => $entityContextDoc,
             'description' => self::singleQuoted($description),
@@ -166,17 +165,15 @@ final class OperationGenerator implements GeneratorInterface
                 : '#[Mutates(Mutation::Persistent, Externality::None, Reversibility::ManualRecovery, Authority::WriteAsUser, subject: Subject::Data)]',
             'scope' => $scope,
             'constructor' => self::constructor($context->option('fields')),
-            'runDoc' => $entity === null
+            'runDoc' => $entities === []
                 ? '    /** @return array<string, mixed> */'
-                : "    /**\n     * @param RepositoryInterface<{$entity}> \$" . self::repositoryParameter($entity) . "\n     *\n     * @return array<string, mixed>\n     */",
-            'collaborators' => implode(', ', array_filter([
-                $entity === null ? '' : 'RepositoryInterface $' . self::repositoryParameter($entity),
-                self::collaborators($context->option('needs')),
-            ])),
+                : "    /**\n" . implode('', array_map(static fn (string $entity): string => "     * @param RepositoryInterface<{$entity}> \$" . self::repositoryParameter($entity) . "\n", $entities))
+                    . "     *\n     * @return array<string, mixed>\n     */",
+            'collaborators' => self::collaborators(array_map(self::repositoryParameter(...), $entities), $context->option('needs')),
         ]);
 
         $files = [new PlannedFile($path, $contents)];
-        ['file' => $plugin, 'guidance' => $wiring] = $this->register($context, $appNamespace, $appDir, $namespace, $entityFqcn);
+        ['file' => $plugin, 'guidance' => $wiring] = $this->register($context, $appNamespace, $appDir, $namespace, $entityFqcns);
         if ($plugin !== null) {
             $files[] = $plugin;
         }
@@ -197,13 +194,7 @@ final class OperationGenerator implements GeneratorInterface
                 $httpPath === null
                     ? ''
                     : "HTTP path «{$httpPath}» is declared on #[Operation]; it is NOT auto-exposed — list «{$name}» in config/http.php (with an OperationHttpPolicy for scoped or mutating calls) to serve it over HTTP. ",
-                match (true) {
-                    $named !== null => "Its run() receives the repository of {$entity}. ",
-                    $entity !== null => "Its run() receives the repository of {$entity} — the only entity of this plugin. ",
-                    $entities !== [] => 'Its run() receives NO repository: this plugin has several entities (' . implode(', ', $entities)
-                        . ') and none was named — if it stores or reads rows, scaffold it with entity=<Entity>. ',
-                    default => '',
-                },
+                self::receives($named, $has),
                 self::unheldIn($context->option('fields')),
                 $contextLines === [] ? '' : implode(' ', $contextLines) . ' ',
                 $wiring,
@@ -276,38 +267,87 @@ final class OperationGenerator implements GeneratorInterface
      * The closure is how `run()` finds what it works through: every collaborator by its class, from the plugin's
      * container — and, for an operation over an entity, that entity's repository by the id `make entity` registered
      * it under (`Entity::class . 'Repository'`). A repository has no class of its own to be found by.
+     *
+     * Over several entities one interface is several repositories, and the name of each parameter says which: the
+     * closure takes it as its second argument (milpa/command 0.32.3). A name it does not know is asked for by its
+     * type, which nobody registers, so a parameter that was renamed is refused and never handed another's rows.
+     *
+     * @param string|list<string>|null $entityFqcn the entity `run()` works over, or each of them
      */
-    public static function entry(string $operationFqcn, ?string $entityFqcn = null): string
+    public static function entry(string $operationFqcn, string|array|null $entityFqcn = null): string
     {
-        $resolve = $entityFqcn === null
-            ? '$this->container->get($type)'
-            : '$type === \\Milpa\\Data\\RepositoryInterface::class ? $this->container->get(\\' . ltrim($entityFqcn, '\\')
-                . "::class . 'Repository') : \$this->container->get(\$type)";
+        $ids = [];
+        foreach ((array) $entityFqcn as $fqcn) {
+            $ids[self::repositoryParameter(self::shortName($fqcn))] = '\\' . ltrim($fqcn, '\\') . "::class . 'Repository'";
+        }
+        $byName = \count($ids) > 1;
+        $id = $byName
+            ? 'match ($name) { ' . implode(', ', array_map(static fn (string $name, string $id): string => "'{$name}' => {$id}", array_keys($ids), $ids)) . ', default => $type }'
+            : implode('', $ids);
 
         return '\\Milpa\\Command\\Declaration\\DeclaredOperation::from(\\' . ltrim($operationFqcn, '\\')
-            . '::class, fn (string $type): object => ' . $resolve . '),';
+            . '::class, fn (string $type' . ($byName ? ', string $name' : '') . '): object => '
+            . ($ids === [] ? '' : '$type === \\Milpa\\Data\\RepositoryInterface::class ? $this->container->get(' . $id . ') : ')
+            . '$this->container->get($type)),';
     }
 
     /**
-     * The entity `--entity` names, when the plugin has it — or null when none was named.
+     * The entities `--entity` names, separated by commas, when the plugin has every one — or none when none was named.
      *
-     * @throws \InvalidArgumentException when the name is not an entity file of this plugin
+     * @return list<string>
+     *
+     * @throws \InvalidArgumentException when a name is not an entity file of this plugin, or is there twice
      */
-    private static function entityOf(GenerationContext $context, string $appDir): ?string
+    private static function entitiesNamed(GenerationContext $context, string $appDir): array
     {
-        $entity = $context->option('entity');
-        if ($entity === null || trim($entity) === '') {
-            return null;
+        $given = trim($context->option('entity') ?? '');
+        if ($given === '') {
+            return [];
         }
-        $entity = trim($entity);
-        if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $entity) !== 1
-            || !is_file($context->root . '/' . $appDir . '/Plugins/' . $context->plugin . '/Entities/' . $entity . '.php')) {
-            throw new \InvalidArgumentException(
-                "«{$entity}» is not an entity of plugin «{$context->plugin}» — scaffold it first: make entity {$context->plugin} {$entity}",
-            );
+        $named = [];
+        foreach (array_map(trim(...), explode(',', $given)) as $entity) {
+            if ($entity === '') {
+                throw new \InvalidArgumentException("entity «{$given}» has a comma with no name beside it — write entity=<Entity>, or entity=<Entity>,<Entity>");
+            }
+            if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $entity) !== 1
+                || !is_file($context->root . '/' . $appDir . '/Plugins/' . $context->plugin . '/Entities/' . $entity . '.php')) {
+                throw new \InvalidArgumentException(
+                    "«{$entity}» is not an entity of plugin «{$context->plugin}» — scaffold it first: make entity {$context->plugin} {$entity}",
+                );
+            }
+            // PHP does not tell one case from another, and both would be one parameter.
+            if (isset($named[strtolower($entity)])) {
+                throw new \InvalidArgumentException("«{$entity}» is named twice in entity «{$given}» — name each entity once");
+            }
+            $named[strtolower($entity)] = $entity;
         }
 
-        return $entity;
+        return array_values($named);
+    }
+
+    /**
+     * What the guidance says of the repositories `run()` receives.
+     *
+     * @param list<string> $named the entities the caller named
+     * @param list<string> $has   those the plugin has, when none was named
+     */
+    private static function receives(array $named, array $has): string
+    {
+        if (\count($named) > 1) {
+            $last = array_pop($named);
+            $each = static fn (string $entity): string => $entity . ' ($' . self::repositoryParameter($entity) . ')';
+
+            return 'Its run() receives the repositories of ' . implode(', ', array_map($each, $named)) . ' and ' . $each($last) . '. '
+                . 'Its entry in operations() tells them apart by the name of the parameter — fn (string $type, string $name): object — so rename one in both places. ';
+        }
+
+        return match (true) {
+            $named !== [] => "Its run() receives the repository of {$named[0]}. ",
+            \count($has) === 1 => "Its run() receives the repository of {$has[0]} — the only entity of this plugin. ",
+            $has !== [] => 'Its run() receives NO repository: this plugin has several entities (' . implode(', ', $has)
+                . ') and none was named — if it stores or reads rows, scaffold it with entity=<Entity>. If it works over several, name them all: entity=<Entity>,<Entity>. ',
+            default => '',
+        };
     }
 
     /**
@@ -343,6 +383,12 @@ final class OperationGenerator implements GeneratorInterface
     private static function repositoryParameter(string $entity): string
     {
         return lcfirst($entity) . 's';
+    }
+
+    /** The name of a class without its namespace. */
+    private static function shortName(string $fqcn): string
+    {
+        return substr((string) strrchr('\\' . $fqcn, '\\'), 1);
     }
 
     /**
@@ -435,15 +481,33 @@ final class OperationGenerator implements GeneratorInterface
     }
 
     /**
-     * The entity whose repository a plugin hands the operation's `run()`, read back from the entry {@see entry()}
-     * wrote — or `null` when the entry finds everything by its class.
+     * The entities whose repositories a plugin hands the operation's `run()`, read back from the entry {@see entry()}
+     * wrote: each under the name of its parameter or, handed by its type alone, one under the empty name. None when the
+     * entry finds everything by its class, or hands several and does not say by name which is whose.
+     *
+     * @return array<string, string>
      */
-    public static function entityHandedTo(string $pluginSource, string $class): ?string
+    public static function entitiesHandedTo(string $pluginSource, string $class): array
     {
-        $entry = '/(?<![A-Za-z0-9_])' . preg_quote($class, '/') . '::class,[^\n]*?\\\\?((?:[A-Za-z_][A-Za-z0-9_]*\\\\)+[A-Za-z_][A-Za-z0-9_]*)'
-            . "::class \\. 'Repository'/";
+        $entry = GeneratorSupport::entryOf($pluginSource, $class);
+        $entity = '\\\\?((?:[A-Za-z_][A-Za-z0-9_]*\\\\)+[A-Za-z_][A-Za-z0-9_]*)' . "::class \\. 'Repository'/";
+        if (preg_match_all("/'(\\w+)'\\s*=>[^,]*?" . $entity, $entry, $arms) > 0) {
+            return array_combine($arms[1], $arms[2]);
+        }
+        preg_match_all('/' . $entity, $entry, $found);
 
-        return preg_match($entry, $pluginSource, $found) === 1 ? $found[1] : null;
+        return \count(array_unique($found[1])) === 1 ? ['' => $found[1][0]] : [];
+    }
+
+    /**
+     * The entity whose repository a plugin hands the operation's `run()` — in `$parameter`, when its entry hands
+     * several — or `null` when it hands none there.
+     */
+    public static function entityHandedTo(string $pluginSource, string $class, ?string $parameter = null): ?string
+    {
+        $handed = self::entitiesHandedTo($pluginSource, $class);
+
+        return $handed[''] ?? $handed[$parameter ?? ''] ?? null;
     }
 
     /**
@@ -459,20 +523,23 @@ final class OperationGenerator implements GeneratorInterface
      * is in no catalogue.
      *
      * - no plugin yet: a fresh one, a `CommandProvider` that lists it and carries the anchor for the next;
-     * - a plugin that already lists the class: nothing to add;
+     * - a plugin that already lists the class: nothing to add — or, when its entry hands other repositories than the
+     *   ones `run()` receives now, the entry that does;
      * - a plugin with the anchor: inserted there;
      * - a plugin without it: spliced structurally — into the literal list `operations()` returns, or as a new
      *   `operations()` with the anchor in it — and the class is made a `CommandProvider`;
      * - a plugin the surgeon refuses: left untouched, the reason named and the entry handed over. The run is then
      *   incomplete, and the postcondition report says so.
      *
+     * @param list<string> $entityFqcns
+     *
      * @return array{file: ?PlannedFile, guidance: string}
      */
-    private function register(GenerationContext $context, string $appNamespace, string $appDir, string $operationNamespace, ?string $entityFqcn): array
+    private function register(GenerationContext $context, string $appNamespace, string $appDir, string $operationNamespace, array $entityFqcns): array
     {
         $pluginNamespace = $appNamespace . '\\Plugins\\' . $context->plugin;
         $pluginPath = $context->root . '/' . $appDir . '/Plugins/' . $context->plugin . '/' . $context->plugin . '.php';
-        $entry = self::entry($operationNamespace . '\\' . $context->name, $entityFqcn);
+        $entry = self::entry($operationNamespace . '\\' . $context->name, $entityFqcns);
 
         if (!is_file($pluginPath)) {
             $contents = $this->renderer->render($this->stubs->path('operation-plugin.runtime.php.stub'), [
@@ -490,6 +557,11 @@ final class OperationGenerator implements GeneratorInterface
 
         $existing = (string) file_get_contents($pluginPath);
         if (self::lists($existing, $context->name)) {
+            // Compared as they are read back, by name: the order of the parameters is no difference.
+            if ($entityFqcns !== [] && self::entitiesHandedTo($existing, $context->name) != self::entitiesHandedTo($entry, $context->name)) {
+                return ['file' => null, 'guidance' => "Already registered: {$pluginPath} already lists {$context->name}, but its entry does not hand what this run() receives. Replace that entry with:\n\n{$entry}\n"];
+            }
+
             return ['file' => null, 'guidance' => "Already registered: {$pluginPath} already lists {$context->name} — nothing to add."];
         }
 
@@ -529,8 +601,12 @@ final class OperationGenerator implements GeneratorInterface
         ];
     }
 
-    /** The imports of the operation class: for a read or for a mutation, and for the entity whose repository it receives. */
-    private static function uses(bool $reads, ?string $entityFqcn): string
+    /**
+     * The imports of the operation class: for a read or for a mutation, and for the entities whose repositories it receives.
+     *
+     * @param list<string> $entityFqcns
+     */
+    private static function uses(bool $reads, array $entityFqcns): string
     {
         $uses = $reads
             ? ['Milpa\\Command\\Declaration\\Needs', 'Milpa\\Command\\Declaration\\Operation', 'Milpa\\Command\\Declaration\\Reads']
@@ -540,8 +616,8 @@ final class OperationGenerator implements GeneratorInterface
                 'Milpa\\Command\\Effect\\Reversibility', 'Milpa\\Command\\Effect\\Subject',
             ];
 
-        if ($entityFqcn !== null) {
-            $uses = [ltrim($entityFqcn, '\\'), ...$uses, 'Milpa\\Data\\RepositoryInterface'];
+        if ($entityFqcns !== []) {
+            $uses = [...$entityFqcns, ...$uses, 'Milpa\\Data\\RepositoryInterface'];
             sort($uses);
         }
 
@@ -595,6 +671,13 @@ final class OperationGenerator implements GeneratorInterface
     {
         $inputs = [];
         foreach (self::fieldsIn($fields ?? '') as $field) {
+            if (preg_match('/^(\??)\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(\??)\s*enum(?=\s*(?::|=|$))(?:\s*:\s*\\\\?([A-Za-z_][A-Za-z0-9_]*)(?![\w\\\\]))?/', $field, $enum) === 1) {
+                throw new \InvalidArgumentException(
+                    "«{$field}» is an enum, and an operation scaffold declares scalar inputs — write " . ($enum[1] . $enum[3] === '' ? '' : '?')
+                    . "{$enum[2]}:string and check it against " . ($enum[4] ?? 'the enum') . ' in run(), or, once scaffolded, give that parameter of the constructor '
+                    . 'the enum as its type: its cases become the values it admits. enum:<Class>(case1,case2) is for make entity, crud, resource and form',
+                );
+            }
             $read = preg_match('/^(\??)([A-Za-z_][A-Za-z0-9_]*):(\??)([a-z]+)(?::([^=]*))?(?:=(.*))?$/D', $field, $parts, \PREG_UNMATCHED_AS_NULL);
             $type = $parts[4] ?? '';
             $modifier = $parts[5] ?? null;
@@ -624,8 +707,9 @@ final class OperationGenerator implements GeneratorInterface
     }
 
     /**
-     * The fields of a `--fields`, each whole: the comma in `name:decimal:10,2` belongs to its type, as it does for
-     * {@see \Milpa\DevTools\Make\FieldParser}, and any other comma ends a field.
+     * The fields of a `--fields`, each whole: the comma in `name:decimal:10,2`, and those inside the parenthesis of
+     * `name:enum:Kind(a,b)`, belong to its type, as they do for {@see \Milpa\DevTools\Make\FieldParser}. Any other comma
+     * ends a field, and so does one in a default, which is text.
      *
      * @return list<string>
      */
@@ -634,7 +718,8 @@ final class OperationGenerator implements GeneratorInterface
         $whole = [];
         foreach (explode(',', $fields) as $piece) {
             $last = array_key_last($whole);
-            if ($last !== null && preg_match('/^\d+\s*(?:=|$)/D', $piece) === 1 && preg_match('/^\s*\??\w+:\??decimal:\d+$/D', $whole[$last]) === 1) {
+            if ($last !== null && (self::isOpen($whole[$last])
+                || preg_match('/^\d+\s*(?:=|$)/D', $piece) === 1 && preg_match('/^\s*\??\w+:\??decimal:\d+$/D', $whole[$last]) === 1)) {
                 $whole[$last] .= ',' . $piece;
             } else {
                 $whole[] = $piece;
@@ -642,6 +727,24 @@ final class OperationGenerator implements GeneratorInterface
         }
 
         return array_values(array_filter(array_map(trim(...), $whole), static fn (string $field): bool => $field !== ''));
+    }
+
+    /** Whether a field still has a parenthesis to close in its type. Its default, after the `=`, is text and has none. */
+    private static function isOpen(string $field): bool
+    {
+        $depth = 0;
+        foreach (str_split($field) as $character) {
+            if ($character === '=' && $depth === 0) {
+                return false;
+            }
+            $depth = max(0, $depth + match ($character) {
+                '(' => 1,
+                ')' => -1,
+                default => 0,
+            });
+        }
+
+        return $depth > 0;
     }
 
     /** Whether `$modifier` is one its type takes. None is always one; a scale past its precision is not a number SQL holds. */
@@ -718,21 +821,31 @@ final class OperationGenerator implements GeneratorInterface
         return "'" . self::singleQuoted($trimmed) . "'";
     }
 
-    /** The parameters of `run()`: one collaborator per `--needs` class, fully qualified. */
-    private static function collaborators(?string $needs): string
+    /**
+     * The parameters of `run()`: the repository of each entity it works over, then one collaborator per `--needs` class,
+     * fully qualified.
+     *
+     * @param list<string> $repositories the parameter of each repository
+     *
+     * @throws \InvalidArgumentException when two would have one type: their entry could not tell them apart
+     */
+    private static function collaborators(array $repositories, ?string $needs): string
     {
-        if ($needs === null || trim($needs) === '') {
-            return '';
-        }
-        $seen = [];
-        $parameters = [];
-        foreach (explode(',', $needs) as $fqcn) {
+        $seen = array_fill_keys($repositories, true);
+        $types = $repositories === [] ? [] : ['milpa\\data\\repositoryinterface' => true];
+        $parameters = array_map(static fn (string $name): string => "RepositoryInterface \${$name}", $repositories);
+        foreach (explode(',', $needs ?? '') as $fqcn) {
             $fqcn = ltrim(trim($fqcn), '\\');
             if ($fqcn === '') {
                 continue;
             }
-            $position = strrpos($fqcn, '\\');
-            $base = lcfirst($position === false ? $fqcn : substr($fqcn, $position + 1));
+            if (isset($types[strtolower($fqcn)])) {
+                throw new \InvalidArgumentException($repositories !== [] && strcasecmp($fqcn, 'Milpa\\Data\\RepositoryInterface') === 0
+                    ? "needs does not say which entity «{$fqcn}» is of — name each entity in entity=<Entity>,<Entity>"
+                    : "«{$fqcn}» is named twice in needs — it is found by its type, so run() takes it once");
+            }
+            $types[strtolower($fqcn)] = true;
+            $base = lcfirst(self::shortName($fqcn));
             $name = $base;
             for ($suffix = 2; isset($seen[$name]); $suffix++) {
                 $name = $base . $suffix;

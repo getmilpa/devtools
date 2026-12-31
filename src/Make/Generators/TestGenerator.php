@@ -95,8 +95,9 @@ final class TestGenerator implements GeneratorInterface
             return new GenerationResult(
                 files: [new PlannedFile($path, $this->judgeOfAnOperation($plugin, $judge, $target, $operation))],
                 guidance: "This judge (class {$judge}) will run when {$target} lands. "
-                    . ($operation['entity'] === null ? 'It shows' : "It already holds what {$target}::run() works through — the repository of "
-                        . "{$operation['entity']}, in memory — and shows")
+                    . ($operation['repositories'] === [] ? 'It shows' : "It already holds what {$target}::run() works through — the "
+                        . (\count($operation['repositories']) === 1 ? 'repository' : 'repositories') . ' of '
+                        . implode(' and ', array_map(self::shortName(...), $operation['repositories'])) . ', in memory — and shows')
                     . " the call the house makes: fill it with `implement` declaring what {$target} must do. If it calls "
                     . "another operation of this plugin, land that one's body first: a judge runs over the house as it "
                     . 'is, and a scaffold answers ok: false.' . $testingHint,
@@ -153,7 +154,7 @@ PHP;
      *
      * Read, never loaded: this runs in a copy of the house whose classes nothing autoloads here.
      *
-     * @return array{fqcn: string, input: list<string>, optional: list<string>, hands: list<string>, entity: ?string, entityFqcn: ?string, repository: ?string}|null
+     * @return array{fqcn: string, input: list<string>, optional: list<string>, hands: list<string>, repositories: array<string, string>}|null
      */
     private function operation(GenerationContext $context, string $target): ?array
     {
@@ -179,23 +180,22 @@ PHP;
         }
 
         $pluginFile = $dir . '/' . $context->plugin . '.php';
-        $entityFqcn = is_file($pluginFile) ? OperationGenerator::entityHandedTo((string) file_get_contents($pluginFile), $target) : null;
+        $handed = is_file($pluginFile) ? OperationGenerator::entitiesHandedTo((string) file_get_contents($pluginFile), $target) : [];
+        // The judge holds a repository only when run() takes it AND its plugin says of which entity: by the name of its
+        // parameter, or the first of them when the entry hands one by its type.
         $hands = [];
-        $repository = null;
+        $repositories = [];
         if (preg_match('/function run\((.*?)\)\s*:/s', $source, $run) === 1) {
             preg_match_all($parameter, $run[1], $takes, PREG_SET_ORDER);
             foreach ($takes as $taken) {
-                if ($entityFqcn !== null && $repository === null && str_ends_with($taken[1], 'RepositoryInterface')) {
-                    $repository = $taken[2];
+                $entity = $handed[$taken[2]] ?? ($repositories === [] ? $handed[''] ?? null : null);
+                if ($entity !== null && str_ends_with($taken[1], 'RepositoryInterface')) {
+                    $repositories[$taken[2]] = $entity;
                     $hands[] = '$this->' . $taken[2];
                     continue;
                 }
                 $hands[] = "/* {$taken[1]} \${$taken[2]} */";
             }
-        }
-        // The judge holds a repository only when run() takes one AND its plugin says of which entity.
-        if ($repository === null) {
-            $entityFqcn = null;
         }
 
         return [
@@ -203,10 +203,14 @@ PHP;
             'input' => $input,
             'optional' => $optional,
             'hands' => $hands,
-            'entity' => $entityFqcn === null ? null : substr((string) strrchr('\\' . $entityFqcn, '\\'), 1),
-            'entityFqcn' => $entityFqcn,
-            'repository' => $repository,
+            'repositories' => $repositories,
         ];
+    }
+
+    /** The name of a class without its namespace. */
+    private static function shortName(string $fqcn): string
+    {
+        return substr((string) strrchr('\\' . $fqcn, '\\'), 1);
     }
 
     /** A value of an input's type that the call can be made with — the judge's author replaces it. */
@@ -225,31 +229,26 @@ PHP;
     /**
      * The judge of an operation: it holds what `run()` works through and shows the call the house makes.
      *
-     * @param array{fqcn: string, input: list<string>, optional: list<string>, hands: list<string>, entity: ?string, entityFqcn: ?string, repository: ?string} $operation
+     * @param array{fqcn: string, input: list<string>, optional: list<string>, hands: list<string>, repositories: array<string, string>} $operation
      */
     private function judgeOfAnOperation(string $plugin, string $judge, string $target, array $operation): string
     {
         $uses = [$operation['fqcn'], 'PHPUnit\\Framework\\TestCase'];
         $holds = '';
         $after = '$answer';
-        if ($operation['repository'] !== null && $operation['entityFqcn'] !== null) {
-            array_push($uses, $operation['entityFqcn'], 'Milpa\\Data\\InMemoryRepository', 'Milpa\\Data\\RepositoryInterface');
-            $after = "\$answer, and on what \$this->{$operation['repository']} holds afterwards";
-            $holds = <<<PHP
-    /**
-     * What {$target}::run() works through, as the house hands it — in memory here: a test stores nothing.
-     *
-     * @var RepositoryInterface<{$operation['entity']}>
-     */
-    private RepositoryInterface \${$operation['repository']};
-
-    protected function setUp(): void
-    {
-        \$this->{$operation['repository']} = new InMemoryRepository({$operation['entity']}::class);
-    }
-
-
-PHP;
+        if ($operation['repositories'] !== []) {
+            array_push($uses, 'Milpa\\Data\\InMemoryRepository', 'Milpa\\Data\\RepositoryInterface', ...array_values(array_unique($operation['repositories'])));
+            $after = '$answer, and on what $this->' . implode(' and $this->', array_keys($operation['repositories']))
+                . (\count($operation['repositories']) === 1 ? ' holds' : ' hold') . ' afterwards';
+            $says = "    /**\n     * What {$target}::run() works through, as the house hands it — in memory here: a test stores nothing.\n     *\n     * ";
+            $built = '';
+            foreach ($operation['repositories'] as $name => $fqcn) {
+                $entity = self::shortName($fqcn);
+                $holds .= ($holds === '' ? $says : '    /** ') . "@var RepositoryInterface<{$entity}>" . ($holds === '' ? "\n    " : '') . " */\n"
+                    . "    private RepositoryInterface \${$name};\n\n";
+                $built .= "        \$this->{$name} = new InMemoryRepository({$entity}::class);\n";
+            }
+            $holds .= "    protected function setUp(): void\n    {\n{$built}    }\n\n";
         }
         $uses = self::imports($uses);
         $input = implode(', ', $operation['input']);

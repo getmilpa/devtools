@@ -116,6 +116,9 @@ final class FieldParser
             // reference, no guessing case names). `Class` alone references an enum made elsewhere.
             // Commas were encoded as `|` in splitTopLevel; decode them here.
             $cases = [];
+            // `\UserRole` is PHP's own way to write a class of no namespace. One mark, of one word: any other `\` is a
+            // namespace, and is refused below as it was written.
+            $target = (string) preg_replace('/^\\\\(?=[^\\\\]+$)/D', '', $target);
             if (preg_match('/^([A-Za-z_]\w*)\((.*)\)$/', $target, $m) === 1) {
                 $target = $m[1];
                 $cases = array_values(array_filter(

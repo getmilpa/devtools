@@ -64,6 +64,36 @@ final class GeneratorSupport
     }
 
     /**
+     * What `DeclaredOperation::from()` is given after the class, in the call with which a plugin lists it — or
+     * nothing when none does.
+     *
+     * It ends where that call does, told as PHP tells it: what a method below does, another entry or a comment is no
+     * part of it, and a parenthesis inside a text closes nothing.
+     */
+    public static function entryOf(string $plugin, string $class): string
+    {
+        $code = self::withoutComments($plugin);
+        if (preg_match('/::from\(\s*(?:class:\s*)?\\\\?(?:\w+\\\\)*' . preg_quote($class, '/') . '::class\s*,/', $code, $listed, \PREG_OFFSET_CAPTURE) !== 1) {
+            return '';
+        }
+        $entry = '';
+        $open = 1;
+        foreach (\PhpToken::tokenize('<?php ' . substr($code, $listed[0][1] + \strlen($listed[0][0]))) as $token) {
+            $open += match ($token->id) {
+                \ord('(') => 1,
+                \ord(')') => -1,
+                default => 0,
+            };
+            if ($open === 0) {
+                return $entry;
+            }
+            $entry .= $token->text;
+        }
+
+        return '';
+    }
+
+    /**
      * Whether a plugin hands this class to its container: by its whole name, and not as a route does, with an action
      * after it. Who writes a plugin and who checks it ask here.
      */

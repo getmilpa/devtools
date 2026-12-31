@@ -74,6 +74,22 @@ final class FieldParserTest extends TestCase
         $this->assertTrue($fields[2]->nullable);
     }
 
+    /**
+     * `\UserRole` is how PHP writes the enum of the global namespace, and a real build wrote its fields so
+     * (getmilpa/framework#272). The mark says nothing `UserRole` does not, so both are the same field.
+     */
+    #[TestWith(['role:enum:\UserRole(owner,manager,member)', 'role:enum:UserRole(owner,manager,member)'])]
+    #[TestWith(['role:enum:\UserRole', 'role:enum:UserRole'])]
+    #[TestWith(['?role:enum:\UserRole(owner)', 'role:?enum:UserRole(owner)'])]
+    #[TestWith(['a:enum:\Kind(x,y), b:enum:Kind', 'a:enum:Kind(x,y), b:enum:\Kind'])]
+    public function testALeadingBackslashOfAnEnumIsTheSameEnum(string $marked, string $bare): void
+    {
+        $fields = (new FieldParser())->parse($marked);
+
+        $this->assertEquals((new FieldParser())->parse($bare), $fields);
+        $this->assertStringNotContainsString('\\', $fields[0]->phpType . $fields[0]->target);
+    }
+
     /** The mark reads the same on the name and on the type, whatever the type is. */
     #[TestWith(['string:120'])]
     #[TestWith(['decimal:10,2'])]
@@ -175,6 +191,13 @@ final class FieldParserTest extends TestCase
     #[TestWith(["m:enum:Kind'(a,b)", "enum «Kind'(a,b)» of field «m»"])]
     #[TestWith(['m:enum:Kind(a', 'enum «Kind(a» of field «m»'])]
     #[TestWith(['m:enum:Other\Kind(a)', 'enum «Other\Kind(a)» of field «m»'])]
+    #[TestWith(['m:enum:\Other\Kind(a,b)', 'enum «\Other\Kind(a,b)» of field «m»'])]
+    #[TestWith(['m:enum:\Other\Kind', 'enum «\Other\Kind» of field «m»'])]
+    #[TestWith(["m:enum:\\\\Kind(a)", "enum «\\\\Kind(a)» of field «m»"])]
+    #[TestWith(['m:enum:Kind\(a)', 'enum «Kind\(a)» of field «m»'])]
+    #[TestWith(["m:enum:\\", "enum «\\» of field «m»"])]
+    #[TestWith(['m:enum:\Class(a)', 'enum «Class» of field «m» is a word of PHP'])]
+    #[TestWith(['m:enum:\2nd(a)', 'enum «2nd(a)» of field «m»'])]
     #[TestWith(['o:belongsTo:../User', 'entity «../User» of field «o»'])]
     public function testANameThatIsNotOneWordIsRefused(string $dsl, string $said): void
     {

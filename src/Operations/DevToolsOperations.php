@@ -693,14 +693,15 @@ final class DevToolsOperations implements CommandProvider
             new Operation(
                 name: 'source:page',
                 effects: EffectProfile::readOnly(),
-                description: 'Read complete JSON pages of UTF-8 source within the transport result budget; pass next_cursor unchanged to continue, including inside a long line. A cursor grants no permission.',
+                description: 'Read complete JSON pages of UTF-8 source within the transport result budget; pass next_offset as the integer offset to continue, including inside a long line, or next_cursor unchanged as cursor. Neither grants a permission.',
                 handler: [SourcePageHandler::class, 'handle'],
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
                         'path' => ['type' => 'string', 'description' => 'Source file inside the app root'],
                         'workspace' => ['type' => 'string', 'description' => 'The open trial to read in, by its id (w…, as sandbox:list gives it): path is then a file of its copy, as the house spells it, e.g. src/Plugins/<Plugin>/<Class>.php. Omit it to read the house'],
-                        'cursor' => ['type' => 'string', 'description' => 'The previous next_cursor, unchanged; omit to start'],
+                        'offset' => ['type' => 'integer', 'minimum' => 0, 'description' => 'Where to go on, in bytes: the next_offset of the page before, as the number it is; omit to start. In place of cursor, not with cursor.'],
+                        'cursor' => ['type' => 'string', 'description' => 'The other way to go on: the previous next_cursor, unchanged. Prefer offset; omit both to start'],
                         'max_chars' => ['type' => 'integer', 'minimum' => 256, 'description' => 'Explicit JSON result character budget outside a model transport; may only tighten the transport budget'],
                     ],
                     'required' => ['path'],

@@ -182,6 +182,30 @@ final class DevToolsOperationsTest extends TestCase
     }
 
     /**
+     * A page of source is continued by the plain integer it gives, and the contract says that way first: a model
+     * retypes a long opaque cursor wrong, and copies a number right.
+     */
+    public function testSourcePageOffersTheOffsetBeforeTheCursor(): void
+    {
+        $page = null;
+        foreach ((new DevToolsOperations())->operations() as $op) {
+            $page = $op->name === 'source:page' ? $op : $page;
+        }
+        self::assertNotNull($page);
+        $properties = $page->inputSchema['properties'];
+
+        self::assertSame(['path', 'workspace', 'offset', 'cursor', 'max_chars'], array_keys($properties));
+        self::assertSame(['integer', 0], [$properties['offset']['type'], $properties['offset']['minimum']]);
+        self::assertStringContainsString('the next_offset of the page before', $properties['offset']['description']);
+        self::assertStringContainsString('not with cursor', $properties['offset']['description']);
+        self::assertSame('string', $properties['cursor']['type']);
+        self::assertStringContainsString('next_cursor, unchanged', $properties['cursor']['description']);
+        self::assertSame(['path'], $page->inputSchema['required']);
+        self::assertStringContainsString('pass next_offset as the integer offset to continue', $page->description);
+        self::assertLessThan(strpos($page->description, 'next_cursor'), strpos($page->description, 'next_offset'));
+    }
+
+    /**
      * `test` NO se ofrece por HTTP.
      *
      * Una petición web que dispara la suite de la app es una superficie que nadie quiso: en desarrollo

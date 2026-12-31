@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.60.1](https://github.com/getmilpa/devtools/compare/v0.60.0...v0.60.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **make:** scaffold an operation over several entities ([#263](https://github.com/getmilpa/devtools/issues/263)) ([224f707](https://github.com/getmilpa/devtools/commit/224f7073e8f8b4ff0467c2eede0ca2a313630c3e))
+
 ## [0.60.0](https://github.com/getmilpa/devtools/compare/v0.59.9...v0.60.0) (2026-12-30)
 
 

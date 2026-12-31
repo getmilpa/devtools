@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.60.2](https://github.com/getmilpa/devtools/compare/v0.60.1...v0.60.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **make:** scaffold a page controller where no screen can be declared ([#265](https://github.com/getmilpa/devtools/issues/265)) ([f8e4376](https://github.com/getmilpa/devtools/commit/f8e437667cc299b9e0d03ca87f42d1eba9f582fe))
+
 ## [0.60.1](https://github.com/getmilpa/devtools/compare/v0.60.0...v0.60.1) (2026-12-31)
 
 

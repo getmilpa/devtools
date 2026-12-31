@@ -93,7 +93,7 @@ and promote ONCE.
    | **an agent, the terminal, MCP — something to WORK with** | `make what=operation` | an operation in the catalogue, with its contract |
    | a visitor reading a page | `make what=page` | a screen, declared with `screen:declare` |
    | a visitor filling in a form | `make what=form` with `fields` | the page with its CSRF protection, the entity it keeps, and one operation the terminal and MCP run too; nothing is left to write |
-   | an HTTP client | `make what=controller`, `crud` or `resource` | routes |
+   | an HTTP client | `make what=controller` with `returns=data` (and `method=POST` when it is not read with GET), `crud` or `resource` | routes |
    | a person editing the rows of an SQL table that already exists | `make what=schema-crud` with `table` | a list, a form and JSON routes read from the table; run it again after an `ALTER TABLE`, and write the rules in `Rules/`, which it never overwrites |
    | other code in this plugin | `make what=service`, `entity`, `migration`, `job` | a class, a SQL migration its plugin lists for `db:migrate`, or a background job handler |
 
@@ -106,6 +106,13 @@ and promote ONCE.
    Write `run()` against what the scaffold gave it: `implement` refuses a `run()` that asks for something
    its plugin cannot hand it, and says the edit that fixes it. Its `operation=domain:verb` names it and
    fixes the scope it spends (`domain:write`, or `domain:read` with `reads=true`); `fields` are its input.
+
+   **An operation never sees the HTTP request.** It is one command or query of the domain, projected to the
+   terminal, MCP and HTTP alike: over HTTP, `HttpProjector` hands the decoded JSON or query fields to its
+   constructor and answers `422` when they do not fit. So when a route itself must read the raw bytes of the
+   body or a header of its own (an HMAC signature, a timestamp), or answer a status of its own (`202`, `401`,
+   `403`, `429`), write a PSR-15 controller — `make what=controller returns=data method=POST` — or use
+   `milpa/webhooks` for signed webhooks, and let it call the domain once the request is accepted.
 
    **Having decided WHAT, do not hand-type what a governed op builds whole.** Hand-author (`implement`,
    below) ONLY the criterion no op can know: the **business rule**, the validation, the **domain
@@ -162,7 +169,7 @@ so plainly.
 - It never fills a scaffold outside its trial without promoting it first, and never calls work done while a
   trial is pending.
 - It never reaches for a controller when what was asked for is something to work with — that is an
-  operation.
+  operation — nor for an operation when the route must read the raw request or choose its own status.
 - It never hand-types the whole shape a governed op builds; it hand-authors only the domain criterion.
 - It never treats a scaffolded skeleton or a landed body as proof the code is correct.
 - It never writes the implementation before the test that would judge it exists.

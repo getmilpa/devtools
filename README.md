@@ -265,7 +265,7 @@ coa make crud Inventario Producto --fields=sku:string,existencia:int --sign
 `make` takes `what` from these kinds — `plugin`, `page`, `controller`, `entity`, `crud`, `schema-crud`,
 `resource`, `service`, `operation`, `tool`, `migration`, `job`, `form`, `test` — plus the target plugin and the class name. With `what=plugin` the target *is* the artifact,
 so both names are the same value. Everything else is optional and per-kind: `--fields`, `--route`,
-`--methods`, `--table`, `--provides`, `--requires`, `--interface`, `--needs`, `--tool-name`,
+`--returns`, `--method`, `--methods`, `--table`, `--provides`, `--requires`, `--interface`, `--needs`, `--tool-name`,
 `--description`, `--operation`, `--flavor`, `--dsn`, `--public-reads`.
 
 The `--fields` of an `operation` are its input: `string`, `text`, `int`, `bigint`, `bool`, `float`, `decimal`, `date`,
@@ -278,6 +278,9 @@ A page a visitor reads is a screen: `what=page`, or `what=controller` with `--re
 `screen:declare` call that serves it. A house that boots without `screen:declare` cannot run that call, so there
 `what=controller --returns=page` scaffolds a page controller at `GET <route>` and says how the house gets its screens. The
 controller is composed with `milpa/live-web` when the house has it, and is a plain document when it does not.
+
+`what=controller --returns=data` scaffolds an API route. It answers `GET` unless `--method` says `POST`, `PUT`, `PATCH` or
+`DELETE`, and one path may have a controller for each. `--methods` is another option: the PHP methods of a legacy controller.
 
 `what=form` writes a public form that works as written, with `milpa/forms` and `milpa/web-security` installed: the page
 with its CSRF protection, the entity it keeps, and one operation the page, the terminal and MCP all run.

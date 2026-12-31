@@ -32,6 +32,32 @@ final class Surface
     /** What `returns` may say of a controller's GET route. */
     public const RETURNS = ['page', 'data'];
 
+    /** The verbs a controller's route may answer; the first is the one it answers when nobody says. */
+    private const VERBS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+
+    /**
+     * The verb a controller's route answers, from what a caller typed in `method` — `GET` when nothing was.
+     *
+     * It is written into the plugin as code, so nothing but one of the five ever comes back.
+     *
+     * @throws \InvalidArgumentException when it is no verb of these, or not the one a page is read with
+     */
+    public static function method(mixed $typed, mixed $returns = null): string
+    {
+        $verb = \is_string($typed) ? strtoupper(trim($typed)) : ($typed === null ? '' : null);
+        if ($verb === '') {
+            return self::VERBS[0];
+        }
+        if (!\in_array($verb, self::VERBS, true)) {
+            throw new \InvalidArgumentException('«method» is GET, POST, PUT, PATCH or DELETE: the one verb the route of a controller answers');
+        }
+        if ($returns === 'page' && $verb !== 'GET') {
+            throw new \InvalidArgumentException("a page is read with GET: method={$verb} is for returns=data");
+        }
+
+        return $verb;
+    }
+
     /**
      * A literal route as HTTP writes it — `/blog` — from what a caller typed (`blog`, `/blog/`).
      *
@@ -71,13 +97,13 @@ final class Surface
     }
 
     /**
-     * The block for a controller whose author has not said what its GET route returns.
+     * The block for a controller whose author has not said what its route returns. Only a GET can be a page.
      *
      * @return array{kind: string, route: string, ask: string, options: list<string>}
      */
-    public static function undeclared(string $route): array
+    public static function undeclared(string $route, string $method = 'GET'): array
     {
-        return ['kind' => 'undeclared', 'route' => 'GET ' . $route, 'ask' => 'returns', 'options' => self::RETURNS];
+        return ['kind' => 'undeclared', 'route' => "{$method} {$route}", 'ask' => 'returns', 'options' => $method === 'GET' ? self::RETURNS : ['data']];
     }
 
     /**
@@ -85,9 +111,9 @@ final class Surface
      *
      * @return array{kind: string, route: string}
      */
-    public static function data(string $route): array
+    public static function data(string $route, string $method = 'GET'): array
     {
-        return ['kind' => 'data', 'route' => 'GET ' . $route];
+        return ['kind' => 'data', 'route' => "{$method} {$route}"];
     }
 
     /**

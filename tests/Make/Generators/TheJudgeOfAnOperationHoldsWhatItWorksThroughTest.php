@@ -190,6 +190,58 @@ final class TheJudgeOfAnOperationHoldsWhatItWorksThroughTest extends TestCase
         self::assertStringNotContainsString('$this->estantes', $judge);
     }
 
+    /** An entry that hands several, by the name of each parameter, has a judge that holds them all (framework#271). */
+    public function testTheJudgeOfAnOperationOverSeveralEntitiesHoldsTheRepositoryOfEach(): void
+    {
+        $this->house(entities: ['Estante', 'Caja', 'Bodeguero'], operation: ['entity' => 'Estante,Caja', 'needs' => 'ArrayObject']);
+
+        $result = $this->judge('GuardarCaja');
+        $judge = $result->files[0]->contents;
+
+        self::assertStringContainsString("->run(\$this->estantes, \$this->cajas, /* \\ArrayObject \$arrayObject */);", $judge);
+        self::assertSame(1, preg_match('/private RepositoryInterface \$estantes;.+?private RepositoryInterface \$cajas;/s', $judge));
+        self::assertStringContainsString('@var RepositoryInterface<Estante>', $judge);
+        self::assertStringContainsString('@var RepositoryInterface<Caja>', $judge);
+        self::assertStringNotContainsString('Bodeguero', $judge);
+        self::assertStringContainsString('Assert on $answer, and on what $this->estantes and $this->cajas hold afterwards.', $judge);
+        self::assertStringContainsString('It already holds what GuardarCaja::run() works through — the repositories of Estante and Caja, in memory — and shows', (string) $result->guidance);
+
+        // And it is built: the call it shows is one the scaffold answers, by a real phpunit.
+        [$exit, $said] = $this->run_($this->withItsCallMade(str_replace('/* \\ArrayObject $arrayObject */', 'new \\ArrayObject()', $judge)));
+        self::assertSame(0, $exit, $said);
+        self::assertStringContainsString('OK (1 test, 2 assertions)', $said);
+    }
+
+    /** A parameter renamed in run() and not in its entry is handed nothing by the house, nor by its judge. */
+    public function testARepositoryUnderANameItsEntryDoesNotHaveIsShownMissing(): void
+    {
+        $this->house(entities: ['Estante', 'Caja'], operation: ['entity' => 'Estante,Caja']);
+        $file = "{$this->root}/src/Plugins/{$this->plugin}/Operations/GuardarCaja.php";
+        file_put_contents($file, str_replace('RepositoryInterface $cajas): array', 'RepositoryInterface $guardadas): array', (string) file_get_contents($file), $replaced));
+        self::assertSame(1, $replaced);
+
+        $result = $this->judge('GuardarCaja');
+
+        self::assertStringContainsString('->run($this->estantes, /* RepositoryInterface $guardadas */);', $result->files[0]->contents);
+        self::assertStringNotContainsString('Caja::class', $result->files[0]->contents);
+        self::assertStringContainsString('the repository of Estante, in memory', (string) $result->guidance);
+    }
+
+    /** One entity under two names is two repositories in run(), and one import in its judge. */
+    public function testOneEntityHandedUnderTwoNamesIsImportedOnce(): void
+    {
+        $this->house(entities: ['Estante', 'Caja'], operation: ['entity' => 'Estante,Caja']);
+        $plugin = "{$this->root}/src/Plugins/{$this->plugin}/{$this->plugin}.php";
+        file_put_contents($plugin, str_replace('Entities\\Estante::class . \'Repository\', \'cajas\'', 'Entities\\Caja::class . \'Repository\', \'cajas\'', (string) file_get_contents($plugin), $replaced));
+        self::assertSame(1, $replaced);
+
+        $judge = $this->judge('GuardarCaja')->files[0]->contents;
+
+        self::assertSame(1, substr_count($judge, "\\Entities\\Caja;\n"));
+        self::assertStringContainsString('->run($this->estantes, $this->cajas);', $judge);
+        self::assertSame(2, substr_count($judge, 'new InMemoryRepository(Caja::class);'));
+    }
+
     /** A class that lives beside the operations and is not one gets the bare judge. */
     public function testAClassBesideTheOperationsThatIsNotOneGetsTheBareJudge(): void
     {

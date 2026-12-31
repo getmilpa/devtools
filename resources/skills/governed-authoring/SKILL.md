@@ -100,7 +100,9 @@ and promote ONCE.
    **What a request asks the house to be able to DO is a verb, and each verb is an operation**, one
    `make` each. A controller serves a route; it does not give an agent anything to call. An operation
    over stored rows receives their entity's repository in its `run()` — that is the ONLY way it reaches
-   them: a plugin's only entity is handed without being named; with several, name it (`entity=<Entity>`).
+   them: a plugin's only entity is handed without being named; with several, name it (`entity=<Entity>`),
+   or each one it works over (`entity=<Entity>,<Entity>`): `run()` receives a repository per entity, told
+   apart by the name of its parameter.
    Write `run()` against what the scaffold gave it: `implement` refuses a `run()` that asks for something
    its plugin cannot hand it, and says the edit that fixes it. Its `operation=domain:verb` names it and
    fixes the scope it spends (`domain:write`, or `domain:read` with `reads=true`); `fields` are its input.

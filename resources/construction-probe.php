@@ -69,9 +69,11 @@ $isOperation = static function () use ($class): bool {
         return false;
     }
 };
-// Deriving asks for no collaborator: that there is a way to ask is all the contract wants to know here.
+// Deriving asks for no collaborator: that there is a way to ask is all the contract wants to know here. This one could
+// be told the name of a parameter, as the entry of an operation over several entities is: what the entry that lists the
+// operation can tell apart is judged where that entry is read, and not here.
 $derive = static function () use ($class, &$boot): void {
-    \Milpa\Command\Declaration\DeclaredOperation::from($class, static fn (string $type): object => $boot['container']->get($type));
+    \Milpa\Command\Declaration\DeclaredOperation::from($class, static fn (string $type, string $parameter = ''): object => $boot['container']->get($type));
 };
 
 ini_set('display_errors', 'stderr');
@@ -169,7 +171,7 @@ if ($isOperation()) {
 // resolves each collaborator of `run()` with the resolver `DeclaredOperation::from()` was given in the plugin's
 // `operations()` — at the call, and nowhere before it: an operation written against something that entry cannot
 // hand landed green and failed at its first call. So the same act is done here, without running `run()`: the
-// resolver is asked for each type it would be asked for. It is closed over by the handler of the operation, and
+// resolver is asked for each type it would be asked for, and as it would be. It is closed over by the handler of the operation, and
 // that is where it is read.
 $phase = 'collaborators';
 $operation = null;
@@ -183,19 +185,24 @@ foreach ($kernel->commands() as $command) {
         continue;
     }
     $resolve = $closed['resolve'] ?? null;
+    // A resolver that takes it is told the name of each parameter too (milpa/command 0.32.3): the handler closes over
+    // the names it tells, and over none when the type is all it says. It is asked here with what it is asked there.
+    $names = \is_array($closed['names'] ?? null) ? $closed['names'] : [];
     $unhanded = [];
-    foreach ($closed['collaborators'] as $type) {
-        if (!\is_string($type)) {
+    foreach ($closed['collaborators'] as $position => $type) {
+        // Who is running it is handed by the surface: no entry is asked for it.
+        if (!\is_string($type) || $type === \Milpa\Command\InvocationContext::class) {
             continue;
         }
+        $told = \is_string($names[$position] ?? null) ? ['parameter' => $names[$position]] : [];
         try {
-            if (!$resolve instanceof \Closure || !\is_object($resolve($type))) {
-                $unhanded[] = ['type' => $type, 'error' => 'the entry that lists it gave nothing back'];
+            if (!$resolve instanceof \Closure || !\is_object($resolve($type, ...array_values($told)))) {
+                $unhanded[] = ['type' => $type, 'error' => 'the entry that lists it gave nothing back'] + $told;
             }
         } catch (\Milpa\Exceptions\ServiceNotFoundException) {
-            $unhanded[] = ['type' => $type, 'error' => 'the collaborator is not registered in the container'];
+            $unhanded[] = ['type' => $type, 'error' => 'the collaborator is not registered in the container'] + $told;
         } catch (\Throwable) {
-            $unhanded[] = ['type' => $type, 'error' => 'operation collaborator resolution failed'];
+            $unhanded[] = ['type' => $type, 'error' => 'operation collaborator resolution failed'] + $told;
         }
     }
     $operation = ['name' => (string) $command->name, 'handed' => $unhanded === [], 'unhanded' => $unhanded];

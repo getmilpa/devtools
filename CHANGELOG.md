@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.62.0](https://github.com/getmilpa/devtools/compare/v0.61.0...v0.62.0) (2026-12-31)
+
+
+### Features
+
+* **make:** wire a controller to its HTTP verb and ask a house through AppKernel ([d3ab2b3](https://github.com/getmilpa/devtools/commit/d3ab2b3303fb044a605d26a379826b33cb622712))
+* **make:** wire a controller to its HTTP verb and ask a house through AppKernel ([fa8baca](https://github.com/getmilpa/devtools/commit/fa8baca550f3630bba061b07a4ea1c6907b26dc7))
+
 ## [0.61.0](https://github.com/getmilpa/devtools/compare/v0.60.2...v0.61.0) (2026-12-31)
 
 

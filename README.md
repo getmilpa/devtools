@@ -527,10 +527,10 @@ Search still returns at most 25 matches and declares truncation.
 
 ```sh
 php bin/coa source:page --path=src/App.php --max_chars=6144 --json
-php bin/coa source:page --path=src/App.php --max_chars=6144 --cursor=PREVIOUS_NEXT_CURSOR --json
+php bin/coa source:page --path=src/App.php --max_chars=6144 --offset=PREVIOUS_NEXT_OFFSET --json
 ```
 
-MCP exposes `source_page` with the same inputs. Pass `next_cursor` unchanged; `null` means complete. Inside the model loop, the transport supplies the budget. Outside it, specify `max_chars` (integer, at least 256). An explicit value can only tighten a transport budget. Very small budgets may fail because metadata and one character cannot fit. The bound covers the handler's JSON result, not outer CLI/MCP envelopes.
+MCP exposes `source_page` with the same inputs. Go on with `next_offset`, a plain integer, as `offset`, or with `next_cursor` unchanged as `cursor`: one of the two, never both. A `null` `next_cursor` means complete. Inside the model loop, the transport supplies the budget. Outside it, specify `max_chars` (integer, at least 256). An explicit value can only tighten a transport budget. Very small budgets may fail because metadata and one character cannot fit. The bound covers the handler's JSON result, not outer CLI/MCP envelopes.
 
 `source:read` and `source:page` take an optional `workspace`, the id of an open trial as `sandbox:list` gives it. `path` is then a file of that trial's copy, spelled as the house spells it, and the answer's `path` is its whole name in the house, which either call takes back:
 
@@ -540,4 +540,4 @@ php bin/coa source:read --workspace=w0123456789abcdef --path=src/Plugins/Ledger/
 
 It opens nothing that `var/trials/<workspace>/copy/<path>` did not: the secrets and the state of the copy, and those of the house, stay withheld. An id that is not one, a copy reached through a link, an absolute path, `..` and a link that leaves the copy are refused.
 
-The cursor identifies canonical relative path, whole-file SHA-256 and a UTF-8 byte boundary. Changed files and cross-file cursors fail; restart without a cursor after a content change. Paths resolve through the same realpath boundary as `source:read`, including symlinks. A cursor carries no permission and is not an authenticated token. Each page rereads the whole file: this API does not provide streaming memory bounds or a snapshot across concurrent file writes. Native progress policy can still stop long diagnostic sequences.
+The cursor identifies canonical relative path, whole-file SHA-256 and a UTF-8 byte boundary. Changed files and cross-file cursors fail; restart without a cursor after a content change. An offset binds neither: past the end or inside a character it is refused, and a file that changed between two pages shows only as a different `sha256`, so compare it before joining pages. Paths resolve through the same realpath boundary as `source:read`, including symlinks. A cursor carries no permission and is not an authenticated token. Each page rereads the whole file: this API does not provide streaming memory bounds or a snapshot across concurrent file writes. Native progress policy can still stop long diagnostic sequences.

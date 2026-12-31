@@ -19,7 +19,8 @@ use Milpa\ToolRuntime\Contracts\ResultBudget;
 use Milpa\ToolRuntime\Contracts\ToolContext;
 
 /**
- * Complete JSON pages of UTF-8 source; the cursor binds a byte position to path and content.
+ * Complete JSON pages of UTF-8 source. A page goes on at the `next_offset` of the one before, passed as `offset`, or by
+ * the cursor that binds that byte position to path and content.
  *
  * A source file proven absent is said to be missing, with the place an unpromoted trial keeps it
  * ({@see SourcePath::missing()}); every other path that cannot be read keeps the refusal that says
@@ -70,19 +71,9 @@ final class SourcePageHandler
         }
         $digest = hash('sha256', $content);
         $total = \strlen($content);
-        $offset = 0;
-        if (\array_key_exists('cursor', $input)) {
-            $cursor = $this->decodeCursor($input['cursor']);
-            if ($cursor === null) {
-                return ['ok' => false, 'error' => 'invalid source cursor'];
-            }
-            if ($cursor['path'] !== $path || $cursor['sha256'] !== $digest) {
-                return ['ok' => false, 'error' => 'source cursor does not match this path and content; restart the read'];
-            }
-            $offset = $cursor['offset'];
-            if ($offset < 0 || $offset > $total || !mb_check_encoding(substr($content, 0, $offset), 'UTF-8')) {
-                return ['ok' => false, 'error' => 'source cursor offset must be a UTF-8 byte boundary inside the file'];
-            }
+        $offset = $this->offset($input, $path, $digest, $content);
+        if (\is_string($offset)) {
+            return ['ok' => false, 'error' => $offset];
         }
         $remaining = substr($content, $offset);
         $page = function (string $part) use ($path, $digest, $offset, $total): array {
@@ -114,6 +105,47 @@ final class SourcePageHandler
         }
 
         return $best;
+    }
+
+    /**
+     * Where this page starts, in bytes, or the reason it starts nowhere: the plain `offset` a page gave as its
+     * `next_offset`, or the cursor that binds the same place to the path and the content — one of the two, and either
+     * only at a UTF-8 boundary. An offset binds nothing: the path is named beside it, and the page says the hash.
+     *
+     * @param array<string, mixed> $input
+     */
+    private function offset(array $input, string $path, string $digest, string $content): int|string
+    {
+        $byCursor = \array_key_exists('cursor', $input);
+        if (\array_key_exists('offset', $input)) {
+            $offset = $input['offset'];
+
+            return match (true) {
+                $byCursor => 'pass either cursor or offset, not both',
+                \is_int($offset) && self::isBoundary($content, $offset) => $offset,
+                default => 'source offset must be an integer from 0 to ' . \strlen($content)
+                    . ', at a UTF-8 byte boundary of the file: pass the next_offset of the page before',
+            };
+        }
+        if (!$byCursor) {
+            return 0;
+        }
+        $cursor = $this->decodeCursor($input['cursor']);
+        if ($cursor === null) {
+            return 'invalid source cursor — pass next_offset as integer offset instead, or omit cursor to start from 0';
+        }
+        if ($cursor['path'] !== $path || $cursor['sha256'] !== $digest) {
+            return 'source cursor does not match this path and content; restart the read';
+        }
+
+        return self::isBoundary($content, $cursor['offset'])
+            ? $cursor['offset']
+            : 'source cursor offset must be a UTF-8 byte boundary inside the file';
+    }
+
+    private static function isBoundary(string $content, int $offset): bool
+    {
+        return $offset >= 0 && $offset <= \strlen($content) && mb_check_encoding(substr($content, 0, $offset), 'UTF-8');
     }
 
     /**

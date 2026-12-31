@@ -131,6 +131,111 @@ final class SourcePageHandlerTest extends TestCase
         self::assertFalse($this->handler->handle(['path' => 'sample.txt', 'max_chars' => 800, 'cursor' => $token])['ok']);
     }
 
+    /**
+     * The number a page gives goes on as well as its cursor: the two name one place, and give one page.
+     */
+    public function testTheNextOffsetOfAPageReadsTheSamePageItsCursorDoes(): void
+    {
+        $input = ['path' => 'sample.txt', 'max_chars' => 900];
+        $page = $this->handler->handle($input);
+        self::assertSame($page, $this->handler->handle($input + ['offset' => 0]), 'zero is where a read starts');
+
+        $received = $page['content'];
+        $pages = 1;
+        while ($page['next_cursor'] !== null) {
+            $byOffset = $this->handler->handle($input + ['offset' => $page['next_offset']]);
+            self::assertSame($this->handler->handle($input + ['cursor' => $page['next_cursor']]), $byOffset, 'the two ways on are one page');
+            $page = $byOffset;
+            $received .= $page['content'];
+            self::assertLessThan(100, ++$pages);
+        }
+
+        self::assertGreaterThan(2, $pages);
+        self::assertSame(file_get_contents($this->root . '/sample.txt'), $received);
+        $end = $this->handler->handle($input + ['offset' => $page['next_offset']]);
+        self::assertSame([true, '', null], [$end['ok'], $end['content'], $end['next_cursor']], 'past the last page there is nothing, and no error');
+    }
+
+    /** @return iterable<string, array{mixed}> */
+    public static function offsetsThatAreNone(): iterable
+    {
+        yield 'negative' => [-1];
+        yield 'past the end' => [400 * 21 + 1];
+        yield 'inside a character of two bytes' => [1];
+        yield 'inside a character of four bytes' => [4];
+        yield 'the digits as text' => ['2'];
+        yield 'a float' => [2.0];
+        yield 'true' => [true];
+        yield 'null' => [null];
+        yield 'a list' => [[2]];
+    }
+
+    #[DataProvider('offsetsThatAreNone')]
+    public function testAnOffsetThatIsNoBoundaryOfTheFileIsRefused(mixed $offset): void
+    {
+        self::assertSame(400 * 21, filesize($this->root . '/sample.txt'));
+
+        self::assertSame(
+            ['ok' => false, 'error' => 'source offset must be an integer from 0 to 8400, at a UTF-8 byte boundary of the file: pass the next_offset of the page before'],
+            $this->handler->handle(['path' => 'sample.txt', 'max_chars' => 900, 'offset' => $offset]),
+        );
+        self::assertTrue($this->handler->handle(['path' => 'sample.txt', 'max_chars' => 900, 'offset' => 2])['ok'], 'the control: this one is a boundary');
+    }
+
+    /** Two ways to say where to start is no way: which one was meant is not guessed, not even when they agree. */
+    public function testACursorAndAnOffsetTogetherAreRefused(): void
+    {
+        $input = ['path' => 'sample.txt', 'max_chars' => 900];
+        $page = $this->handler->handle($input);
+
+        foreach ([['cursor' => $page['next_cursor'], 'offset' => $page['next_offset']], ['cursor' => $page['next_cursor'], 'offset' => null], ['cursor' => '', 'offset' => 0]] as $both) {
+            self::assertSame(['ok' => false, 'error' => 'pass either cursor or offset, not both'], $this->handler->handle($input + $both));
+        }
+    }
+
+    /** A cursor retyped wrong is told the way on; one that is whole and names other bytes keeps its own refusal. */
+    public function testACursorThatCannotBeReadIsToldTheWayOn(): void
+    {
+        $input = ['path' => 'sample.txt', 'max_chars' => 900];
+        $cursor = (string) $this->handler->handle($input)['next_cursor'];
+
+        foreach ([substr($cursor, 0, -6), '', '?', 9, null] as $wrong) {
+            self::assertSame(
+                ['ok' => false, 'error' => 'invalid source cursor — pass next_offset as integer offset instead, or omit cursor to start from 0'],
+                $this->handler->handle($input + ['cursor' => $wrong]),
+            );
+        }
+
+        file_put_contents($this->root . '/sample.txt', 'changed');
+        self::assertSame(
+            ['ok' => false, 'error' => 'source cursor does not match this path and content; restart the read'],
+            $this->handler->handle($input + ['cursor' => $cursor]),
+        );
+        $token = static fn (int $offset): string => rtrim(strtr(base64_encode(json_encode(['v' => 1, 'path' => 'sample.txt', 'sha256' => hash('sha256', 'changed'), 'offset' => $offset], JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+        foreach ([-1, 8] as $outside) {
+            self::assertSame(
+                ['ok' => false, 'error' => 'source cursor offset must be a UTF-8 byte boundary inside the file'],
+                $this->handler->handle($input + ['cursor' => $token($outside)]),
+            );
+        }
+        self::assertSame('ged', $this->handler->handle($input + ['cursor' => $token(4)])['content'], 'the control: the same token with a boundary');
+    }
+
+    /** An offset says where in a file, and never which file: what is not read without it is not read with it. */
+    public function testAnOffsetOpensNoFileACallWithoutItDoesNot(): void
+    {
+        file_put_contents($this->root . '/.env', "SECRET=canary\n");
+        mkdir($this->root . '/var');
+        file_put_contents($this->root . '/var/state.json', '{}');
+
+        foreach (['.env', 'var/state.json', 'missing.php', '../outside.php'] as $path) {
+            $input = ['path' => $path, 'max_chars' => 900];
+            $refused = $this->handler->handle($input);
+            self::assertFalse($refused['ok'], $path);
+            self::assertSame($refused, $this->handler->handle($input + ['offset' => 0]), $path);
+        }
+    }
+
     public function testMissingPathsTraversalAndExternalSymlinksAreRejected(): void
     {
         $outside = $this->root . '-outside';

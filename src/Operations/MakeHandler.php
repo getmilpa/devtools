@@ -20,6 +20,7 @@ use Milpa\DevTools\Make\Flavor;
 use Milpa\DevTools\Make\GenerationContext;
 use Milpa\DevTools\Make\GenerationResult;
 use Milpa\DevTools\Make\GeneratorInterface;
+use Milpa\DevTools\Make\PageController;
 use Milpa\DevTools\Make\PlannedFile;
 use Milpa\DevTools\Make\Generators\ControllerGenerator;
 use Milpa\DevTools\Make\Generators\CrudGenerator;
@@ -294,12 +295,40 @@ final class MakeHandler
             return $this->falla('«returns» is page or data');
         }
         if ($returns === 'page') {
-            return $this->page($input, $root, $plugin, $screen, $route);
+            $state = ($this->surface)($root);
+            $prerequisite = self::prerequisite($state);
+
+            return $prerequisite === null
+                ? $this->page($input, $root, $plugin, $screen, $route, $state)
+                : $this->pageController(['route' => $route, 'path' => $route] + $input, $root, $plugin, $name, $screen, $state, $prerequisite);
         }
 
         $input['route'] = $input['path'] = $route;
 
         return $this->dataRoute($input, 'controller', $root, $plugin, $name);
+    }
+
+    /**
+     * A page for a house that booted and offers no `screen:declare`: see {@see PageController}. The surface is still
+     * a page nobody declared, and the prerequisite still says how this house gets its screens.
+     *
+     * @param array<string, mixed>&array{route: string}                                                                                                $input
+     * @param array{booted: bool, served?: list<array{method: string, path: string, name: string}>, commands: list<string>, livePluginAvailable: bool} $state
+     * @param array{missing_operation: string, reason: string, plugin: string, config_file: string, action: string}                                    $prerequisite
+     *
+     * @return MakeResult
+     */
+    private function pageController(array $input, string $root, string $plugin, string $name, string $screen, array $state, array $prerequisite): array
+    {
+        $taken = $this->screenMountedAt($root, $input['route'], $state);
+        if ($taken !== null) {
+            return $this->falla($this->mountedRefusal($input['route'], $taken));
+        }
+        $made = $this->generate($input, 'controller', $this->context($input, $root, $plugin, $name), Surface::visual($input['route'], $screen, false));
+
+        return $made['ok'] !== true ? $made : [
+            'guidance' => PageController::guidance($root, $name, $input['route'], $prerequisite, $input) . "\n" . $made['guidance'],
+        ] + $made + ['prerequisite' => $prerequisite];
     }
 
     /**
@@ -326,7 +355,7 @@ final class MakeHandler
         // could duplicate an existing insertion even when the file may be overwritten.
         $options = ['fields', 'route', 'path', 'methods', 'table', 'public-when', 'flavor', 'provides',
             'requires', 'interface', 'needs', 'tool-name', 'description', 'operation', 'reads', 'entity',
-            'dsn', 'public-reads'];
+            'dsn', 'public-reads', 'returns'];
         $values = array_map(
             static fn (string $key): mixed => $input[str_replace('-', '_', $key)] ?? ($key === 'path' ? ($input['route'] ?? null) : null),
             $options
@@ -339,8 +368,8 @@ final class MakeHandler
      * Validate all writes before touching the first file. A dry run still computes the
      * complete file plan, but performs neither the boot check nor the verification.
      *
-     * @param array<string, mixed>       $input
-     * @param array<string, string>|null $surface
+     * @param array<string, mixed>            $input
+     * @param array<string, bool|string>|null $surface
      *
      * @return MakeResult
      */
@@ -421,7 +450,7 @@ final class MakeHandler
      *
      * @param list<array{path: string, action: string}> $files
      * @param array<string, mixed>                      $said
-     * @param array<string, string>|null                $surface
+     * @param array<string, bool|string>|null           $surface
      *
      * @return MakeResult
      */
@@ -472,7 +501,7 @@ final class MakeHandler
 
     /**
      * @param array{code: string, file: string, sha256: string, message: string}|null $warning
-     * @param array<string, string>|null                                              $surface
+     * @param array<string, bool|string>|null                                         $surface
      *
      * @return array<string, mixed>
      */
@@ -513,11 +542,12 @@ final class MakeHandler
      * public entity, when `fields` are given — and answers with the surface in fields and the exact next call,
      * `screen:declare … route=…`. It writes no controller and declares no screen: see {@see Surface}.
      *
-     * @param array<string, mixed> $input
+     * @param array<string, mixed>                                                                                                                          $input
+     * @param null|array{booted: bool, served?: list<array{method: string, path: string, name: string}>, commands: list<string>, livePluginAvailable: bool} $state what the house already answered
      *
      * @return MakeResult
      */
-    private function page(array $input, string $root, string $plugin, string $screen, ?string $route): array
+    private function page(array $input, string $root, string $plugin, string $screen, ?string $route, ?array $state = null): array
     {
         $entity = trim(self::argument($input, 'entity'));
         try {
@@ -525,7 +555,7 @@ final class MakeHandler
         } catch (\InvalidArgumentException $e) {
             return $this->falla($e->getMessage());
         }
-        $state = ($this->surface)($root);
+        $state ??= ($this->surface)($root);
         $taken = $this->screenMountedAt($root, $route, $state);
         if ($taken !== null && $taken !== $screen) {
             return $this->falla($this->mountedRefusal($route, $taken));
@@ -558,7 +588,7 @@ final class MakeHandler
 
         $prerequisite = self::prerequisite($state);
 
-        return ['guidance' => Surface::pageGuidance($screen, $route, $next['operation'], $prerequisite)]
+        return ['guidance' => Surface::pageGuidance($screen, $route, $next['operation'], $prerequisite, $plugin)]
             + $made
             + ['surface' => Surface::visual($route, $screen, $taken === $screen)]
             + ($prerequisite === null ? [] : ['prerequisite' => $prerequisite])

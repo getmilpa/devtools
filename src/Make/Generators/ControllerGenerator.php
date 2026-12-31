@@ -22,6 +22,7 @@ use Milpa\DevTools\Make\GenerationResult;
 use Milpa\DevTools\Make\GeneratorInterface;
 use Milpa\DevTools\Make\MarkerInserter;
 use Milpa\DevTools\Make\Markers;
+use Milpa\DevTools\Make\PageController;
 use Milpa\DevTools\Make\PlannedFile;
 use Milpa\DevTools\Make\PluginSurgeon;
 use Milpa\DevTools\Make\StubLocator;
@@ -44,7 +45,8 @@ use Milpa\DevTools\Support\ComposerAutoload;
  *   boots nothing on its own, so this path ALSO wires a booting `GET <path> → Controller::index`
  *   route: a minimal `RouteProviderInterface` plugin is generated alongside the controller when the
  *   target plugin area doesn't exist yet, or the exact route snippet to add by hand is returned via
- *   {@see GenerationResult::$guidance} when it does — see {@see self::wireRoute()}.
+ *   {@see GenerationResult::$guidance} when it does — see {@see self::wireRoute()}. With the
+ *   `returns` option set to `page`, what it writes is a page: see {@see PageController}.
  */
 final class ControllerGenerator implements GeneratorInterface
 {
@@ -139,10 +141,14 @@ final class ControllerGenerator implements GeneratorInterface
         $controllerPath = $context->root . '/' . $appDir . '/Plugins/' . $context->plugin
             . '/Controllers/' . $context->name . '.php';
 
-        $contents = $this->renderer->render($this->stubs->path('controller.runtime.php.stub'), [
+        $stub = $context->option('returns') === 'page' ? PageController::stub($context->root) : 'controller.runtime.php.stub';
+        $contents = $this->renderer->render($this->stubs->path($stub), [
             'namespace' => $controllerNamespace,
             'class' => $context->name,
             'plugin' => $context->plugin,
+            'app' => $appNamespace,
+            'route' => self::path($context),
+            'title' => PageController::title($context->name),
         ]);
 
         $files = [new PlannedFile($controllerPath, $contents)];
@@ -166,6 +172,12 @@ final class ControllerGenerator implements GeneratorInterface
             // collaborators is registered — the step 1071's resident was never told (0541).
             guidance: $guidance . "\n" . ControllerDependencies::guidance($context->plugin, $context->name),
         );
+    }
+
+    /** The route it is given, or the one its name says. */
+    private static function path(GenerationContext $context): string
+    {
+        return $context->option('path') ?? '/' . strtolower(str_replace('Controller', '', $context->name));
     }
 
     /**
@@ -202,7 +214,7 @@ final class ControllerGenerator implements GeneratorInterface
         string $appDir,
         string $controllerNamespace,
     ): array {
-        $path = $context->option('path') ?? '/' . strtolower(str_replace('Controller', '', $context->name));
+        $path = self::path($context);
         $slug = trim(str_replace('/', '_', $path), '_') ?: 'index';
         $routeName = $slug . '_index';
 

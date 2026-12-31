@@ -146,11 +146,12 @@ final class Surface
 
     /**
      * Human- and agent-readable next-step guidance for `make what=page`, naming the LivePlugin prerequisite first
-     * whenever the booted house proves `screen:declare` is absent from its command catalogue.
+     * whenever the booted house proves `screen:declare` is absent from its command catalogue — and then the call
+     * that still gives the author a page when that prerequisite is out of reach ({@see PageController}).
      *
      * @param array{missing_operation: string, reason: string, plugin: string, config_file: string, action: string}|null $prerequisite
      */
-    public static function pageGuidance(string $screen, string $route, string $operation, ?array $prerequisite = null): string
+    public static function pageGuidance(string $screen, string $route, string $operation, ?array $prerequisite = null, ?string $plugin = null): string
     {
         if ($prerequisite === null) {
             return "The page is NOT served yet: `make` scaffolds, and a screen is declared by the house. Once what this call scaffolded has landed in the house, run `next` exactly as given — "
@@ -159,6 +160,9 @@ final class Surface
 
         return "The page is NOT served yet, and `{$prerequisite['missing_operation']}` is NOT currently offered by this house ({$prerequisite['reason']}). "
             . "First: {$prerequisite['action']} Once that and what this call scaffolded have landed in the house, run `next` exactly as given — "
-            . "{$operation} declares the screen «{$screen}» and mounts it at GET {$route}, with the house's look and no HTML of yours.";
+            . "{$operation} declares the screen «{$screen}» and mounts it at GET {$route}, with the house's look and no HTML of yours. "
+            . "If {$prerequisite['config_file']} cannot be edited here, call make(what=controller, " . ($plugin === null ? '' : "plugin={$plugin}, ")
+            . 'name=' . ucfirst($screen) . "Controller, route={$route}, returns=page) instead: it scaffolds a declarative page controller at GET {$route}, "
+            . 'composed with milpa/live-web where the house has it (no raw HTML).';
     }
 }

@@ -184,7 +184,8 @@ never grants permission, publishes a rejected body, or claims positive verificat
 
 `implement` accepts at most **32768 bytes (32 KiB)** of decoded `content` per call.
 Larger files use `mode=start`, then `mode=append` with sections of at most 32768 bytes,
-and `mode=finish` without content. Sections stay in a staging sibling until `finish`
+and `mode=finish` without content. A complete file within that size goes faster in one call without `mode`. When `finish`
+refuses the draft, `mode=amend` patches it in place. Sections stay in a staging sibling until `finish`
 passes the same syntax, linkage and behavioral checks as a complete-file call.
 For current-file `edit`, the same 32768-byte ceiling counts all `find` and `replace`
 strings together. The existing file may be larger: its patched result passes the
@@ -272,6 +273,11 @@ The `--fields` of an `operation` are its input: `string`, `text`, `int`, `bigint
 for a default. `string:120`, `decimal:10` and `decimal:10,2` are read as they are for an entity. The input contract holds
 the PHP type only — a date arrives as text, a `json` as a list and never an object — so the answer lists the lengths,
 precisions and forms that `run()` has to check.
+
+A page a visitor reads is a screen: `what=page`, or `what=controller` with `--returns=page`, answers with the
+`screen:declare` call that serves it. A house that boots without `screen:declare` cannot run that call, so there
+`what=controller --returns=page` scaffolds a page controller at `GET <route>` and says how the house gets its screens. The
+controller is composed with `milpa/live-web` when the house has it, and is a plain document when it does not.
 
 `what=form` writes a public form that works as written, with `milpa/forms` and `milpa/web-security` installed: the page
 with its CSRF protection, the entity it keeps, and one operation the page, the terminal and MCP all run.

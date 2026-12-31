@@ -132,7 +132,7 @@ final class DevToolsOperations implements CommandProvider
                         'name' => ['type' => 'string', 'description' => 'The class to create. For what=plugin, the same name as plugin. For what=page, the screen: lowercase letters and digits, starting with a letter'],
                         'fields' => ['type' => 'string', 'description' => 'Comma-separated `name:type` fields, named in English; put `?` before the name or before the type for nullable. E.g. «<name>:string, ?<name>:date, <name>:bool, <name>:?datetime». Scalar types: string, text, int, bigint, bool, float, decimal, date, datetime, timestamp, uuid, json. «enum:<Class>(case1,case2,…)» GENERATES the enum with those cases (e.g. «<name>:enum:<Class>(<case>,<case>,…)») — always declare the cases so no enum is left dangling. That is for entity, crud, resource and form: an operation takes scalars, so there it is «<name>:string», checked in run(). «belongsTo:<Entity>» creates a relation only for entity with --flavor=legacy; runtime resource degrades it to <entity>_id:int and names it in the postconditions; runtime entity and crud must receive the scalar id directly (e.g. «<entity>_id:int»). Scalar modifiers: length («<name>:string:120») or decimal precision («<name>:decimal:10,2»). There is NO «default» and NO «:nullable» — nullability is the `?`'],
                         'route' => ['type' => 'string', 'description' => 'Base route, for page, controller, crud, schema-crud and form: a literal path such as /<path>, no parameters. Refused where a screen is already mounted'],
-                        'returns' => ['type' => 'string', 'enum' => ['page', 'data'], 'description' => 'Required for controller: what its GET route returns. page: a page a visitor reads — no controller is written, the answer is what=page; data: an API'],
+                        'returns' => ['type' => 'string', 'enum' => ['page', 'data'], 'description' => 'Required for controller: what its GET route returns. page: a page a visitor reads — the answer is what=page and no controller is written, except in a house that boots without screen:declare: there it scaffolds a declarative page controller at the route; data: an API'],
                         'entity' => ['type' => 'string', 'description' => 'For page: the entity whose public rows it lists, e.g. <Entity>. With fields it is scaffolded; without, it must exist and declare PUBLIC_WHEN. For operation: the entity of this plugin whose repository its run() receives — where its state lives. Left out, a plugin\'s only entity is the one; with several, name it. Over several, name each, separated by commas: <Entity>,<Entity>. run() receives one repository per entity, and its entry in operations() resolves each by the name of its parameter: fn (string $type, string $name): object'],
                         'columns' => ['type' => 'string', 'description' => 'For page: comma-separated fields it shows, in order — the first is the title, the second the body. Default with fields: every field that is not a bool'],
                         'methods' => ['type' => 'string', 'description' => 'Comma-separated methods, for controller'],
@@ -267,11 +267,11 @@ final class DevToolsOperations implements CommandProvider
                     subject: Subject::Executable,
                 ),
                 description: 'Write the body of a class that make scaffolded, verified before it lands. '
-                    . 'Inline content is capped (MAX_INLINE_BYTES = ' . ImplementHandler::MAX_INLINE_BYTES
-                    . ' bytes). For large files, write in parts, one small section at a time. '
+                    . 'Omit mode to write any complete file up to MAX_INLINE_BYTES (' . ImplementHandler::MAX_INLINE_BYTES
+                    . ' bytes) in one call: it is faster. Only a larger file goes in parts: '
                     . 'mode=start with the first section, mode=append per section, mode=finish to verify and judge. '
-                    . 'Repair staging with mode=amend, or restore it from live PHP with mode=reset; '
-                    . 'nothing live or verified yet',
+                    . 'If finish fails, patch the draft in place with mode=amend; mode=reset restores it from live PHP. '
+                    . 'Neither changes live PHP or verifies anything',
                 handler: [ImplementHandler::class, 'handle'],
                 inputSchema: [
                     'type' => 'object',
@@ -291,11 +291,13 @@ final class DevToolsOperations implements CommandProvider
                         'mode' => [
                             'type' => 'string',
                             'enum' => ['start', 'append', 'amend', 'reset', 'finish'],
-                            'description' => 'Omit to land the complete file in one call. To land in parts: start '
-                                . '(write the header and first section), append (each next section, verbatim), '
-                                . 'amend (exact, anchored or line-range edits to the draft by hash), '
-                                . 'reset (replace the draft with an exact copy of live PHP), '
-                                . 'finish (verify and judge the assembled file — only finish claims any green)',
+                            'description' => 'Omit to write any complete file up to MAX_INLINE_BYTES ('
+                                . ImplementHandler::MAX_INLINE_BYTES . ' bytes) in one call: it is faster. '
+                                . 'Use start (the header and first section) and append (each next section, verbatim) only for a larger file. '
+                                . 'amend: exact, anchored or line-range edits to the draft by hash. '
+                                . 'reset: replace the draft with an exact copy of live PHP. '
+                                . 'finish: verify and judge the assembled file — only finish claims any green. '
+                                . 'If finish fails, patch the draft in place with mode=amend instead of reset + start + append',
                         ],
                         'replace_staging_sha256' => [
                             'type' => 'string', 'pattern' => '^[a-f0-9]{64}$',

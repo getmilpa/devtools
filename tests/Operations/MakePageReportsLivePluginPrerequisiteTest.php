@@ -105,7 +105,7 @@ final class MakePageReportsLivePluginPrerequisiteTest extends TestCase
             'livePluginAvailable' => true,
         ]);
 
-        // Controller with returns=page delegates to PageScaffold and reports the prerequisite.
+        // Without screen:declare, a controller with returns=page is scaffolded as a page controller and reports the prerequisite.
         $fromController = $handler->handle([
             'what' => 'controller',
             'plugin' => 'Academies',

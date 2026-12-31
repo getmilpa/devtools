@@ -136,7 +136,7 @@ final class EveryTypeMayBeNullableTest extends TestCase
         self::assertSame([
             'type' => 'object',
             'required' => ['overrides'],
-            'properties' => ['overrides' => ['type' => 'array'], 'meta' => ['type' => 'array', 'default' => null], 'tags' => ['type' => 'array', 'default' => []]],
+            'properties' => ['overrides' => ['type' => 'array'], 'meta' => ['type' => 'array'], 'tags' => ['type' => 'array', 'default' => []]],
         ], $operation->inputSchema);
 
         $registry = new ToolRegistry(new NullLogger());

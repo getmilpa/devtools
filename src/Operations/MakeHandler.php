@@ -194,11 +194,36 @@ final class MakeHandler
             return $this->falla("there is no plugin directory «{$plugin}» under plugins/ — create it before scaffolding inside it");
         }
         $runtime = $detector->detect($root, \is_string($input['flavor'] ?? null) ? $input['flavor'] : null) === Flavor::Runtime;
+        try {
+            $input['method'] = self::method($input, $kind, $runtime);
+        } catch (\InvalidArgumentException $e) {
+            return $this->falla($e->getMessage());
+        }
         if ($kind === self::PAGE || ($runtime && \in_array($kind, ['controller', 'crud', 'schema-crud', 'form'], true))) {
             return $this->routed($input, $kind, $root, $plugin, $name);
         }
 
         return $this->generate($input, $kind, $this->context($input, $root, $plugin, $name));
+    }
+
+    /**
+     * The verb of the route this call scaffolds. Only a runtime controller has one to choose (getmilpa/framework#285).
+     *
+     * @param array<string, mixed> $input
+     *
+     * @throws \InvalidArgumentException when it is no verb, or nobody here would read it
+     */
+    private static function method(array $input, string $kind, bool $runtime): string
+    {
+        $verb = Surface::method($input['method'] ?? null, $input['returns'] ?? null);
+        if ($verb !== 'GET' && $kind !== 'controller') {
+            throw new \InvalidArgumentException("what={$kind} takes no method={$verb}: it is for what=controller returns=data");
+        }
+        if ($verb !== 'GET' && !$runtime) {
+            throw new \InvalidArgumentException("a legacy controller takes no method={$verb}: its «methods» have each their verb — methods=store answers POST, update PUT, destroy DELETE");
+        }
+
+        return $verb;
     }
 
     /** @param array<string, mixed> $input */
@@ -287,9 +312,11 @@ final class MakeHandler
     {
         $returns = $input['returns'] ?? null;
         if ($returns === null || $returns === '') {
-            return $this->falla("«{$name}» would serve GET {$route}, and `make` does not know what that route returns. Say it: "
-                . 'returns=page for a page a visitor reads — it is declared as a screen, with the house\'s look and no HTML of yours — '
-                . 'or returns=data for an API.') + ['surface' => Surface::undeclared($route)];
+            $verb = self::argument($input, 'method');
+            $page = 'returns=page for a page a visitor reads — it is declared as a screen, with the house\'s look and no HTML of yours — or ';
+
+            return $this->falla("«{$name}» would serve {$verb} {$route}, and `make` does not know what that route returns. Say it: "
+                . ($verb === 'GET' ? $page : '') . 'returns=data for an API.') + ['surface' => Surface::undeclared($route, $verb)];
         }
         if (!\in_array($returns, Surface::RETURNS, true)) {
             return $this->falla('«returns» is page or data');
@@ -344,7 +371,7 @@ final class MakeHandler
 
         return $taken !== null
             ? $this->falla($this->mountedRefusal($input['route'], $taken))
-            : $this->generate($input, $kind, $this->context($input, $root, $plugin, $name), $kind === 'controller' ? Surface::data($input['route']) : null);
+            : $this->generate($input, $kind, $this->context($input, $root, $plugin, $name), $kind === 'controller' ? Surface::data($input['route'], self::argument($input, 'method')) : null);
     }
 
     /** @param array<string, mixed> $input */
@@ -355,7 +382,7 @@ final class MakeHandler
         // could duplicate an existing insertion even when the file may be overwritten.
         $options = ['fields', 'route', 'path', 'methods', 'table', 'public-when', 'flavor', 'provides',
             'requires', 'interface', 'needs', 'tool-name', 'description', 'operation', 'reads', 'entity',
-            'dsn', 'public-reads', 'returns'];
+            'dsn', 'public-reads', 'returns', 'method'];
         $values = array_map(
             static fn (string $key): mixed => $input[str_replace('-', '_', $key)] ?? ($key === 'path' ? ($input['route'] ?? null) : null),
             $options

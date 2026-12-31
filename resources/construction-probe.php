@@ -72,8 +72,8 @@ $isOperation = static function () use ($class): bool {
 // Deriving asks for no collaborator: that there is a way to ask is all the contract wants to know here. This one could
 // be told the name of a parameter, as the entry of an operation over several entities is: what the entry that lists the
 // operation can tell apart is judged where that entry is read, and not here.
-$derive = static function () use ($class, &$boot): void {
-    \Milpa\Command\Declaration\DeclaredOperation::from($class, static fn (string $type, string $parameter = ''): object => $boot['container']->get($type));
+$derive = static function () use ($class, &$kernel): void {
+    \Milpa\Command\Declaration\DeclaredOperation::from($class, static fn (string $type, string $parameter = ''): object => $kernel->container()->get($type));
 };
 
 ini_set('display_errors', 'stderr');
@@ -86,26 +86,32 @@ try {
         $say(['booted' => false, 'reason' => 'this app is not a milpa/runtime house (no Kernel or no config/boot.php)']);
     }
 
-    // The same layering `public/index.php` and `bin/coa` apply: what the human wrote, then what the
-    // machine wrote, then the machine's secrets. A boot() that reads config sees what the request sees.
-    /** @var array<string, mixed> $config */
-    $config = is_file($root . '/config/app.php') ? require $root . '/config/app.php' : [];
-    if (class_exists(\Milpa\AppRuntime\Config\MachineOverlay::class)) {
-        $config = \Milpa\AppRuntime\Config\MachineOverlay::sobre($config, $root);
-    }
-    if (class_exists(\Milpa\AppRuntime\Config\SecretOverlay::class)) {
-        $config = \Milpa\AppRuntime\Config\SecretOverlay::sobre($config, $root);
-    }
+    if (class_exists(\Milpa\AppRuntime\Support\AppKernel::class)) {
+        // The kernel `public/index.php` and `bin/coa` boot. It also registers the defaults a plugin counts on while its
+        // routes are collected, and a house booted without them can fail where the served one does not.
+        $kernel = \Milpa\AppRuntime\Support\AppKernel::boot($root);
+    } else {
+        // A house without that kernel: what the human wrote, then what the machine wrote, then the machine's secrets.
+        // A boot() that reads config sees what the request sees.
+        /** @var array<string, mixed> $config */
+        $config = is_file($root . '/config/app.php') ? require $root . '/config/app.php' : [];
+        if (class_exists(\Milpa\AppRuntime\Config\MachineOverlay::class)) {
+            $config = \Milpa\AppRuntime\Config\MachineOverlay::sobre($config, $root);
+        }
+        if (class_exists(\Milpa\AppRuntime\Config\SecretOverlay::class)) {
+            $config = \Milpa\AppRuntime\Config\SecretOverlay::sobre($config, $root);
+        }
 
-    /** @var array{container: \Milpa\Interfaces\Di\DIContainerInterface, plugins: list<class-string>} $boot */
-    $boot = require $root . '/config/boot.php';
-    $kernel = \Milpa\Runtime\Kernel::boot([
-        'root' => $root,
-        'plugins' => $boot['plugins'],
-        'config' => $config,
-        'container' => $boot['container'],
-    ]);
-    $boot['container']->registerService(\Milpa\Runtime\Kernel::class, $kernel);
+        /** @var array{container: \Milpa\Interfaces\Di\DIContainerInterface, plugins: list<class-string>} $boot */
+        $boot = require $root . '/config/boot.php';
+        $kernel = \Milpa\Runtime\Kernel::boot([
+            'root' => $root,
+            'plugins' => $boot['plugins'],
+            'config' => $config,
+            'container' => $boot['container'],
+        ]);
+        $boot['container']->registerService(\Milpa\Runtime\Kernel::class, $kernel);
+    }
 } catch (\Throwable $error) {
     $said = $contractSays($error);
     if ($said === null) {

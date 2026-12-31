@@ -28,6 +28,7 @@ use Milpa\DevTools\Make\PluginSurgeon;
 use Milpa\DevTools\Make\StubLocator;
 use Milpa\DevTools\Make\StubRenderer;
 use Milpa\DevTools\Make\PluginRegistration;
+use Milpa\DevTools\Make\Surface;
 use Milpa\DevTools\Support\ComposerAutoload;
 
 /**
@@ -42,7 +43,7 @@ use Milpa\DevTools\Support\ComposerAutoload;
  * - **Runtime**: a plain, dependency-free `final class` with a single
  *   `index(ServerRequestInterface $request): ResponseInterface` method — the `milpa/runtime` +
  *   skeleton convention, modelled on the skeleton's `HomeController`. An orphaned controller class
- *   boots nothing on its own, so this path ALSO wires a booting `GET <path> → Controller::index`
+ *   boots nothing on its own, so this path ALSO wires a booting `<method> <path> → Controller::index`
  *   route: a minimal `RouteProviderInterface` plugin is generated alongside the controller when the
  *   target plugin area doesn't exist yet, or the exact route snippet to add by hand is returned via
  *   {@see GenerationResult::$guidance} when it does — see {@see self::wireRoute()}. With the
@@ -216,7 +217,8 @@ final class ControllerGenerator implements GeneratorInterface
     ): array {
         $path = self::path($context);
         $slug = trim(str_replace('/', '_', $path), '_') ?: 'index';
-        $routeName = $slug . '_index';
+        $verb = Surface::method($context->option('method'), $context->option('returns'));
+        $routeName = $slug . '_' . ($verb === 'GET' ? 'index' : strtolower($verb));
 
         $pluginNamespace = $appNamespace . '\\Plugins\\' . $context->plugin;
         $pluginPath = $context->root . '/' . $appDir . '/Plugins/' . $context->plugin . '/' . $context->plugin . '.php';
@@ -228,6 +230,7 @@ final class ControllerGenerator implements GeneratorInterface
 
             // Idempotent by postcondition: the same route name the plugin would declare.
             if (str_contains($existing, "'{$routeName}'")) {
+                self::assertSameRoute($existing, $path, $verb, $routeName, $pluginPath);
                 $guidance = "Already wired: {$pluginPath} already declares the '{$routeName}' route — "
                     . 'nothing to add.';
 
@@ -236,7 +239,7 @@ final class ControllerGenerator implements GeneratorInterface
 
             $routeSnippet = "new \\Milpa\\Http\\Routing\\Route(\n"
                 . "    path: '{$path}',\n"
-                . "    methods: \\Milpa\\Http\\HttpMethod::GET,\n"
+                . "    methods: \\Milpa\\Http\\HttpMethod::{$verb},\n"
                 . "    name: '{$routeName}',\n"
                 . "    handler: new \\Milpa\\Http\\Routing\\HandlerReference(\\{$controllerFqcn}::class, 'index'),\n"
                 . '),';
@@ -288,10 +291,30 @@ final class ControllerGenerator implements GeneratorInterface
             'controllerClass' => $context->name,
             'path' => $path,
             'routeName' => $routeName,
+            'method' => $verb,
         ]);
+        // An app may bring its own stub (`<root>/stubs/`), and one that writes its verb by hand would answer another.
+        if ($verb !== 'GET' && !str_contains($pluginContents, "HttpMethod::{$verb}")) {
+            throw new \RuntimeException("the stub stubs/plugin.runtime.php.stub of this app does not write method={$verb}: put {{method}} where it says the verb of the route");
+        }
 
         $guidance = PluginRegistration::guidance($context->plugin);
 
         return ['file' => new PlannedFile($pluginPath, $pluginContents), 'guidance' => $guidance];
+    }
+
+    /**
+     * A name found in the plugin is not the route: the CRUD of a table names its own `<table>_delete`, at `/{id}`.
+     *
+     * GET keeps the rule it always had, by name alone.
+     *
+     * @throws \RuntimeException when that name is of a route this generator did not write for this verb and path
+     */
+    private static function assertSameRoute(string $existing, string $path, string $verb, string $routeName, string $pluginPath): void
+    {
+        $entry = "~path: '" . preg_quote($path, '~') . "',\s+methods: [\\\\\w]*HttpMethod::{$verb},\s+name: '" . preg_quote($routeName, '~') . "'~";
+        if ($verb !== 'GET' && preg_match($entry, $existing) !== 1) {
+            throw new \RuntimeException("{$pluginPath} already has another route named '{$routeName}', and it is not {$verb} {$path}: rename that one, or choose another route");
+        }
     }
 }

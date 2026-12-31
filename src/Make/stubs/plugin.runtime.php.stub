@@ -32,7 +32,7 @@ final class {{class}} extends AbstractPlugin implements RouteProviderInterface
         return [
             new Route(
                 path: '{{path}}',
-                methods: HttpMethod::GET,
+                methods: HttpMethod::{{method}},
                 name: '{{routeName}}',
                 handler: new HandlerReference({{controllerClass}}::class, 'index'),
             ),

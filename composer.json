@@ -34,6 +34,7 @@
         "doctrine/orm": "^3",
         "friendsofphp/php-cs-fixer": "^3.65",
         "milpa/forms": ">=0.6.0 <1.0",
+        "milpa/live-web": ">=0.37 <1.0",
         "milpa/runtime": ">=0.7 <1.0",
         "milpa/sql": ">=0.4 <1.0",
         "milpa/web-security": ">=0.4.1 <1.0",

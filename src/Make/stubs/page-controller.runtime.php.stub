@@ -1,0 +1,76 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{namespace}};
+
+use Milpa\Live\Components\ContentComponent;
+use Milpa\Live\Head\HeadDocument;
+use Milpa\Live\Http\PublicPage;
+use Milpa\Live\Rendering\ContentHtmlRenderer;
+use Milpa\Live\Support\DesignTokens;
+use Milpa\Live\Support\Html;
+use Milpa\Live\ValueObjects\ComponentContext;
+use Milpa\Live\ValueObjects\RenderRequest;
+use Nyholm\Psr7\Response;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+
+/**
+ * The page at GET {{route}}, composed from data.
+ *
+ * Write what it says in {@see self::entries()}: the content component paints each entry and escapes it, and PublicPage
+ * writes the document around them. `components:catalogue` lists what else a page can be composed with. Keep styles and
+ * scripts in files: a strict Content-Security-Policy refuses the inline ones.
+ *
+ * To read from a collaborator behind an interface (a repository, a service), first register it under its type in
+ * {{plugin}}::boot(), then take it in the constructor — the container fills it:
+ *
+ *     $this->container->registerService(SomeInterface::class, $instance);
+ */
+final class {{class}}
+{
+    private const string TITLE = '{{title}}';
+
+    public function index(ServerRequestInterface $request): ResponseInterface
+    {
+        $page = new PublicPage(
+            head: new HeadDocument(title: self::TITLE),
+            bodyHtml: \sprintf('<main><h1>%s</h1>%s</main>', Html::escape(self::TITLE), $this->content()),
+            lang: 'en',
+            stylesheets: self::stylesheets(),
+            includeDesignBundle: false,
+        );
+
+        return new Response(200, ['Content-Type' => 'text/html; charset=utf-8'], $page->render());
+    }
+
+    /** @return list<array{title: string, body: string}> plain text: a blank line in a body starts a paragraph */
+    private function entries(): array
+    {
+        return [
+            ['title' => '{{title}} is running', 'body' => 'Write what this page says in {{class}}::entries().'],
+        ];
+    }
+
+    private function content(): string
+    {
+        return (new ContentHtmlRenderer())->render(new ContentComponent(), new RenderRequest(
+            context: new ComponentContext(componentId: 'entries', route: '{{route}}'),
+            props: ['rows' => $this->entries(), 'roles' => ['title' => 'title', 'body' => 'body']],
+        ))->output;
+    }
+
+    /** @return list<string> the design system where this house serves it, and nothing where nobody would answer */
+    private static function stylesheets(string $starter = '{{app}}\\Plugins\\HelloPlugin\\HelloPlugin'): array
+    {
+        $prefix = [$starter, 'designPrefix'];
+        $at = \is_callable($prefix) ? $prefix() : null;
+        if (!\is_string($at)) {
+            return [];
+        }
+        $urls = DesignTokens::urls($at);
+
+        return [$urls[DesignTokens::FONTS], $urls[DesignTokens::TOKENS]];
+    }
+}

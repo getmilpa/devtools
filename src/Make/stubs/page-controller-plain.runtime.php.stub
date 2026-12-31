@@ -1,0 +1,53 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{namespace}};
+
+use Nyholm\Psr7\Response;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+
+/**
+ * The page at GET {{route}}.
+ *
+ * PAGE is the whole document, and every value is escaped before it goes in. Keep styles and scripts in files: a strict
+ * Content-Security-Policy refuses the inline ones. With milpa/live-web installed, `make` scaffolds a page composed from
+ * components instead.
+ *
+ * To read from a collaborator behind an interface (a repository, a service), first register it under its type in
+ * {{plugin}}::boot(), then take it in the constructor — the container fills it:
+ *
+ *     $this->container->registerService(SomeInterface::class, $instance);
+ */
+final class {{class}}
+{
+    private const string PAGE = <<<'HTML'
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>%1$s</title>
+        </head>
+        <body>
+        <main>
+        <h1>%1$s</h1>
+        <p>%2$s</p>
+        </main>
+        </body>
+        </html>
+        HTML;
+
+    public function index(ServerRequestInterface $request): ResponseInterface
+    {
+        $page = \sprintf(self::PAGE, self::escape('{{title}}'), self::escape('{{class}} is running.'));
+
+        return new Response(200, ['Content-Type' => 'text/html; charset=utf-8'], $page);
+    }
+
+    private static function escape(string $text): string
+    {
+        return htmlspecialchars($text, \ENT_QUOTES | \ENT_SUBSTITUTE, 'UTF-8');
+    }
+}

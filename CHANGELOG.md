@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.61.0](https://github.com/getmilpa/devtools/compare/v0.60.2...v0.61.0) (2026-12-31)
+
+
+### Features
+
+* **source-page:** add integer offset pagination (parity with [#270](https://github.com/getmilpa/devtools/issues/270)) ([#267](https://github.com/getmilpa/devtools/issues/267)) ([f69b692](https://github.com/getmilpa/devtools/commit/f69b692fdb0e1e2326b593cbb56311c16dfd32fe))
+
 ## [0.60.2](https://github.com/getmilpa/devtools/compare/v0.60.1...v0.60.2) (2026-12-31)
 
 

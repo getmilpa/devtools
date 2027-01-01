@@ -27,6 +27,8 @@ use Milpa\DevTools\Make\PluginSurgeon;
 use Milpa\DevTools\Make\StubLocator;
 use Milpa\DevTools\Make\StubRenderer;
 use Milpa\DevTools\Make\Support\GeneratorSupport;
+use Milpa\DevTools\Make\Support\OperationEntityInspector;
+use Milpa\DevTools\Make\Support\OperationInputs;
 use Milpa\DevTools\Support\ComposerAutoload;
 
 /**
@@ -68,22 +70,22 @@ final class OperationGenerator implements GeneratorInterface
     /** What a domain operation is named like: a domain, a separator, a verb. */
     private const NAME = '/^[a-z][a-z0-9_-]*[:.][a-z][a-z0-9_.:-]*$/';
 
-    /** The inputs a scaffold declares, and the PHP type each one is: a field as it crosses a wire, so a date is its text. */
-    private const INPUTS = [
-        'string' => 'string', 'text' => 'string', 'int' => 'int', 'bigint' => 'int', 'bool' => 'bool', 'float' => 'float', 'decimal' => 'float',
-        'date' => 'string', 'datetime' => 'string', 'timestamp' => 'string', 'uuid' => 'string', 'json' => 'array',
-    ];
-
-    /** What may follow a type, as it does in an entity's field, and after which: a length, or a precision and its scale. */
-    private const MODIFIERS = ['string' => '/^[1-9]\d*$/D', 'decimal' => '/^([1-9]\d*)(?:,(\d+))?$/D'];
-
-    /** The types whose form no contract holds: they arrive as whatever text, or whatever list, was sent. */
-    private const FORMS = ['date', 'datetime', 'timestamp', 'uuid', 'json'];
-
     /** How the sentence an unfilled scaffold answers with ends, after its class name: what «unfilled» is read by. */
     public const UNFILLED = '::run() is a scaffold — fill it with implement';
 
     private const COMMAND_PROVIDER = 'Milpa\\Command\\CommandProvider';
+
+    /** Valid bare PHP identifier (used for plugin names, entity names, and FQCN segments). */
+    private const IDENTIFIER = '/^[A-Za-z_][A-Za-z0-9_]*$/D';
+
+    /** Valid PHP class or interface FQCN without leading backslash. */
+    private const FQCN = '/^[A-Za-z_][A-Za-z0-9_]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*$/D';
+
+    /** Built-in PHP scalar and special type keywords that are never container service classes. */
+    private const RESERVED_TYPES = [
+        'array', 'bool', 'callable', 'false', 'float', 'int', 'iterable',
+        'mixed', 'never', 'null', 'object', 'parent', 'self', 'static', 'string', 'true', 'void',
+    ];
 
     private StubLocator $stubs;
 
@@ -125,31 +127,19 @@ final class OperationGenerator implements GeneratorInterface
         $path = $context->root . '/' . $appDir . '/Plugins/' . $context->plugin . '/Operations/' . $context->name . '.php';
 
         $reads = $context->flag('reads');
-        $named = self::entitiesNamed($context, $appDir);
+        $named = self::entitiesNamed($context, $appNamespace, $appDir);
         // WHERE ITS STATE LIVES IS NOT SOMETHING TO REMEMBER TO SAY (greenhouse evidence/1154): a plugin's only
         // entity is the one its operations work over. Which of several is a decision, and nobody made it.
         $has = $named === [] ? self::entitiesOf($context, $appDir) : [];
-        $entities = \count($has) === 1 ? $has : $named;
-        $entityFqcns = array_map(static fn (string $entity): string => "{$appNamespace}\\Plugins\\{$context->plugin}\\Entities\\{$entity}", $entities);
+        $entities = $named !== [] ? $named : (\count($has) === 1 ? [self::localEntity($context, $appNamespace, $appDir, $has[0])] : []);
+        $entityFqcns = array_map(static fn (array $entity): string => $entity['fqcn'], $entities);
         $name = self::operationName($context);
         $httpPath = self::httpPathOf($context);
         $scope = self::domainOf($name) . ($reads ? ':read' : ':write');
         $description = self::describe($context);
 
         $pluginDir = $context->root . '/' . $appDir . '/Plugins/' . $context->plugin;
-        $contracts = [];
-        foreach ($entities as $entity) {
-            $contracts[] = self::entityContractLine($pluginDir . '/Entities/' . $entity . '.php', $entity);
-            $contracts[] = "RepositoryInterface<{$entity}>::find() returns {$entity}|null and all() returns list<{$entity}> directly (no redundant instanceof checks). Prefer {$entity}'s immutable with*() or domain methods over positional new {$entity}(...) clones when updating rows.";
-        }
-        if ($entities !== []) {
-            $contracts[] = '`RepositoryInterface::save($entity)` returns the id it stored; the readonly entity is not changed, so one built with `id: null` still has none.';
-        }
-        $siblings = self::siblingOperationsLine($pluginDir, $context->name);
-        $readContract = $reads
-            ? 'Filtered listing contract: when listing rows matching a state or filter, return ONLY the matching rows in one list key — never include non-matching rows with a status flag and never add a parallel unfiltered list key. Optional query, filter, pagination, or version constructor parameters MUST carry default values (e.g. ?string $category = null, int $page = 1, string $order = \'asc\') so callers omitting optional inputs pass schema validation.'
-            : null;
-        $contextLines = array_values(array_filter([...$contracts, $siblings, $readContract]));
+        $contextLines = self::contextLines($pluginDir, $entities, $context->name, $reads);
         $entityContextDoc = $contextLines === []
             ? ''
             : " *\n" . implode("\n", array_map(static fn (string $line): string => ' * ' . str_replace('*/', '* /', $line), $contextLines)) . "\n";
@@ -160,19 +150,22 @@ final class OperationGenerator implements GeneratorInterface
             'uses' => self::uses($reads, $entityFqcns),
             'docDescription' => str_replace('*/', '* /', $description),
             'entityContext' => $entityContextDoc,
-            'description' => self::singleQuoted($description),
+            'description' => GeneratorSupport::singleQuoted($description),
             'operationName' => $name,
-            'httpPathArg' => $httpPath === null ? '' : ", path: '" . self::singleQuoted($httpPath) . "'",
+            'httpPathArg' => $httpPath === null ? '' : ", path: '" . GeneratorSupport::singleQuoted($httpPath) . "'",
             'effect' => $reads
                 ? '#[Reads]'
                 : '#[Mutates(Mutation::Persistent, Externality::None, Reversibility::ManualRecovery, Authority::WriteAsUser, subject: Subject::Data)]',
             'scope' => $scope,
-            'constructor' => self::constructor($context->option('fields')),
-            'runDoc' => $entities === []
-                ? '    /** @return array<string, mixed> */'
-                : "    /**\n" . implode('', array_map(static fn (string $entity): string => "     * @param RepositoryInterface<{$entity}> \$" . self::repositoryParameter($entity) . "\n", $entities))
-                    . "     *\n     * @return array<string, mixed>\n     */",
-            'collaborators' => self::collaborators(array_map(self::repositoryParameter(...), $entities), $context->option('needs')),
+            'constructor' => OperationInputs::constructor($context->option('fields')),
+            'runDoc' => self::runDoc($entities),
+            'collaborators' => self::collaborators(
+                array_map(static fn (array $entity): string => self::repositoryParameter($entity['name']), $entities),
+                $context->option('needs'),
+                $context,
+                $appNamespace,
+                $appDir,
+            ),
         ]);
 
         $files = [new PlannedFile($path, $contents)];
@@ -198,13 +191,55 @@ final class OperationGenerator implements GeneratorInterface
                     ? ''
                     : "HTTP path «{$httpPath}» is declared on #[Operation]; it is NOT auto-exposed — list «{$name}» in config/http.php (with an OperationHttpPolicy for scoped or mutating calls) to serve it over HTTP. ",
                 self::receives($named, $has),
-                self::unheldIn($context->option('fields')),
+                OperationInputs::unheldIn($context->option('fields')),
                 $contextLines === [] ? '' : implode(' ', $contextLines) . ' ',
                 $wiring,
                 $context->plugin,
                 $context->name,
             ),
         );
+    }
+
+    /**
+     * Collects entity contract lines, sibling operation signatures, and read-operation advisories for the docblock and guidance.
+     *
+     * @param list<array{plugin: string, name: string, fqcn: string, file: string, label: string}> $entities
+     *
+     * @return list<string>
+     */
+    private static function contextLines(string $pluginDir, array $entities, string $className, bool $reads): array
+    {
+        $contracts = [];
+        foreach ($entities as $entity) {
+            $name = $entity['name'];
+            $contracts[] = self::entityContractLine($entity['file'], $name);
+            $contracts[] = "RepositoryInterface<{$name}>::find() returns {$name}|null and all() returns list<{$name}> directly (no redundant instanceof checks). Prefer {$name}'s immutable with*() or domain methods over positional new {$name}(...) clones when updating rows.";
+        }
+        if ($entities !== []) {
+            $contracts[] = '`RepositoryInterface::save($entity)` returns the id it stored; the readonly entity is not changed, so one built with `id: null` still has none.';
+        }
+        $siblings = self::siblingOperationsLine($pluginDir, $className);
+        $readContract = $reads
+            ? 'Filtered listing contract: when listing rows matching a state or filter, return ONLY the matching rows in one list key — never include non-matching rows with a status flag and never add a parallel unfiltered list key. Optional query, filter, pagination, or version constructor parameters MUST carry default values (e.g. ?string $category = null, int $page = 1, string $order = \'asc\') so callers omitting optional inputs pass schema validation.'
+            : null;
+
+        return array_values(array_filter([...$contracts, $siblings, $readContract]));
+    }
+
+    /**
+     * Renders the PHPDoc block above `run()`, declaring generic repository parameters when present.
+     *
+     * @param list<array{plugin: string, name: string, fqcn: string, file: string, label: string}> $entities
+     */
+    private static function runDoc(array $entities): string
+    {
+        if ($entities === []) {
+            return '    /** @return array<string, mixed> */';
+        }
+
+        return "    /**\n"
+            . implode('', array_map(static fn (array $entity): string => "     * @param RepositoryInterface<{$entity['name']}> \$" . self::repositoryParameter($entity['name']) . "\n", $entities))
+            . "     *\n     * @return array<string, mixed>\n     */";
     }
 
     /**
@@ -216,7 +251,7 @@ final class OperationGenerator implements GeneratorInterface
     {
         $given = $context->option('operation');
         if ($given === null || trim($given) === '') {
-            return self::kebab($context->plugin) . ':' . self::kebab($context->name);
+            return GeneratorSupport::kebab($context->plugin) . ':' . GeneratorSupport::kebab($context->name);
         }
         $given = trim($given);
         if (preg_match(self::NAME, $given) !== 1) {
@@ -279,8 +314,21 @@ final class OperationGenerator implements GeneratorInterface
      */
     public static function entry(string $operationFqcn, string|array|null $entityFqcn = null): string
     {
+        $fqcns = $entityFqcn === null ? [] : (\is_array($entityFqcn) ? $entityFqcn : [$entityFqcn]);
+
+        return '\\Milpa\\Command\\Declaration\\DeclaredOperation::from(\\' . ltrim($operationFqcn, '\\')
+            . '::class, ' . self::resolverExpression($fqcns) . '),';
+    }
+
+    /**
+     * Renders the collaborator resolver closure passed as the second argument of `DeclaredOperation::from()`.
+     *
+     * @param list<string> $entityFqcns
+     */
+    private static function resolverExpression(array $entityFqcns): string
+    {
         $ids = [];
-        foreach ((array) $entityFqcn as $fqcn) {
+        foreach ($entityFqcns as $fqcn) {
             $ids[self::repositoryParameter(self::shortName($fqcn))] = '\\' . ltrim($fqcn, '\\') . "::class . 'Repository'";
         }
         $byName = \count($ids) > 1;
@@ -288,67 +336,112 @@ final class OperationGenerator implements GeneratorInterface
             ? 'match ($name) { ' . implode(', ', array_map(static fn (string $name, string $id): string => "'{$name}' => {$id}", array_keys($ids), $ids)) . ', default => $type }'
             : implode('', $ids);
 
-        return '\\Milpa\\Command\\Declaration\\DeclaredOperation::from(\\' . ltrim($operationFqcn, '\\')
-            . '::class, fn (string $type' . ($byName ? ', string $name' : '') . '): object => '
+        return 'fn (string $type' . ($byName ? ', string $name' : '') . '): object => '
             . ($ids === [] ? '' : '$type === \\Milpa\\Data\\RepositoryInterface::class ? $this->container->get(' . $id . ') : ')
-            . '$this->container->get($type)),';
+            . '$this->container->get($type)';
     }
 
     /**
-     * The entities `--entity` names, separated by commas, when the plugin has every one — or none when none was named.
+     * The entities `--entity` names, separated by commas (`<Entity>` or `<Plugin>/<Entity>`), verified canonically
+     * on disk — or none when none was named.
      *
-     * @return list<string>
+     * @return list<array{plugin: string, name: string, fqcn: string, file: string, label: string}>
      *
-     * @throws \InvalidArgumentException when a name is not an entity file of this plugin, or is there twice
+     * @throws \InvalidArgumentException when a token is malformed, escapes the plugin tree, is not an EntityInterface,
+     *                                   is repeated, or collides on short name with an entity from another plugin
      */
-    private static function entitiesNamed(GenerationContext $context, string $appDir): array
+    private static function entitiesNamed(GenerationContext $context, string $appNamespace, string $appDir): array
     {
         $given = trim($context->option('entity') ?? '');
         if ($given === '') {
             return [];
         }
         $named = [];
-        foreach (array_map(trim(...), explode(',', $given)) as $entity) {
-            if ($entity === '') {
+        foreach (array_map(trim(...), explode(',', $given)) as $token) {
+            if ($token === '') {
                 throw new \InvalidArgumentException("entity «{$given}» has a comma with no name beside it — write entity=<Entity>, or entity=<Entity>,<Entity>");
             }
-            if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $entity) !== 1
-                || !is_file($context->root . '/' . $appDir . '/Plugins/' . $context->plugin . '/Entities/' . $entity . '.php')) {
+            $parts = explode('/', $token);
+            if (\count($parts) > 2) {
                 throw new \InvalidArgumentException(
-                    "«{$entity}» is not an entity of plugin «{$context->plugin}» — scaffold it first: make entity {$context->plugin} {$entity}",
+                    "«{$token}» is not an entity of plugin «{$context->plugin}» — use <Entity> or <Plugin>/<Entity>",
                 );
             }
-            // PHP does not tell one case from another, and both would be one parameter.
-            if (isset($named[strtolower($entity)])) {
-                throw new \InvalidArgumentException("«{$entity}» is named twice in entity «{$given}» — name each entity once");
+            [$targetPlugin, $entityName] = \count($parts) === 2 ? $parts : [$context->plugin, $parts[0]];
+            if (preg_match(self::IDENTIFIER, $targetPlugin) !== 1 || preg_match(self::IDENTIFIER, $entityName) !== 1) {
+                throw new \InvalidArgumentException(
+                    "«{$token}» is not an entity of plugin «{$context->plugin}» — use <Entity> or <Plugin>/<Entity>",
+                );
             }
-            $named[strtolower($entity)] = $entity;
+            $realFile = OperationEntityInspector::canonicalEntityFile($context->root, $appDir, $targetPlugin, $entityName);
+            if ($realFile === null) {
+                throw new \InvalidArgumentException(
+                    "«{$entityName}» is not an entity of plugin «{$targetPlugin}» — scaffold it first: make entity {$targetPlugin} {$entityName}",
+                );
+            }
+            $label = $targetPlugin === $context->plugin ? $entityName : "{$targetPlugin}/{$entityName}";
+            // PHP does not tell one case from another, and both would collide in imports and parameter names.
+            $key = strtolower($entityName);
+            if (isset($named[$key])) {
+                if ($named[$key]['plugin'] === $targetPlugin) {
+                    throw new \InvalidArgumentException("«{$token}» is named twice in entity «{$given}» — name each entity once");
+                }
+                $param = self::repositoryParameter($entityName);
+
+                throw new \InvalidArgumentException(
+                    "entity short-name collision in «{$given}»: both «{$named[$key]['label']}» and «{$label}» resolve to short name «{$entityName}» "
+                    . "(\${$param}) and would collide in imports and repository parameters — pass entities with distinct class names",
+                );
+            }
+            $named[$key] = [
+                'plugin' => $targetPlugin,
+                'name' => $entityName,
+                'fqcn' => "{$appNamespace}\\Plugins\\{$targetPlugin}\\Entities\\{$entityName}",
+                'file' => $realFile,
+                'label' => $label,
+            ];
         }
 
         return array_values($named);
     }
 
     /**
+     * Builds a resolved entity record for an entity owned by the current plugin.
+     *
+     * @return array{plugin: string, name: string, fqcn: string, file: string, label: string}
+     */
+    private static function localEntity(GenerationContext $context, string $appNamespace, string $appDir, string $entity): array
+    {
+        return [
+            'plugin' => $context->plugin,
+            'name' => $entity,
+            'fqcn' => "{$appNamespace}\\Plugins\\{$context->plugin}\\Entities\\{$entity}",
+            'file' => $context->root . '/' . $appDir . '/Plugins/' . $context->plugin . '/Entities/' . $entity . '.php',
+            'label' => $entity,
+        ];
+    }
+
+    /**
      * What the guidance says of the repositories `run()` receives.
      *
-     * @param list<string> $named the entities the caller named
-     * @param list<string> $has   those the plugin has, when none was named
+     * @param list<array{plugin: string, name: string, fqcn: string, file: string, label: string}> $named the entities the caller named
+     * @param list<string>                                                                         $has   those the plugin has, when none was named
      */
     private static function receives(array $named, array $has): string
     {
         if (\count($named) > 1) {
             $last = array_pop($named);
-            $each = static fn (string $entity): string => $entity . ' ($' . self::repositoryParameter($entity) . ')';
+            $each = static fn (array $entity): string => $entity['label'] . ' ($' . self::repositoryParameter($entity['name']) . ')';
 
             return 'Its run() receives the repositories of ' . implode(', ', array_map($each, $named)) . ' and ' . $each($last) . '. '
                 . 'Its entry in operations() tells them apart by the name of the parameter — fn (string $type, string $name): object — so rename one in both places. ';
         }
 
         return match (true) {
-            $named !== [] => "Its run() receives the repository of {$named[0]}. ",
+            $named !== [] => "Its run() receives the repository of {$named[0]['label']}. ",
             \count($has) === 1 => "Its run() receives the repository of {$has[0]} — the only entity of this plugin. ",
             $has !== [] => 'Its run() receives NO repository: this plugin has several entities (' . implode(', ', $has)
-                . ') and none was named — if it stores or reads rows, scaffold it with entity=<Entity>. If it works over several, name them all: entity=<Entity>,<Entity>. ',
+                . ') and none was named — if it stores or reads rows, scaffold it with entity=<Entity>. If it works over several, name them all: entity=<Entity>,<Entity>. Cross-plugin entities use <Plugin>/<Entity>. ',
             default => '',
         };
     }
@@ -372,9 +465,11 @@ final class OperationGenerator implements GeneratorInterface
     {
         $found = [];
         foreach (glob(rtrim($pluginDir, '/') . '/Entities/*.php') ?: [] as $file) {
+            $name = basename($file, '.php');
+            $source = file_get_contents($file);
             // An entity says it is one; an enum or a value object that lives beside them is not counted.
-            if (str_contains((string) file_get_contents($file), 'EntityInterface')) {
-                $found[] = basename($file, '.php');
+            if ($source !== false && OperationEntityInspector::declaresEntityClass($source, $name)) {
+                $found[] = $name;
             }
         }
         sort($found);
@@ -551,6 +646,13 @@ final class OperationGenerator implements GeneratorInterface
                 'operationNamespace' => $operationNamespace,
                 'operationClass' => $context->name,
             ]);
+            if ($entityFqcns !== []) {
+                $contents = str_replace(
+                    'fn (string $type): object => $this->container->get($type)',
+                    self::resolverExpression($entityFqcns),
+                    $contents,
+                );
+            }
 
             return [
                 'file' => new PlannedFile($pluginPath, $contents),
@@ -620,208 +722,11 @@ final class OperationGenerator implements GeneratorInterface
             ];
 
         if ($entityFqcns !== []) {
-            $uses = [...$entityFqcns, ...$uses, 'Milpa\\Data\\RepositoryInterface'];
+            $uses = array_values(array_unique([...$entityFqcns, ...$uses, 'Milpa\\Data\\RepositoryInterface']));
             sort($uses);
         }
 
         return implode("\n", array_map(static fn (string $use): string => "use {$use};", $uses)) . "\n";
-    }
-
-    /**
-     * The constructor the `--fields` declare — the operation's input contract — or nothing.
-     *
-     * Required inputs are emitted first and optional inputs after them so PHP always receives a valid parameter order
-     * (greenhouse evidence/1297).
-     *
-     * @throws \InvalidArgumentException for a field or default value this scaffold cannot declare fail-closed
-     */
-    private static function constructor(?string $fields): string
-    {
-        $required = [];
-        $optional = [];
-        $documented = '';
-        foreach (self::inputsIn($fields) as ['field' => $field, 'name' => $name, 'php' => $type, 'nullable' => $nullable, 'default' => $default]) {
-            $parameter = '        public readonly ' . ($nullable ? '?' : '') . "{$type} \${$name}";
-            if ($default !== null || $nullable) {
-                $optional[] = $parameter . ' = ' . self::renderDefault($default ?? 'null', $type, $nullable, $field) . ',';
-            } else {
-                $required[] = $parameter . ',';
-            }
-            // An array says nothing of its values, and the analyser of a house asks (missingType.iterableValue).
-            $documented .= $type === 'array' ? '     * @param array<mixed>' . ($nullable ? '|null' : '') . " \${$name}\n" : '';
-        }
-        if ($required === [] && $optional === []) {
-            return '';
-        }
-
-        return ($documented === '' ? '' : "    /**\n{$documented}     */\n")
-            . "    public function __construct(\n" . implode("\n", [...$required, ...$optional]) . "\n    ) {\n    }\n\n";
-    }
-
-    /**
-     * The inputs the `--fields` name, read strictly.
-     *
-     * Supports required (`name:type`), nullable optional (`?name:type` or `name:?type`, with optional `=null` or typed
-     * default), and non-null optional with a typed default (`name:type=default`, e.g. `page:int=1`, `order:string=asc`,
-     * `active:bool=true`). A length after `string` and a precision after `decimal` are read as an entity's field has
-     * them, and no input contract holds them: `unheld` is what the body has to check itself.
-     *
-     * @return list<array{field: string, name: string, php: string, nullable: bool, default: ?string, unheld: ?string}>
-     *
-     * @throws \InvalidArgumentException for a field that is not one
-     */
-    private static function inputsIn(?string $fields): array
-    {
-        $inputs = [];
-        foreach (self::fieldsIn($fields ?? '') as $field) {
-            if (preg_match('/^(\??)\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(\??)\s*enum(?=\s*(?::|=|$))(?:\s*:\s*\\\\?([A-Za-z_][A-Za-z0-9_]*)(?![\w\\\\]))?/', $field, $enum) === 1) {
-                throw new \InvalidArgumentException(
-                    "«{$field}» is an enum, and an operation scaffold declares scalar inputs — write " . ($enum[1] . $enum[3] === '' ? '' : '?')
-                    . "{$enum[2]}:string and check it against " . ($enum[4] ?? 'the enum') . ' in run(), or, once scaffolded, give that parameter of the constructor '
-                    . 'the enum as its type: its cases become the values it admits. enum:<Class>(case1,case2) is for make entity, crud, resource and form',
-                );
-            }
-            $read = preg_match('/^(\??)([A-Za-z_][A-Za-z0-9_]*):(\??)([a-z]+)(?::([^=]*))?(?:=(.*))?$/D', $field, $parts, \PREG_UNMATCHED_AS_NULL);
-            $type = $parts[4] ?? '';
-            $modifier = $parts[5] ?? null;
-            if ($read !== 1 || !isset(self::INPUTS[$type]) || !self::modifies($type, $modifier)) {
-                throw new \InvalidArgumentException(
-                    "«{$field}» is not an input an operation scaffold declares — it is name:type, with type one of "
-                    . implode(', ', array_keys(self::INPUTS)) . '; a length may follow string (name:string:120) and a precision decimal (name:decimal:10,2); '
-                    . 'mark optional fields with ? (?name:type or name:?type) or a default (name:type=value)',
-                );
-            }
-            $name = (string) $parts[2];
-            $inputs[] = [
-                'field' => $field,
-                'name' => $name,
-                'php' => self::INPUTS[$type],
-                'nullable' => $parts[1] === '?' || $parts[3] === '?',
-                'default' => $parts[6] ?? null,
-                'unheld' => match (true) {
-                    $modifier !== null => "{$name}:{$type}:{$modifier}",
-                    \in_array($type, self::FORMS, true) => "{$name}:{$type}",
-                    default => null,
-                },
-            ];
-        }
-
-        return $inputs;
-    }
-
-    /**
-     * The fields of a `--fields`, each whole: the comma in `name:decimal:10,2`, and those inside the parenthesis of
-     * `name:enum:Kind(a,b)`, belong to its type, as they do for {@see \Milpa\DevTools\Make\FieldParser}. Any other comma
-     * ends a field, and so does one in a default, which is text.
-     *
-     * @return list<string>
-     */
-    private static function fieldsIn(string $fields): array
-    {
-        $whole = [];
-        foreach (explode(',', $fields) as $piece) {
-            $last = array_key_last($whole);
-            if ($last !== null && (self::isOpen($whole[$last])
-                || preg_match('/^\d+\s*(?:=|$)/D', $piece) === 1 && preg_match('/^\s*\??\w+:\??decimal:\d+$/D', $whole[$last]) === 1)) {
-                $whole[$last] .= ',' . $piece;
-            } else {
-                $whole[] = $piece;
-            }
-        }
-
-        return array_values(array_filter(array_map(trim(...), $whole), static fn (string $field): bool => $field !== ''));
-    }
-
-    /** Whether a field still has a parenthesis to close in its type. Its default, after the `=`, is text and has none. */
-    private static function isOpen(string $field): bool
-    {
-        $depth = 0;
-        foreach (str_split($field) as $character) {
-            if ($character === '=' && $depth === 0) {
-                return false;
-            }
-            $depth = max(0, $depth + match ($character) {
-                '(' => 1,
-                ')' => -1,
-                default => 0,
-            });
-        }
-
-        return $depth > 0;
-    }
-
-    /** Whether `$modifier` is one its type takes. None is always one; a scale past its precision is not a number SQL holds. */
-    private static function modifies(string $type, ?string $modifier): bool
-    {
-        if ($modifier === null) {
-            return true;
-        }
-
-        return isset(self::MODIFIERS[$type]) && preg_match(self::MODIFIERS[$type], $modifier, $said) === 1
-            && (int) ($said[2] ?? 0) <= (int) ($said[1] ?? 0);
-    }
-
-    /** What the inputs say and their contract does not hold, for whoever writes the body — or nothing. */
-    private static function unheldIn(?string $fields): string
-    {
-        $unheld = array_filter(array_column(self::inputsIn($fields), 'unheld'));
-
-        return $unheld === [] ? '' : 'run() has to check what the input contract does not: ' . implode(', ', $unheld) . '. '
-            . (preg_grep('/:json$/', $unheld) === [] ? '' : 'A json input is a JSON list: its contract (type: array) refuses an object, so take '
-                . 'pairs as a list of {key, value}, or each key as a field of its own. ');
-    }
-
-    /**
-     * Validates and renders the default literal of an optional operation parameter: a scalar, or the empty list.
-     *
-     * @throws \InvalidArgumentException when the default does not match the declared PHP type
-     */
-    private static function renderDefault(string $raw, string $phpType, bool $nullable, string $field): string
-    {
-        $trimmed = trim($raw);
-        if (strtolower($trimmed) === 'null') {
-            if (!$nullable) {
-                throw new \InvalidArgumentException("«{$field}» declares default null on non-nullable {$phpType} — mark it nullable (?{$phpType})");
-            }
-
-            return 'null';
-        }
-
-        if ($phpType === 'int') {
-            if (preg_match('/^-?\d+$/', $trimmed) !== 1) {
-                throw new \InvalidArgumentException("«{$field}» has invalid int default «{$trimmed}»");
-            }
-
-            return $trimmed;
-        }
-
-        if ($phpType === 'float') {
-            if (preg_match('/^-?\d+(?:\.\d+)?$/', $trimmed) !== 1) {
-                throw new \InvalidArgumentException("«{$field}» has invalid float default «{$trimmed}»");
-            }
-
-            return str_contains($trimmed, '.') ? $trimmed : $trimmed . '.0';
-        }
-
-        if ($phpType === 'bool') {
-            $lower = strtolower($trimmed);
-            if ($lower !== 'true' && $lower !== 'false') {
-                throw new \InvalidArgumentException("«{$field}» has invalid bool default «{$trimmed}» — use true or false");
-            }
-
-            return $lower;
-        }
-
-        if ($phpType === 'array') {
-            return $trimmed === '[]' ? '[]' : throw new \InvalidArgumentException("«{$field}» has invalid json default «{$trimmed}» — use [], or mark it nullable");
-        }
-
-        // Strip matching outer single or double quotes when provided, then render safely as single-quoted PHP string.
-        if (\strlen($trimmed) >= 2 && (($trimmed[0] === "'" && $trimmed[-1] === "'") || ($trimmed[0] === '"' && $trimmed[-1] === '"'))) {
-            $trimmed = substr($trimmed, 1, -1);
-        }
-
-        return "'" . self::singleQuoted($trimmed) . "'";
     }
 
     /**
@@ -830,22 +735,43 @@ final class OperationGenerator implements GeneratorInterface
      *
      * @param list<string> $repositories the parameter of each repository
      *
-     * @throws \InvalidArgumentException when two would have one type: their entry could not tell them apart
+     * @throws \InvalidArgumentException when a token is not a valid PHP class/interface FQCN, points to
+     *                                   `Milpa\Data\RepositoryInterface` or an app entity, or repeats a type
      */
-    private static function collaborators(array $repositories, ?string $needs): string
+    private static function collaborators(array $repositories, ?string $needs, GenerationContext $context, string $appNamespace, string $appDir): string
     {
-        $seen = array_fill_keys($repositories, true);
+        $seen = ['this' => true] + array_fill_keys($repositories, true);
         $types = $repositories === [] ? [] : ['milpa\\data\\repositoryinterface' => true];
         $parameters = array_map(static fn (string $name): string => "RepositoryInterface \${$name}", $repositories);
-        foreach (explode(',', $needs ?? '') as $fqcn) {
-            $fqcn = ltrim(trim($fqcn), '\\');
-            if ($fqcn === '') {
-                continue;
+        $trimmedNeeds = trim($needs ?? '');
+        if ($trimmedNeeds === '') {
+            return implode(', ', $parameters);
+        }
+
+        $entityPattern = '/^(?i:' . preg_quote($appNamespace, '/') . '\\\\Plugins)\\\\([A-Za-z_][A-Za-z0-9_]*)\\\\(?i:Entities)\\\\([A-Za-z_][A-Za-z0-9_]*)$/D';
+        foreach (explode(',', $trimmedNeeds) as $rawToken) {
+            $trimmed = trim($rawToken);
+            $fqcn = str_starts_with($trimmed, '\\') ? substr($trimmed, 1) : $trimmed;
+            if ($trimmed === '' || preg_match(self::FQCN, $fqcn) !== 1 || \in_array(strtolower(self::shortName($fqcn)), self::RESERVED_TYPES, true)) {
+                throw new \InvalidArgumentException(
+                    "«{$trimmed}» is not a valid class or interface name for needs — needs expects comma-separated fully-qualified PHP class/interface names (e.g. App\\Plugins\\...\\MyService), not name:Type; entity repositories belong in entity=<Entity> or entity=<Plugin>/<Entity>",
+                );
+            }
+            if (strcasecmp($fqcn, 'Milpa\\Data\\RepositoryInterface') === 0) {
+                throw new \InvalidArgumentException(
+                    "«{$fqcn}» is never registered by class alone — name each entity in entity=<Entity>,<Entity> (or entity=<Plugin>/<Entity> for another plugin) instead",
+                );
+            }
+            if (preg_match($entityPattern, $fqcn, $entityMatch) === 1
+                && OperationEntityInspector::canonicalEntityFile($context->root, $appDir, $entityMatch[1], $entityMatch[2]) !== null) {
+                $suggested = $entityMatch[1] === $context->plugin ? $entityMatch[2] : "{$entityMatch[1]}/{$entityMatch[2]}";
+
+                throw new \InvalidArgumentException(
+                    "«{$fqcn}» is an entity, not a container service — pass entity={$suggested} so run() receives its RepositoryInterface and operations() wires the repository resolver",
+                );
             }
             if (isset($types[strtolower($fqcn)])) {
-                throw new \InvalidArgumentException($repositories !== [] && strcasecmp($fqcn, 'Milpa\\Data\\RepositoryInterface') === 0
-                    ? "needs does not say which entity «{$fqcn}» is of — name each entity in entity=<Entity>,<Entity>"
-                    : "«{$fqcn}» is named twice in needs — it is found by its type, so run() takes it once");
+                throw new \InvalidArgumentException("«{$fqcn}» is named twice in needs — it is found by its type, so run() takes it once");
             }
             $types[strtolower($fqcn)] = true;
             $base = lcfirst(self::shortName($fqcn));
@@ -865,17 +791,5 @@ final class OperationGenerator implements GeneratorInterface
         $description = $context->option('description');
 
         return $description !== null && trim($description) !== '' ? trim($description) : "{$context->name} operation.";
-    }
-
-    /** `ShipWidget` → `ship-widget`. */
-    private static function kebab(string $value): string
-    {
-        return \Milpa\DevTools\Make\Support\GeneratorSupport::kebab($value);
-    }
-
-    /** Escapes `\` and `'` so `$value` is safe inside a single-quoted PHP string literal. */
-    private static function singleQuoted(string $value): string
-    {
-        return \Milpa\DevTools\Make\Support\GeneratorSupport::singleQuoted($value);
     }
 }

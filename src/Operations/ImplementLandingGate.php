@@ -6,8 +6,6 @@ declare(strict_types=1);
 
 namespace Milpa\DevTools\Operations;
 
-use Milpa\DevTools\Make\PlannedFile;
-
 /**
  * The one judge for inline content, a finished assembly and a current-file edit.
  * Syntax is checked off the boot path. Linkage, construction and behavior need
@@ -55,13 +53,13 @@ final readonly class ImplementLandingGate
         if (!str_ends_with($content, "\n") && preg_match('/\}\s*\z/', $content) === 1) {
             $content .= "\n";
         }
-        $expectedStub = ImplementBehavior::expectedStub($this->target);
+        $preflight = ImplementBehavior::preflight($this->target, $this->behaviorRunner);
         if (!$step->publish($content)) {
             return $step->abort("verified clean but could not write {$this->target->relative} safely");
         }
         $fqcn = $expected . '\\' . $class;
         try {
-            $verdict = $this->judge($fqcn, $content, $expectedStub);
+            $verdict = $this->judge($fqcn, $content, $preflight);
         } catch (\Throwable $error) {
             return $step->abort('verification failed: ' . $error->getMessage());
         }
@@ -141,9 +139,11 @@ final readonly class ImplementLandingGate
 
     /** A test lands before its subject. Running it against the shell it is meant to fail would block TDD.
      *
+     * @param array{stub: ?\Milpa\DevTools\Make\PlannedFile, baseline: ?PluginBehaviorBaseline} $preflight
+     *
      * @return string|array<string,mixed>
      */
-    private function judge(string $fqcn, string $content, ?PlannedFile $expectedStub = null): string|array
+    private function judge(string $fqcn, string $content, array $preflight): string|array
     {
         $analyzer = $this->analyzer ?? $this->defaultAnalyzer($this->target->root);
         $static = $analyzer === null ? null : $this->analyze($analyzer);
@@ -159,7 +159,7 @@ final readonly class ImplementLandingGate
         if (is_array($construction)) {
             return $construction;
         }
-        $behavior = ImplementBehavior::judge($this->target, $this->behaviorRunner, $content, $expectedStub);
+        $behavior = ImplementBehavior::judge($this->target, $this->behaviorRunner, $content, $preflight['stub'], $preflight['baseline']);
         return is_string($behavior) ? $verified . $construction . $behavior : $behavior;
     }
 

@@ -674,6 +674,8 @@ final class OperationGeneratorTest extends TestCase
         self::assertStringContainsString($expectedSibling, $code);
         self::assertStringContainsString($expectedSibling, $guidance);
         self::assertStringContainsString("return `['ok' => false, 'error' => '...']`", $code);
+        self::assertStringContainsString('`RepositoryInterface::save($entity)` returns the id it stored; the readonly entity is not changed', $code);
+        self::assertSame(1, substr_count($guidance, 'returns the id it stored'));
         self::assertStringContainsString('return ok: false with an error message (never ok: true)', $guidance);
         self::assertStringNotContainsString('herramientas:prestar(', $code, 'an operation never lists itself as its own sibling');
         $this->assertPhpLints($code);

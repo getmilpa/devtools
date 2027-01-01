@@ -46,7 +46,8 @@ key (a code or number), store that caller-supplied key as `$id` (not `null`) whe
 operation finds the row with `RepositoryInterface::find($id)` — never save with auto-generated `$id` while a
 sibling verb searches by a different field or expects the caller's number as `$id`. Check the
 `Entity contract:` and `Sibling operations:` lines in each generated operation scaffold before calling
-`implement`.
+`implement`. Entities are `readonly`, so `save()` **returns** the id it stored and never changes the one you hold:
+take it with `$id = $repository->save($entity)` — after saving one built with `id: null`, `$entity->id()` is still `null`.
 
 **4. Refused actions MUST return `ok: false`, entry operations must work on an empty store, and filtered listings must return only matching rows.**
 When a precondition, invalid state transition, or domain invariant rejects an action, leave persisted state
@@ -113,6 +114,12 @@ and promote ONCE.
    body or a header of its own (an HMAC signature, a timestamp), or answer a status of its own (`202`, `401`,
    `403`, `429`), write a PSR-15 controller — `make what=controller returns=data method=POST` — or use
    `milpa/webhooks` for signed webhooks, and let it call the domain once the request is accepted.
+
+   **A middleware runs only where it is attached.** Attach a PSR-15 middleware to one route with
+   `new Route(..., middleware: [<Middleware>::class])`, to several with
+   `Route::behind([<Middleware>::class], ...$routes)`, or to every request with
+   `'middleware' => [<Middleware>::class]` in `config/http.php`.
+   `$container->registerService(<Middleware>::class, ...)` alone only makes it resolvable: it never runs.
 
    **Having decided WHAT, do not hand-type what a governed op builds whole.** Hand-author (`implement`,
    below) ONLY the criterion no op can know: the **business rule**, the validation, the **domain

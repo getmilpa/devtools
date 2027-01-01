@@ -32,6 +32,10 @@ use PHPUnit\Framework\TestCase;
  */
 final class TheMigrationIsRegisteredTest extends TestCase
 {
+    private const NEXT = '`php bin/coa db:status` and `php bin/coa db:migrate`. This SQL table is queried through `ConnectionInterface` '
+        . '(`PdoConnection`); never give it the name of one a `TransactionalRepository` keeps, which it creates itself to hold '
+        . 'JSON documents (`seq`, `id`, `doc`).';
+
     private string $root;
 
     /** @var non-empty-string A plugin of its own per test: what a test loads, it loads for good. */
@@ -61,7 +65,7 @@ final class TheMigrationIsRegisteredTest extends TestCase
         self::assertSame(['created', 'created'], array_column($made['files'], 'action'));
         self::assertSame(
             "New plugin — register it so the kernel boots it: run `plugins.register` with name={$this->plugin} "
-                . "(it lists {$this->plugin}::class in config/plugins.php). Run `php bin/coa db:status` and `php bin/coa db:migrate`.",
+                . "(it lists {$this->plugin}::class in config/plugins.php). Run " . self::NEXT,
             $made['guidance'],
         );
         self::assertSame(['migration_file' => true, 'migration_registered' => true, 'plugin_registered' => false], $this->checks($made));
@@ -70,7 +74,7 @@ final class TheMigrationIsRegisteredTest extends TestCase
 
         self::assertTrue($second['ok']);
         self::assertSame(['created', 'merged'], array_column($second['files'], 'action'));
-        self::assertSame("Wired into {$this->path()}. Run `php bin/coa db:status` and `php bin/coa db:migrate`.", $second['guidance']);
+        self::assertSame("Wired into {$this->path()}. Run " . self::NEXT, $second['guidance']);
         self::assertSame(['0001_create_items_table', '0002_add_stock_index'], $this->provided());
         self::assertSame(1, substr_count($this->source(), '{coa:services}'), 'the plugin is the one make plugin writes');
     }

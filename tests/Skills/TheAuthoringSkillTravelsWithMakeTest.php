@@ -14,9 +14,16 @@ declare(strict_types=1);
 
 namespace Milpa\DevTools\Tests\Skills;
 
+use Milpa\Data\EntityInterface;
+use Milpa\Data\InMemoryRepository;
 use Milpa\DevTools\Operations\MakeHandler;
 use Milpa\DevTools\Support\RootResolver;
+use Milpa\Http\Routing\Route;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Server\MiddlewareInterface;
+use Psr\Http\Server\RequestHandlerInterface;
 
 /**
  * THE SKILL ABOUT `make` TRAVELS WITH `make` (greenhouse decisions/0592).
@@ -110,6 +117,63 @@ final class TheAuthoringSkillTravelsWithMakeTest extends TestCase
         self::assertStringContainsString('Entity contract', $body);
         self::assertStringContainsString('Sibling operations', $body);
         self::assertStringContainsString("['ok' => false, 'error' => '...']", $body);
+    }
+
+    /**
+     * REGISTERED IS NOT ATTACHED (getmilpa/framework#292): a middleware put in the container and named by no route
+     * never runs, and nothing says so. Every form the skill shows is one `milpa/http` takes.
+     */
+    public function testItSaysWhereAMiddlewareIsAttachedAndThatRegisteringItAttachesNothing(): void
+    {
+        [, $body] = $this->parts();
+        $body = (string) preg_replace('/\s+/', ' ', $body);
+
+        self::assertStringContainsString('`new Route(..., middleware: [<Middleware>::class])`', $body);
+        self::assertStringContainsString('`Route::behind([<Middleware>::class], ...$routes)`', $body);
+        self::assertStringContainsString("`'middleware' => [<Middleware>::class]` in `config/http.php`", $body);
+        self::assertStringContainsString('`$container->registerService(<Middleware>::class, ...)` alone only makes it resolvable: it never runs', $body);
+
+        $middleware = new class () implements MiddlewareInterface {
+            public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
+            {
+                return $handler->handle($request);
+            }
+        };
+        self::assertSame([$middleware], (new Route('/<path>', middleware: [$middleware]))->middleware);
+        [$behind] = Route::behind([$middleware], new Route('/<path>'));
+        self::assertSame([$middleware], $behind->middleware);
+    }
+
+    /** SAVING RETURNS THE ID (getmilpa/framework#292): the entity is readonly, so the one in hand never learns it. */
+    public function testItSaysThatSavingReturnsTheIdAndLeavesTheEntityAsItWas(): void
+    {
+        [, $body] = $this->parts();
+
+        self::assertStringContainsString('`$id = $repository->save($entity)`', $body);
+        self::assertStringContainsString('`$entity->id()` is still `null`', $body);
+
+        $entity = new readonly class () implements EntityInterface {
+            public function __construct(private int|string|null $id = null)
+            {
+            }
+
+            public function id(): int|string|null
+            {
+                return $this->id;
+            }
+
+            public function toArray(): array
+            {
+                return ['id' => $this->id];
+            }
+
+            public static function fromArray(array $row): static
+            {
+                return new static($row['id'] ?? null);
+            }
+        };
+        self::assertNotNull((new InMemoryRepository($entity::class))->save($entity));
+        self::assertNull($entity->id());
     }
 
     public function testItDoesNotSendAResidentToAFlagNoToolTakes(): void

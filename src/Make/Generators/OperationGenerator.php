@@ -142,6 +142,9 @@ final class OperationGenerator implements GeneratorInterface
             $contracts[] = self::entityContractLine($pluginDir . '/Entities/' . $entity . '.php', $entity);
             $contracts[] = "RepositoryInterface<{$entity}>::find() returns {$entity}|null and all() returns list<{$entity}> directly (no redundant instanceof checks). Prefer {$entity}'s immutable with*() or domain methods over positional new {$entity}(...) clones when updating rows.";
         }
+        if ($entities !== []) {
+            $contracts[] = '`RepositoryInterface::save($entity)` returns the id it stored; the readonly entity is not changed, so one built with `id: null` still has none.';
+        }
         $siblings = self::siblingOperationsLine($pluginDir, $context->name);
         $readContract = $reads
             ? 'Filtered listing contract: when listing rows matching a state or filter, return ONLY the matching rows in one list key — never include non-matching rows with a status flag and never add a parallel unfiltered list key. Optional query, filter, pagination, or version constructor parameters MUST carry default values (e.g. ?string $category = null, int $page = 1, string $order = \'asc\') so callers omitting optional inputs pass schema validation.'

@@ -817,7 +817,7 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
             (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Blog\\Controllers\\BlogController'),
         );
 
-        // 6. Nit 5 (controller two-defect surface): shared repository + unregistered custom interface surfaces both defects.
+        // 6. Controller two-defect surface: shared repository + unregistered custom interface surfaces both defects.
         $this->plugin(<<<PHP
             \$this->container->registerService(\\App\\Plugins\\Blog\\Entities\\Organization::class . 'Repository', new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Organization::class));
                     {$sharedLine}
@@ -837,8 +837,8 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
     }
 
     /**
-     * Blocker 2: shared repository refusals report the true registration origin (another plugin, `config/boot.php`,
-     * or neutral fallback for raw Symfony container writes) and never falsely blame an innocent plugin.
+     * Shared repository refusals report the true registration origin (another plugin, `config/boot.php`,
+     * or neutral fallback for raw underlying container writes) and never falsely blame an innocent plugin.
      */
     public function testSharedRepositoryRefusalNamesTrueRegistrationOriginWithoutFalseBlame(): void
     {
@@ -928,7 +928,7 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
         self::assertStringNotContainsString('Blog::boot()', (string) $unknownOrigin['error']);
     }
 
-    /** Nit 1: an unrouted plain helper/collaborator class lands cleanly even when a shared repository exists in the container. */
+    /** An unrouted plain helper/collaborator class lands cleanly even when a shared repository exists in the container. */
     public function testUnroutedCollaboratorClassLandsCleanlyEvenWhenSharedRepositoryExists(): void
     {
         $this->writeEntity('Blog', 'Organization');
@@ -956,7 +956,7 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
         self::assertSame(['routes' => []], (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Blog\\Services\\PanelData'));
     }
 
-    /** Nit 2: a controller taking both a `RepositoryInterface` and a custom interface lands in one pass when following the ordered steps. */
+    /** A controller taking both a `RepositoryInterface` and a custom interface lands in one pass when following the ordered steps. */
     public function testMixedControllerWithRepositoryAndCustomInterfaceLandsFollowingOrderedSteps(): void
     {
         $this->writeEntity('Blog', 'Organization');

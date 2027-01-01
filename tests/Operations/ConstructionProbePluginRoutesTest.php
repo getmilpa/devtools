@@ -889,7 +889,7 @@ final class ConstructionProbePluginRoutesTest extends TestCase
         self::assertSame($beforeWorker, (string) file_get_contents($workerFile));
     }
 
-    /** Nit 1: unregistered plugins, vetoed plugins, and non-plugin classes are not refused when another booted plugin registers a shared repository. */
+    /** Unregistered plugins, vetoed plugins, and non-plugin classes are not refused when another booted plugin registers a shared repository. */
     public function testUnbootedVetoedAndNonPluginClassesAreNotRefusedWhenAnotherPluginRegistersSharedRepository(): void
     {
         mkdir($this->root . '/src/Plugins/Blog/Entities', 0o775, true);
@@ -998,7 +998,7 @@ final class ConstructionProbePluginRoutesTest extends TestCase
         self::assertSame(['routes' => []], $probe->probe($this->root, 'App\\Plugins\\Blog\\Blog'));
     }
 
-    /** Nit 5: a plugin with BOTH a shared repository registration AND a broken routed controller surfaces both defects. */
+    /** A plugin with BOTH a shared repository registration AND a broken routed controller surfaces both defects. */
     public function testPluginWithSharedRepositoryAndBrokenControllerSurfacesBothDefects(): void
     {
         mkdir($this->root . '/src/Plugins/Blog/Entities', 0o775, true);

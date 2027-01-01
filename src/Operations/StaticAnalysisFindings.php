@@ -8,7 +8,10 @@ namespace Milpa\DevTools\Operations;
 /** Attribute a complete PHPStan report; identify findings separately from proposed bytes. */
 final class StaticAnalysisFindings
 {
-    /** Read only rule findings belonging to the one analyzed subject, without global errors.
+    /**
+     * Read complete rule findings (both ignorable and non-ignorable) belonging to the one analyzed
+     * subject, rejecting global errors and PHPStan engine/severe/debug diagnostics (`phpstan.*`).
+     *
      * @return list<array{message: string, identifier: string, line: int|null}>|null
      */
     public static function fromJson(string $json, string $subject, string $root): ?array
@@ -28,14 +31,19 @@ final class StaticAnalysisFindings
         }
         $findings = [];
         foreach ($file['messages'] as $message) {
-            if (!is_array($message) || ($message['ignorable'] ?? null) !== true
-                || !array_key_exists('line', $message)) {
+            if (!is_array($message) || !is_bool($message['ignorable'] ?? null)
+                || !array_key_exists('line', $message)
+                || !is_string($message['identifier'] ?? null)) {
+                return null;
+            }
+            $identifier = strtolower(trim($message['identifier']));
+            if ($identifier === '' || $identifier === 'phpstan' || str_starts_with($identifier, 'phpstan.')) {
                 return null;
             }
             $findings[] = [
                 'message' => is_string($message['message'] ?? null)
                     ? str_replace(rtrim($root, '/') . '/', '', $message['message']) : null,
-                'identifier' => $message['identifier'] ?? null,
+                'identifier' => $message['identifier'],
                 'line' => $message['line'],
             ];
         }

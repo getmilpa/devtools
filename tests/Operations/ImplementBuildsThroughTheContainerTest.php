@@ -400,19 +400,34 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
         self::assertStringNotContainsString('\\\\Milpa\\', $sharedUnknown);
         self::assertStringContainsString('from the plugin or config/boot.php that registered it', $sharedUnknown);
         self::assertStringNotContainsString('from Panel::boot()', $sharedUnknown);
+        self::assertStringContainsString('$this->container->registerService(MyController::class, fn (): MyController => new MyController(', $sharedUnknown);
+        self::assertStringNotContainsString('registerService(Panel::class', $sharedUnknown);
         self::assertStringNotContainsString('registerService(\\Milpa\\Data\\RepositoryInterface::class', $sharedUnknown);
         self::assertStringNotContainsString('registerService(\\Milpa\\Data\\AtomicRepository::class', $sharedUnknown);
 
-        $sharedWithOrigin = ConstructionProbe::sharedRepositoryRefusal(
+        $sharedInnocentController = ConstructionProbe::sharedRepositoryRefusal(
             'Panel',
             'PanelController',
             ['GET /panel'],
             ['Milpa\\Data\\RepositoryInterface'],
             ['Milpa\\Data\\RepositoryInterface' => 'Catalog.php:24'],
         );
-        self::assertStringContainsString('Registered at: Milpa\\Data\\RepositoryInterface (Catalog.php:24).', $sharedWithOrigin);
-        self::assertStringContainsString('at Catalog.php:24:', $sharedWithOrigin);
-        self::assertStringNotContainsString('Panel::boot()', $sharedWithOrigin);
+        self::assertStringContainsString('Registered at: Milpa\\Data\\RepositoryInterface (Catalog.php:24).', $sharedInnocentController);
+        self::assertStringContainsString('at Catalog.php:24:', $sharedInnocentController);
+        self::assertStringNotContainsString('Panel::boot()', $sharedInnocentController);
+        self::assertStringContainsString('$this->container->registerService(MyController::class, fn (): MyController => new MyController(', $sharedInnocentController);
+        self::assertStringNotContainsString('new PanelController(', $sharedInnocentController);
+        self::assertStringContainsString('already a valid final wiring', $sharedInnocentController);
+
+        $sharedRepoController = ConstructionProbe::sharedRepositoryRefusal(
+            'Panel',
+            'PanelController',
+            ['GET /panel'],
+            ['Milpa\\Data\\RepositoryInterface'],
+            ['Milpa\\Data\\RepositoryInterface' => 'Panel.php:24'],
+            targetTakesRepository: true,
+        );
+        self::assertStringContainsString('$this->container->registerService(PanelController::class, fn (): PanelController => new PanelController(', $sharedRepoController);
     }
 
     /**
@@ -465,6 +480,7 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
             self::assertStringContainsString($expectedShared[0], (string) $shared['error'], $case);
             self::assertStringContainsString("Entity::class . 'Repository'", (string) $shared['error'], $case);
             self::assertStringContainsString('lazy closure factory', (string) $shared['error'], $case);
+            self::assertStringContainsString('$this->container->registerService(BlogController::class, fn (): BlogController => new BlogController(', (string) $shared['error'], $case);
             self::assertStringNotContainsString('registerService(\\Milpa\\Data\\RepositoryInterface::class', (string) $shared['error'], $case);
             self::assertStringNotContainsString('registerService(\\Milpa\\Data\\AtomicRepository::class', (string) $shared['error'], $case);
             self::assertSame($before, (string) file_get_contents($this->controllerFile()), $case);
@@ -781,6 +797,10 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
         self::assertFalse($naiveA['ok']);
         self::assertStringContainsString('To escape an existing shared registration without a deadlock', (string) $naiveA['error']);
         self::assertStringContainsString('replace it in ONE edit', (string) $naiveA['error']);
+        self::assertStringContainsString('already a valid final wiring', (string) $naiveA['error']);
+        self::assertStringContainsString('1. Create the typed collaborator class file', (string) $naiveA['error']);
+        self::assertStringContainsString('temporarily remove MyController\'s explicit factory and its route.', (string) $naiveA['error']);
+        self::assertStringContainsString('4. Restore MyController\'s route in the plugin.', (string) $naiveA['error']);
 
         // 2. Naive move B: editing controller to take PanelData while shared binding still exists -> refused.
         $panelDataController = $this->controller(
@@ -796,28 +816,55 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
             'edits' => [['find' => $sharedLine, 'replace' => $panelDataLine]],
         ])['ok']);
 
-        // 4. Documented single-edit escape: replace shared binding with explicit lazy controller factory (+ PanelData).
+        // 4. Documented single-edit escape: replace shared binding with explicit lazy controller factory (already valid final wiring).
         $controllerFactory = '$this->container->registerService(BlogController::class, fn (): BlogController => new BlogController($this->container->get(\\App\\Plugins\\Blog\\Entities\\Organization::class . \'Repository\'), $this->container->get(\\App\\Plugins\\Blog\\Entities\\Athlete::class . \'Repository\')));';
         $escaped = $handler->edit([
             'plugin' => 'Blog',
             'class' => 'Blog',
-            'edits' => [['find' => $sharedLine, 'replace' => $controllerFactory . "\n        " . $panelDataLine]],
+            'edits' => [['find' => $sharedLine, 'replace' => $controllerFactory]],
         ]);
         self::assertTrue($escaped['ok'], (string) ($escaped['error'] ?? ''));
 
-        // 5. Once escaped, editing the controller lands cleanly and the controller builds through the container.
+        // 5. Once escaped, editing the controller body lands cleanly right away.
         $controllerEdit = $handler->edit([
             'plugin' => 'Blog',
             'class' => 'BlogController',
             'edits' => [['find' => "return new Response(200, [], 'blog');", 'replace' => "return new Response(200, [], 'escaped');"]],
         ]);
         self::assertTrue($controllerEdit['ok'], (string) ($controllerEdit['error'] ?? ''));
+
+        // 6. Optional 4-step refactor to PanelData lands green at EVERY step:
+        //    Step 1: PanelData class file already created above.
+        //    Step 2: In one plugin edit, register PanelData lazy factory and temporarily remove controller factory + route.
+        $routeLine = "new Route(path: '/blog', methods: HttpMethod::GET, name: 'blog_index', handler: new HandlerReference(BlogController::class, 'index'))";
+        $step2 = $handler->edit([
+            'plugin' => 'Blog',
+            'class' => 'Blog',
+            'edits' => [
+                ['find' => $controllerFactory, 'replace' => $panelDataLine],
+                ['find' => "return [{$routeLine}];", 'replace' => 'return [];'],
+            ],
+        ]);
+        self::assertTrue($step2['ok'], (string) ($step2['error'] ?? ''));
+
+        //    Step 3: Update BlogController::__construct(...) to accept PanelData.
+        $step3 = $handler->handle(['plugin' => 'Blog', 'class' => 'BlogController', 'content' => $panelDataController]);
+        self::assertTrue($step3['ok'], (string) ($step3['error'] ?? ''));
+
+        //    Step 4: Restore BlogController's route in Blog::routes() — container autowires PanelData cleanly.
+        $step4 = $handler->edit([
+            'plugin' => 'Blog',
+            'class' => 'Blog',
+            'edits' => [['find' => 'return [];', 'replace' => "return [{$routeLine}];"]],
+        ]);
+        self::assertTrue($step4['ok'], (string) ($step4['error'] ?? ''));
+        self::assertStringContainsString('construction (GET /blog builds it through the container)', (string) $step4['verified']);
         self::assertSame(
             ['routes' => ['GET /blog'], 'built' => true],
             (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Blog\\Controllers\\BlogController'),
         );
 
-        // 6. Controller two-defect surface: shared repository + unregistered custom interface surfaces both defects.
+        // 7. Controller two-defect surface: shared repository + unregistered custom interface surfaces both defects.
         $this->plugin(<<<PHP
             \$this->container->registerService(\\App\\Plugins\\Blog\\Entities\\Organization::class . 'Repository', new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Organization::class));
                     {$sharedLine}
@@ -885,6 +932,8 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
         self::assertMatchesRegularExpression('/Registered at: Milpa\\\\Data\\\\RepositoryInterface \(Catalog\.php:\d+\)\./', (string) $crossController['error']);
         self::assertMatchesRegularExpression('/at Catalog\.php:\d+:/', (string) $crossController['error']);
         self::assertStringNotContainsString('Blog::boot()', (string) $crossController['error']);
+        self::assertStringContainsString('$this->container->registerService(MyController::class, fn (): MyController => new MyController(', (string) $crossController['error']);
+        self::assertStringNotContainsString('new BlogController(', (string) $crossController['error']);
 
         // Editing clean Blog plugin also names Catalog.php:<line>, never Blog::boot().
         $crossPlugin = (new ImplementHandler(new RootResolver($this->root)))->edit([

@@ -73,7 +73,7 @@ final class ContainerRefusal
     /**
      * Format the container refusal for a failed {@see ConstructionProbe::probe()} result.
      *
-     * @param array{routes?: list<string>, error?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}} $built
+     * @param array{routes?: list<string>, error?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}} $built
      */
     public static function refusalFor(string $plugin, string $class, array $built): string
     {
@@ -87,6 +87,7 @@ final class ContainerRefusal
                 isset($built['operation']),
                 $built['failures'] ?? [],
                 $built['unresolvable'] ?? [],
+                ($built['controller_takes_repository'] ?? false) === true,
             );
         }
 
@@ -113,6 +114,7 @@ final class ContainerRefusal
         bool $isOperation = false,
         array $failures = [],
         array $unresolvable = [],
+        bool $targetTakesRepository = false,
     ): string {
         $normalized = array_map(static fn (string $type): string => ltrim($type, '\\'), $sharedRepositories);
         $scope = $routes === [] ? "«{$class}»" : "«{$class}» (" . implode(' and ', $routes) . ')';
@@ -121,14 +123,19 @@ final class ContainerRefusal
             : 'at ' . implode(', ', array_values(array_unique($origins)));
         $registeredLine = $origins === [] ? '' : 'Registered at: ' . implode(', ', array_map(static fn (string $type, string $at): string => ltrim($type, '\\') . " ({$at})", array_keys($origins), $origins)) . ".\n";
         $why = "Remove the direct Milpa\\Data\\RepositoryInterface / Milpa\\Data\\AtomicRepository registration {$where}: " . self::SHARED_REPO_WHY . "\n";
-        $subject = $class === $plugin ? 'MyController' : $class;
+        $subject = ($targetTakesRepository && $class !== $plugin) ? $class : 'MyController';
         $guidance = $isOperation
             ? "An operation never injects repositories or collaborators into __construct() (which carries only scalar, array, or enum input fields): its run() receives per-entity repositories through the entry in operations(), for example:\n"
                 . "       DeclaredOperation::from({$class}::class, fn (string \$type): object => (\$type === \\Milpa\\Data\\RepositoryInterface::class || \$type === 'Milpa\\\\Data\\\\AtomicRepository') ? \$this->container->get(Entity::class . 'Repository') : \$this->container->get(\$type))\n"
                 . "(or fn (string \$type, string \$name): object matching by parameter name for multiple entities). If removing the shared binding breaks an existing routed controller on disk, replace it in that same edit with an explicit lazy factory for that controller; then re-run implement {$class}."
             : "To escape an existing shared registration without a deadlock, replace it in ONE edit of that offending plugin's boot() (or config/boot.php) with explicit lazy factory registration(s) for any routed controller currently taking RepositoryInterface/AtomicRepository:\n"
                 . "       \$this->container->registerService({$subject}::class, fn (): {$subject} => new {$subject}(\$this->container->get(EntityA::class . 'Repository'), \$this->container->get(EntityB::class . 'Repository')));\n"
-                . "Once that edit lands, you can freely edit the controller or refactor it to inject a dedicated typed collaborator class: create that class first (for example a per-entity store or PanelData), register it in boot() with a lazy closure factory reading \$this->container->get(Entity::class . 'Repository'), then update the controller constructor (for a single-entity CRUD controller, `make crud` registers the built controller directly in boot()).";
+                . "That explicit lazy controller factory is already a valid final wiring — once that edit lands, you can freely edit the controller body (for a single-entity CRUD controller, `make crud` registers the built controller directly in boot()).\n"
+                . "If you later want to refactor {$subject} to inject a dedicated typed collaborator class (such as PanelData) instead of keeping the explicit controller factory, do so in four steps so every edit lands:\n"
+                . "  1. Create the typed collaborator class file (for example PanelData).\n"
+                . "  2. In one plugin edit, register that collaborator in boot() with a lazy closure factory reading \$this->container->get(Entity::class . 'Repository') and temporarily remove {$subject}'s explicit factory and its route.\n"
+                . "  3. Update {$subject}::__construct(...) to accept that typed collaborator.\n"
+                . "  4. Restore {$subject}'s route in the plugin.";
 
         return "refused: {$scope} cannot land while the container registers " . implode(', ', $normalized) . " directly as a shared service.\n"
             . $registeredLine . $why . $guidance . self::extraFailuresText($class, $failures, $unresolvable);

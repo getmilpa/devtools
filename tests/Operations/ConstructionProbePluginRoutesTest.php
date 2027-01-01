@@ -1040,4 +1040,142 @@ final class ConstructionProbePluginRoutesTest extends TestCase
         self::assertStringContainsString('CommentController (GET /blog/comments)', (string) $edited['error']);
         self::assertStringContainsString('CommentsInterface', (string) $edited['error']);
     }
+
+    /**
+     * A fatal PHP error (incompatible interface signature, `exit(1)`, or OOM) inside a routed controller
+     * must never open the shared-repository guard: the shutdown fallback still refuses fail-closed with
+     * `shared_repositories` and `shared_repository_origins`.
+     */
+    public function testFatalControllerLinkExitAndOomErrorsStillRefuseSharedRepositoryRegistrationFailClosed(): void
+    {
+        mkdir($this->root . '/src/Plugins/Blog/Entities', 0o775, true);
+        file_put_contents($this->root . '/src/Plugins/Blog/Entities/Post.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Blog\Entities;
+
+            use Milpa\Data\EntityInterface;
+
+            final readonly class Post implements EntityInterface
+            {
+                public function __construct(public int|string|null $id, public string $title) {}
+                public function id(): int|string|null { return $this->id; }
+                public function toArray(): array { return ['id' => $this->id, 'title' => $this->title]; }
+                public static function fromArray(array $row): static { return new self($row['id'] ?? null, (string) ($row['title'] ?? '')); }
+            }
+
+            PHP);
+
+        $fatalRoute = "new Route(path: '/blog/fatal', methods: HttpMethod::GET, name: 'blog_fatal', handler: new HandlerReference(\\App\\Plugins\\Blog\\Controllers\\FatalController::class, 'index')),";
+        $this->writeBlogPlugin(self::REGISTER_POSTS, $fatalRoute);
+        $beforeBlog = (string) file_get_contents($this->blogPluginFile());
+        $sharedLine = '$this->container->registerService(\\Milpa\\Data\\RepositoryInterface::class, new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Post::class));';
+
+        $cases = [
+            'incompatible interface signature' => <<<'PHP'
+                <?php
+
+                declare(strict_types=1);
+
+                namespace App\Plugins\Blog\Controllers;
+
+                use App\Plugins\Blog\Services\PostsInterface;
+                use Nyholm\Psr7\Response;
+                use Psr\Http\Message\ResponseInterface;
+                use Psr\Http\Message\ServerRequestInterface;
+
+                final class FatalController implements PostsInterface
+                {
+                    public function titles(int $extra): string
+                    {
+                        return (string) $extra;
+                    }
+
+                    public function index(ServerRequestInterface $request): ResponseInterface
+                    {
+                        return new Response(200);
+                    }
+                }
+
+                PHP,
+            'constructor exit(1)' => <<<'PHP'
+                <?php
+
+                declare(strict_types=1);
+
+                namespace App\Plugins\Blog\Controllers;
+
+                use Nyholm\Psr7\Response;
+                use Psr\Http\Message\ResponseInterface;
+                use Psr\Http\Message\ServerRequestInterface;
+
+                final class FatalController
+                {
+                    public function __construct()
+                    {
+                        exit(1);
+                    }
+
+                    public function index(ServerRequestInterface $request): ResponseInterface
+                    {
+                        return new Response(200);
+                    }
+                }
+
+                PHP,
+            'constructor OOM' => <<<'PHP'
+                <?php
+
+                declare(strict_types=1);
+
+                namespace App\Plugins\Blog\Controllers;
+
+                use Nyholm\Psr7\Response;
+                use Psr\Http\Message\ResponseInterface;
+                use Psr\Http\Message\ServerRequestInterface;
+
+                final class FatalController
+                {
+                    public function __construct()
+                    {
+                        ini_set('memory_limit', '16M');
+                        $exhaust = str_repeat('x', 32 * 1024 * 1024);
+                        unset($exhaust);
+                    }
+
+                    public function index(ServerRequestInterface $request): ResponseInterface
+                    {
+                        return new Response(200);
+                    }
+                }
+
+                PHP,
+        ];
+
+        foreach ($cases as $label => $fatalControllerCode) {
+            file_put_contents($this->root . '/src/Plugins/Blog/Controllers/FatalController.php', $fatalControllerCode);
+            $edited = (new EditHandler(new RootResolver($this->root)))->handle([
+                'plugin' => 'Blog',
+                'class' => 'Blog',
+                'edits' => [[
+                    'find' => self::REGISTER_POSTS,
+                    'replace' => self::REGISTER_POSTS . "\n        " . $sharedLine,
+                ]],
+            ]);
+            self::assertFalse($edited['ok'], "plugin edit adding RepositoryInterface must fail closed despite fatal controller ({$label})");
+            self::assertSame('container', $edited['diagnostic']['phase'] ?? null, $label);
+            self::assertSame(['Milpa\\Data\\RepositoryInterface'], $edited['diagnostic']['result']['shared_repositories'] ?? null, $label);
+            self::assertMatchesRegularExpression('/^Blog\.php:\d+$/', (string) ($edited['diagnostic']['result']['shared_repository_origins']['Milpa\\Data\\RepositoryInterface'] ?? ''), $label);
+            self::assertSame($beforeBlog, (string) file_get_contents($this->blogPluginFile()), $label);
+        }
+
+        // Single-controller path: implementing FatalController with exit(1) while a shared repository is registered also fails closed.
+        $this->writeBlogPlugin(self::REGISTER_POSTS . "\n        " . $sharedLine, $fatalRoute);
+        $probedController = (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Blog\\Controllers\\FatalController');
+        self::assertFalse($probedController['built'] ?? null);
+        self::assertSame(['Milpa\\Data\\RepositoryInterface'], $probedController['shared_repositories'] ?? null);
+        self::assertMatchesRegularExpression('/^Blog\.php:\d+$/', (string) ($probedController['shared_repository_origins']['Milpa\\Data\\RepositoryInterface'] ?? ''));
+    }
 }

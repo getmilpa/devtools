@@ -79,6 +79,38 @@ final class MigrationAndJobGeneratorTest extends TestCase
         self::assertStringContainsString('CREATE TABLE IF NOT EXISTS invoice_audit', $second->files[0]->contents);
     }
 
+    /**
+     * A migration's table and a repository's are two tables (getmilpa/framework#292). Both are created with `IF NOT
+     * EXISTS`, so under one name the second is never created, and its queries ask for columns the first does not have.
+     * Whoever makes a migration is told, whatever became of the plugin that lists it.
+     */
+    public function testEveryGuidanceSaysTheTableIsNotTheOneATransactionalRepositoryKeeps(): void
+    {
+        $gen = new MigrationGenerator();
+        $context = new GenerationContext('Billing', 'CreateInvoicesTable', [], $this->root);
+        $plugin = $this->root . '/src/Plugins/Billing/Billing.php';
+        $says = 'This SQL table is queried through `ConnectionInterface` (`PdoConnection`); never give it the name of one a '
+            . '`TransactionalRepository` keeps, which it creates itself to hold JSON documents (`seq`, `id`, `doc`).';
+
+        $founded = $gen->generate($context);
+        self::assertStringContainsString($says, (string) $founded->guidance);
+
+        mkdir(\dirname($plugin), 0o775, true);
+        file_put_contents($plugin, $founded->files[1]->contents);
+        $listed = (string) $gen->generate($context)->guidance;
+        self::assertStringStartsWith('Already registered', $listed);
+        self::assertStringContainsString($says, $listed);
+
+        $wired = (string) $gen->generate(new GenerationContext('Billing', 'AddInvoiceAudit', [], $this->root))->guidance;
+        self::assertStringStartsWith('Wired into', $wired);
+        self::assertStringContainsString($says, $wired);
+
+        file_put_contents($plugin, '<?php // no class to wire');
+        $left = (string) $gen->generate($context)->guidance;
+        self::assertStringStartsWith('The migration could not be registered', $left);
+        self::assertStringContainsString($says, $left);
+    }
+
     public function testMigrationGeneratorRejectsLegacyFlavorAndInvalidTableName(): void
     {
         $gen = new MigrationGenerator();

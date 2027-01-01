@@ -124,7 +124,9 @@ final class MigrationGenerator implements GeneratorInterface
     /** @return array{?PlannedFile, string} the plugin that lists the migration, when it has to change, and what to do next */
     private function register(GenerationContext $context, string $fqcn, string $path): array
     {
-        $next = '`php bin/coa db:status` and `php bin/coa db:migrate`.';
+        $next = '`php bin/coa db:status` and `php bin/coa db:migrate`. This SQL table is queried through `ConnectionInterface` '
+            . '(`PdoConnection`); never give it the name of one a `TransactionalRepository` keeps, which it creates itself to hold '
+            . 'JSON documents (`seq`, `id`, `doc`).';
         $entry = "new \\{$fqcn}(),";
         if (!is_file($path)) {
             $plugin = $this->renderer->render($this->locator->at($context->root)->path('plugin.standalone.runtime.php.stub'), [

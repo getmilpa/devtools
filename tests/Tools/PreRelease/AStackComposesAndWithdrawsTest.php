@@ -252,6 +252,8 @@ final class AStackComposesAndWithdrawsTest extends TestCase
         $serve = ['milpa/sql', 'milpa/idempotency-receipts', 'milpa/forms', 'milpa/roadrunner', 'milpa/telemetry', 'milpa/webhooks'];
         yield 'the stack it belongs to' => ['auto', 'milpa/forms', false, [array_values(array_diff($serve, ['milpa/forms'])), ['milpa/forms']]];
         yield 'admin requires auth and must follow it' => ['auto', 'milpa/auth', false, [\array_slice($operate, 2), ['milpa/auth', 'milpa/admin']]];
+        yield 'devtools requires data and must follow it' => ['auto', 'milpa/data', false, [array_values(array_diff($operate, ['milpa/devtools'])), ['milpa/data', 'milpa/devtools']]];
+        yield 'sql requires data and must follow it' => ['serve', 'milpa/data', false, [array_values(array_diff($serve, ['milpa/sql'])), ['milpa/data', 'milpa/sql']]];
         yield 'auth without admin' => ['serve', 'milpa/auth', false, [$serve, ['milpa/auth']]];
         yield 'the other one, by name' => ['serve', 'milpa/admin', false, [$serve, ['milpa/admin']]];
         yield 'a package of neither' => ['auto', 'milpa/testing', false, [$operate, ['milpa/testing']]];

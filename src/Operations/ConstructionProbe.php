@@ -15,8 +15,6 @@ declare(strict_types=1);
 namespace Milpa\DevTools\Operations;
 
 use Milpa\DevTools\Make\ControllerDependencies;
-use Milpa\DevTools\Make\Generators\OperationGenerator;
-use Milpa\DevTools\Make\Support\GeneratorSupport;
 
 /**
  * Asks a booted house to build a routed controller, the way serving its route does.
@@ -41,8 +39,12 @@ final class ConstructionProbe
     /** The child that boots the house and asks its container; one JSON object on its STDOUT. */
     public const SCRIPT = __DIR__ . '/../../resources/construction-probe.php';
 
-    /** What an operation over stored rows takes: registered by nobody, handed by the entry that names its entity. */
-    private const REPOSITORIES = ['Milpa\\Data\\RepositoryInterface', 'Milpa\\Data\\AtomicRepository'];
+    /**
+     * What an operation over stored rows takes: registered by nobody, handed by the entry that names its entity.
+     *
+     * @internal
+     */
+    public const REPOSITORIES = ['Milpa\\Data\\RepositoryInterface', 'Milpa\\Data\\AtomicRepository'];
 
     /** The container contracts a controller should not ask for (greenhouse decisions/0541, point 3). */
     private const CONTAINERS = ['Milpa\\Interfaces\\Di\\DIContainerInterface', 'Psr\\Container\\ContainerInterface'];
@@ -93,7 +95,7 @@ final class ConstructionProbe
         }
 
         $asked = self::operationIn($answer);
-        $routes = array_values(array_filter((array) ($answer['routes'] ?? []), 'is_string'));
+        $routes = self::stringsIn($answer['routes'] ?? []);
         if ($routes === []) {
             return ['routes' => []] + $asked;
         }
@@ -101,17 +103,47 @@ final class ConstructionProbe
             return ['routes' => $routes, 'built' => true] + $asked;
         }
 
+        return self::failureIn($answer, $routes, $asked);
+    }
+
+    /**
+     * Strictly read a list of strings from a decoded child payload field.
+     *
+     * @return list<string>
+     */
+    private static function stringsIn(mixed $raw): array
+    {
+        return array_values(array_filter((array) $raw, 'is_string'));
+    }
+
+    /**
+     * Strictly read a container failure payload from the child JSON.
+     *
+     * @param array<mixed>                                                                                                                        $answer
+     * @param list<string>                                                                                                                        $routes
+     * @param array{}|array{operation: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}} $asked
+     *
+     * @return array{routes: list<string>, built: bool, controller?: string, error: string, unresolvable: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}}
+     */
+    private static function failureIn(array $answer, array $routes, array $asked): array
+    {
         $failures = self::failuresIn($answer['failures'] ?? []);
 
         return [
             'routes' => $routes,
             'built' => false,
-            'error' => \is_string($answer['error'] ?? null) ? $answer['error'] : 'the container gave nothing back',
+            'error' => self::errorIn($answer['error'] ?? null),
             'unresolvable' => self::unresolvableIn($answer['unresolvable'] ?? []),
         ]
             + (\is_string($answer['controller'] ?? null) && $answer['controller'] !== '' ? ['controller' => $answer['controller']] : [])
             + ($failures !== [] ? ['failures' => $failures] : [])
             + $asked;
+    }
+
+    /** Reads a container error string or falls back to the neutral public phrasing. */
+    private static function errorIn(mixed $raw): string
+    {
+        return \is_string($raw) ? $raw : 'the container gave nothing back';
     }
 
     /**
@@ -131,7 +163,7 @@ final class ConstructionProbe
      */
     private static function failuresIn(mixed $raw): array
     {
-        return array_values(array_map(static fn (array $e): array => ['controller' => $e['controller'], 'routes' => array_values(array_filter((array) ($e['routes'] ?? []), 'is_string')), 'error' => \is_string($e['error'] ?? null) ? $e['error'] : 'the container gave nothing back', 'unresolvable' => self::unresolvableIn($e['unresolvable'] ?? [])], array_filter((array) $raw, static fn (mixed $e): bool => \is_array($e) && \is_string($e['controller'] ?? null) && $e['controller'] !== '')));
+        return array_values(array_map(static fn (array $e): array => ['controller' => $e['controller'], 'routes' => self::stringsIn($e['routes'] ?? []), 'error' => self::errorIn($e['error'] ?? null), 'unresolvable' => self::unresolvableIn($e['unresolvable'] ?? [])], array_filter((array) $raw, static fn (mixed $e): bool => \is_array($e) && \is_string($e['controller'] ?? null) && $e['controller'] !== '')));
     }
 
     /**
@@ -176,130 +208,7 @@ final class ConstructionProbe
      */
     public static function unhanded(string $pluginDir, string $plugin, string $class, string $fqcn, string $name, array $unhanded): string
     {
-        $asked = implode('; ', array_map(static fn (array $u): string => $u['type'] . (isset($u['parameter']) ? ' $' . $u['parameter'] : '') . ', and the house answered: ' . rtrim($u['error'], '. '), $unhanded));
-        $text = "refused: the house cannot hand «{$class}» what its run() works through — «{$name}» asked for {$asked}.\n"
-            . "What run() takes is found by the entry that lists this operation in operations() of its plugin, and by nothing else.\n";
-        $repoUnhanded = array_values(array_filter($unhanded, static fn (array $u): bool => \in_array($u['type'], self::REPOSITORIES, true)));
-        $others = array_values(array_filter(array_column($unhanded, 'type'), static fn (string $type): bool => !\in_array($type, self::REPOSITORIES, true)));
-
-        [$repoNote, $steps] = $repoUnhanded === []
-            ? ['', []]
-            : self::repositoryGuidance($pluginDir, $plugin, $class, $fqcn, $repoUnhanded);
-        $text .= $repoNote;
-        foreach ($others as $type) {
-            $steps[] = "Register «{$type}» in boot() of {$plugin} — \$this->container->registerService(\\" . ltrim($type, '\\')
-                . '::class, <how it is built>); — or take a concrete class the container can build.';
-        }
-        $steps[] = "Then send this same implement plugin={$plugin} class={$class} again.";
-
-        return $text . "In this order:\n" . implode("\n", array_map(static fn (int $n, string $step): string => ($n + 1) . '. ' . $step, array_keys($steps), $steps));
-    }
-
-    /**
-     * Builds the diagnostic note and ordered remediation steps for unhanded repository collaborators.
-     *
-     * @param list<array{type: string, error: string, parameter?: string}> $repoUnhanded
-     *
-     * @return array{0: string, 1: list<string>}
-     */
-    private static function repositoryGuidance(string $pluginDir, string $plugin, string $class, string $fqcn, array $repoUnhanded): array
-    {
-        $steps = $wiring = [];
-        $multiRepo = false;
-        foreach ($repoUnhanded as $entry) {
-            if (str_contains($entry['error'], 'does not exist in this app')) {
-                $steps[] = "Upgrade milpa/data to 0.7 or later for «{$entry['type']}», or type-hint Milpa\\Data\\RepositoryInterface.";
-            } elseif (str_contains($entry['error'], 'does not implement')) {
-                $downgrade = $entry['type'] === 'Milpa\\Data\\AtomicRepository' ? ', or type-hint Milpa\\Data\\RepositoryInterface if atomic transitions are not needed' : '';
-                $steps[] = "Register a repository implementing «{$entry['type']}» in boot() of {$plugin}{$downgrade}.";
-            } elseif (str_contains($entry['error'], 'multiple repository parameters')) {
-                $multiRepo = true;
-            } else {
-                $wiring[] = $entry;
-            }
-        }
-
-        $namespace = substr($fqcn, 0, (int) strrpos($fqcn, '\\Operations\\'));
-        if ($multiRepo) {
-            $entities = OperationGenerator::entitiesIn($pluginDir);
-            $targets = \count($entities) >= 2
-                ? array_map(static fn (string $e): string => "{$namespace}\\Entities\\{$e}", $entities)
-                : ["{$namespace}\\Entities\\" . ($entities[0] ?? '<EntityA>'), "{$namespace}\\Entities\\<EntityB>"];
-
-            return ['', [...$steps, "Make the entry that lists it in operations() of {$plugin} distinguish each repository by parameter name (fn (string \$type, string \$name): object) — the named resolver `make` writes is:\n   " . OperationGenerator::entry($fqcn, $targets)]];
-        }
-
-        return $wiring === []
-            ? ['', $steps]
-            : self::repositoryWiringSteps($pluginDir, $plugin, $class, $fqcn, $namespace, $wiring, $steps);
-    }
-
-    /**
-     * Builds entry-wiring remediation steps when a repository could not be resolved by the plugin's `operations()` entry.
-     *
-     * @param list<array{type: string, error: string, parameter?: string}> $wiring
-     * @param list<string>                                                 $steps
-     *
-     * @return array{0: string, 1: list<string>}
-     */
-    private static function repositoryWiringSteps(string $pluginDir, string $plugin, string $class, string $fqcn, string $namespace, array $wiring, array $steps): array
-    {
-        $source = (string) @file_get_contents($pluginDir . '/' . $plugin . '.php');
-        $handed = OperationGenerator::entitiesHandedTo($source, $class);
-        $byName = array_diff_key($handed, ['' => true]);
-        $repoTypes = array_values(array_unique(array_column($wiring, 'type')));
-        if ($byName !== []) {
-            $note = 'Its entry hands each repository by the name of its parameter: '
-                . implode(', ', array_map(static fn (string $n, string $entity): string => "\${$n} (" . self::shortName($entity) . ')', array_keys($byName), $byName)) . ".\n";
-            $more = \in_array('Milpa\\Data\\AtomicRepository', $repoTypes, true) && !str_contains(GeneratorSupport::entryOf($source, $class), 'AtomicRepository')
-                ? ["Update the entry in operations() of {$plugin} to resolve 'Milpa\\\\Data\\\\AtomicRepository' alongside \\Milpa\\Data\\RepositoryInterface::class — edit plugin={$plugin} class={$plugin}:\n   " . OperationGenerator::entry($fqcn, array_values($byName))]
-                : self::handedByName($plugin, $byName, array_column($wiring, 'parameter'));
-
-            return [$note, [...$steps, ...$more]];
-        }
-
-        $entities = OperationGenerator::entitiesIn($pluginDir);
-        $byClass = OperationGenerator::entry($fqcn);
-        $byEntity = OperationGenerator::entry($fqcn, $handed[''] ?? ($namespace . '\\Entities\\' . (\count($entities) === 1 ? $entities[0] : '<Entity>')));
-        if ($entities === []) {
-            $steps[] = "Scaffold the entity it stores — make what=entity plugin={$plugin} name=<Entity> fields=….";
-        }
-        $steps[] = str_contains($source, $byClass)
-            ? "Make its entry say which entity — edit plugin={$plugin} class={$plugin} with one {find, replace} pair:\n   find: {$byClass}\n   replace: {$byEntity}"
-            : "Make the entry that lists it in operations() of {$plugin} resolve " . implode(' / ', $repoTypes) . " to its entity's repository — the resolver `make` writes is:\n   {$byEntity}";
-
-        return [
-            'A repository has no class to be found by: it is reached by its entity, under the id `make entity` registered it with. '
-                . ($entities === [] ? "This plugin has no entity yet.\n" : "This plugin's entities: " . implode(', ', $entities) . ".\n"),
-            $steps,
-        ];
-    }
-
-    /**
-     * What fixes an entry that hands repositories by name, for each it could not hand: a name it does not have, or one
-     * whose repository nobody registered. With no name at all, nobody told it one.
-     *
-     * @param array<string, string> $byName the entity of each name the entry has
-     * @param list<string>          $asked  the parameters it handed nothing for
-     *
-     * @return list<string>
-     */
-    private static function handedByName(string $plugin, array $byName, array $asked): array
-    {
-        if ($asked === []) {
-            return ['Update milpa/command to 0.32.3 or later: the one installed tells an entry the type alone, and this one goes by the name of the parameter.'];
-        }
-        $steps = [];
-        $renamed = array_diff($asked, array_keys($byName));
-        if ($renamed !== []) {
-            $steps[] = 'Name the parameters of run() as its entry does, or add an arm for $' . implode(' and $', $renamed)
-                . " to the match of its entry — edit plugin={$plugin} class={$plugin}.";
-        }
-        foreach (array_intersect_key($byName, array_flip($asked)) as $entity) {
-            $steps[] = 'Register the repository of ' . self::shortName($entity) . " in boot() of {$plugin}, under \\{$entity}::class . 'Repository', as `make entity` does.";
-        }
-
-        return $steps;
+        return OperationCollaboratorGuidance::format($pluginDir, $plugin, $class, $fqcn, $name, $unhanded);
     }
 
     /**
@@ -329,11 +238,11 @@ final class ConstructionProbe
             return $text . 'The constructor itself failed: fix what it does, or move that work out of the constructor.';
         }
 
-        $lines = array_map(static fn (array $u): string => "       \$this->container->registerService(\\{$u['type']}::class, /* the " . self::shortName($u['type']) . ' instance */);', $types);
+        $lines = self::registerLines(array_column($types, 'type'), '       ', 'the');
 
         return $text . "Make it buildable in this order — each step lands on its own:\n"
             . "  1. In {$plugin}::boot(), register what the parameter asks for under its type:\n"
-            . ($lines === [] ? "       \$this->container->registerService(SomeInterface::class, \$instance);\n" : implode("\n", $lines) . "\n")
+            . ($lines === '' ? "       \$this->container->registerService(SomeInterface::class, \$instance);\n" : $lines . "\n")
             . "  2. implement {$class} again: the container then fills " . ($types === [] ? 'those parameters' : implode(', ', array_map(static fn (array $u): string => $u['parameter'], $types))) . ".\n"
             . "(Registering the built controller instead — new {$class}(...) in boot() — only lands once {$class} already has that constructor.)";
     }
@@ -376,7 +285,13 @@ final class ConstructionProbe
         }
 
         return $text . "Fix the container registrations in {$plugin}::boot() so every routed controller builds:\n"
-            . implode("\n", array_map(static fn (string $type): string => "  \$this->container->registerService(\\{$type}::class, /* compatible " . self::shortName($type) . ' instance */);', array_values($types)));
+            . self::registerLines(array_values($types), '  ', 'compatible');
+    }
+
+    /** @param list<string> $types */
+    private static function registerLines(array $types, string $indent, string $label): string
+    {
+        return implode("\n", array_map(static fn (string $type): string => "{$indent}\$this->container->registerService(\\{$type}::class, /* {$label} " . self::shortName($type) . ' instance */);', $types));
     }
 
     /** @param list<array{parameter: string, type: string}> $unresolvable */

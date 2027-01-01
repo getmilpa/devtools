@@ -312,25 +312,23 @@ final class EntityGenerator implements GeneratorInterface
     }
 
     /**
-     * Defensive `fromArray()` prelude + named argument for a backed enum field using `tryFrom()`.
-     *
-     * Handles string-backed, int-backed, and not-yet-created enums cleanly so `Entity::fromArray([])`
-     * and unknown/evolved enum values never throw `ValueError` or `TypeError`.
+     * Option-A `fromArray()` hydration for a backed enum field: absent, `null`, and `''` fall back
+     * defensively (`cases()[0]` or `null`), while any invalid non-empty value fails closed with `\ValueError`.
      *
      * @return array{0: string, 1: string}
      */
     private static function runtimeFromArrayEnum(FieldSpec $field, string $enum, string $rawVar, string $enumsDir): array
     {
         $backing = self::enumBackingType($enumsDir . '/' . $enum . '.php', $enum, $field->cases);
-        $fallback = $field->nullable ? '' : " ?? {$enum}::cases()[0]";
+        $default = $field->nullable ? 'null' : "{$enum}::cases()[0]";
         if ($backing !== null) {
-            $expr = $backing === 'string'
-                ? "is_string({$rawVar}) ? {$enum}::tryFrom({$rawVar}) : null"
-                : "is_int({$rawVar}) || (is_string({$rawVar}) && filter_var({$rawVar}, FILTER_VALIDATE_INT) !== false) ? {$enum}::tryFrom((int) {$rawVar}) : null";
+            $parse = $backing === 'string'
+                ? "is_string({$rawVar}) ? {$enum}::from({$rawVar}) : throw new \\ValueError('Invalid value for {$enum}')"
+                : "is_int({$rawVar}) || (is_string({$rawVar}) && filter_var({$rawVar}, FILTER_VALIDATE_INT) !== false) ? {$enum}::from((int) {$rawVar}) : throw new \\ValueError('Invalid value for {$enum}')";
 
             return [
                 "        {$rawVar} = \$row['{$field->name}'] ?? null;",
-                '            ' . $field->name . ': ' . ($field->nullable ? $expr : "({$expr}){$fallback}") . ',',
+                "            {$field->name}: {$rawVar} === null || {$rawVar} === '' ? {$default} : ({$parse}),",
             ];
         }
 
@@ -338,53 +336,66 @@ final class EntityGenerator implements GeneratorInterface
 
         return [
             "        {$rawVar} = \$row['{$field->name}'] ?? null;\n"
-                . "        {$hydratedVar} = null;\n"
-                . "        if (is_int({$rawVar}) || is_string({$rawVar})) {\n"
+                . "        if ({$rawVar} === null || {$rawVar} === '') {\n"
+                . "            {$hydratedVar} = {$default};\n"
+                . "        } elseif (is_int({$rawVar}) || is_string({$rawVar})) {\n"
                 . "            try {\n"
-                . "                {$hydratedVar} = {$enum}::tryFrom({$rawVar});\n"
-                . "            } catch (\\TypeError) {\n"
-                . "                {$hydratedVar} = null;\n"
+                . "                {$hydratedVar} = {$enum}::from({$rawVar});\n"
+                . "            } catch (\\TypeError \$error) {\n"
+                . "                {$hydratedVar} = is_string({$rawVar}) && filter_var({$rawVar}, FILTER_VALIDATE_INT) !== false\n"
+                . "                    ? {$enum}::from((int) {$rawVar})\n"
+                . "                    : throw new \\ValueError('Invalid value for {$enum}', 0, \$error);\n"
                 . "            }\n"
+                . "        } else {\n"
+                . "            throw new \\ValueError('Invalid value for {$enum}');\n"
                 . '        }',
-            "            {$field->name}: {$hydratedVar}{$fallback},",
+            "            {$field->name}: {$hydratedVar},",
         ];
     }
 
     /**
-     * Detects `'int'` or `'string'` backing from an existing enum source file, defaulting to `'string'` for inline cases.
+     * Validates an existing enum file (refusing unit enums and 0-case enums) and returns `'int'`,
+     * `'string'`, or `null` when the enum is not yet on disk and declares no inline cases.
      *
      * @param list<string> $cases
      */
     private static function enumBackingType(string $enumPath, string $enum, array $cases): ?string
     {
-        if (is_file($enumPath)
-            && preg_match('/\benum\s+' . preg_quote($enum, '/') . '\s*:\s*(int|string)\b/i', GeneratorSupport::withoutComments((string) file_get_contents($enumPath)), $m) === 1) {
-            return strtolower($m[1]);
+        if (is_file($enumPath)) {
+            $clean = GeneratorSupport::withoutComments((string) file_get_contents($enumPath));
+            if (preg_match('/\benum\s+' . preg_quote($enum, '/') . '(?:\s*:\s*([A-Za-z_][A-Za-z0-9_]*))?\b/i', $clean, $m) === 1) {
+                $backing = strtolower($m[1] ?? '');
+                if (!\in_array($backing, ['int', 'string'], true)) {
+                    throw new \InvalidArgumentException(
+                        "enum «{$enum}» is a unit enum without a scalar backing type — persisted entity fields require a backed enum (enum {$enum}: string or enum {$enum}: int)",
+                    );
+                }
+                if (preg_match('/\bcase\s+[A-Za-z_][A-Za-z0-9_]*\s*=/', $clean) !== 1) {
+                    throw new \InvalidArgumentException(
+                        "enum «{$enum}» declares no cases — add at least one case before using it on a persisted entity field",
+                    );
+                }
+
+                return $backing;
+            }
         }
 
         return $cases !== [] ? 'string' : null;
     }
 
     /**
-     * Defensive `fromArray()` prelude + named argument for a `DateTime` field.
-     *
-     * Guards non-empty strings and malformed values so `Entity::fromArray([])` and corrupt rows never throw.
+     * Option-A `fromArray()` hydration for a `DateTime` field: absent, `null`, and `''` fall back
+     * defensively (`new DateTime('now')` or `null`), while invalid non-empty values fail closed.
      *
      * @return array{0: string, 1: string}
      */
     private static function runtimeFromArrayDateTime(FieldSpec $field, string $rawVar): array
     {
-        $hydratedVar = '$hydrated' . ucfirst($field->name);
         $fallback = $field->nullable ? 'null' : "new DateTime('now')";
 
         return [
-            "        {$rawVar} = \$row['{$field->name}'] ?? null;\n"
-                . "        try {\n"
-                . "            {$hydratedVar} = is_string({$rawVar}) && {$rawVar} !== '' ? new DateTime({$rawVar}) : {$fallback};\n"
-                . "        } catch (\\Throwable) {\n"
-                . "            {$hydratedVar} = {$fallback};\n"
-                . '        }',
-            "            {$field->name}: {$hydratedVar},",
+            "        {$rawVar} = \$row['{$field->name}'] ?? null;",
+            "            {$field->name}: {$rawVar} === null || {$rawVar} === '' ? {$fallback} : ({$rawVar} instanceof \\DateTimeInterface ? DateTime::createFromInterface({$rawVar}) : (is_string({$rawVar}) ? new DateTime({$rawVar}) : throw new \\ValueError('Invalid datetime value for {$field->name}'))),",
         ];
     }
 

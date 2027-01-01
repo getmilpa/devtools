@@ -332,11 +332,53 @@ final class TheJudgeOfAnOperationHoldsWhatItWorksThroughTest extends TestCase
         file_put_contents($file, str_replace('AtomicRepository $cajas', '\\Milpa\\Data\\AtomicRepository $cajas', $updated));
         self::assertSame($judge, $this->judge('GuardarCaja')->files[0]->contents);
 
-        // Unrecognized custom suffix stays fail-closed (not treated as a repository).
+        // Unrecognized custom suffix and shadowed non-Milpa alias stay fail-closed.
         file_put_contents($file, str_replace('AtomicRepository $cajas', 'CustomAtomicRepository $cajas', $updated));
         $custom = $this->judge('GuardarCaja')->files[0]->contents;
         self::assertStringNotContainsString('InMemoryRepository', $custom);
         self::assertStringContainsString('->run(/* CustomAtomicRepository $cajas */);', $custom);
+
+        // Qualified `Data\AtomicRepository` and aliased `Store\AtomicRepository` / `AtomicStore` resolve cleanly.
+        file_put_contents(
+            $file,
+            str_replace(
+                ['use Milpa\\Data\\AtomicRepository;', 'AtomicRepository $cajas'],
+                ['use Milpa\\Data;', 'Data\\AtomicRepository $cajas'],
+                $updated,
+            ),
+        );
+        self::assertSame($judge, $this->judge('GuardarCaja')->files[0]->contents);
+
+        file_put_contents(
+            $file,
+            str_replace(
+                ['use Milpa\\Data\\AtomicRepository;', 'AtomicRepository $cajas'],
+                ['use Milpa\\Data as Store;', 'Store\\AtomicRepository $cajas'],
+                $updated,
+            ),
+        );
+        self::assertSame($judge, $this->judge('GuardarCaja')->files[0]->contents);
+
+        file_put_contents(
+            $file,
+            str_replace(
+                ['use Milpa\\Data\\AtomicRepository;', 'AtomicRepository $cajas'],
+                ['use Milpa\\Data\\AtomicRepository as AtomicStore;', 'AtomicStore $cajas'],
+                $updated,
+            ),
+        );
+        self::assertSame($judge, $this->judge('GuardarCaja')->files[0]->contents);
+
+        // Non-Milpa `use App\Data;` with `Data\RepositoryInterface` stays fail-closed.
+        file_put_contents(
+            $file,
+            str_replace(
+                ['use Milpa\\Data\\AtomicRepository;', 'AtomicRepository $cajas'],
+                ['use App\\Data;', 'Data\\RepositoryInterface $cajas'],
+                $updated,
+            ),
+        );
+        self::assertStringContainsString('->run(/* Data\\RepositoryInterface $cajas */);', $this->judge('GuardarCaja')->files[0]->contents);
     }
 
     public function testTheJudgeOfAMultiEntityOperationMixingRepositoryInterfaceAndAtomicRepositoryKeepsEachType(): void
@@ -378,9 +420,11 @@ final class TheJudgeOfAnOperationHoldsWhatItWorksThroughTest extends TestCase
         self::assertStringContainsString("use App\\Plugins\\{$this->plugin}\\Entities\\Caja;", $judge);
         self::assertStringContainsString("use App\\Plugins\\{$this->plugin}\\Entities\\Estante;", $judge);
         self::assertStringContainsString('use Milpa\\Data\\InMemoryRepository;', $judge);
-        self::assertStringContainsString('use Milpa\\Data\\RepositoryInterface;', $judge);
-        self::assertStringContainsString('/** @var RepositoryInterface<Caja> */', $judge);
-        self::assertStringContainsString('/** @var RepositoryInterface<Estante> */', $judge);
+        self::assertStringNotContainsString('use Milpa\\Data\\RepositoryInterface;', $judge);
+        self::assertStringContainsString('/** @var InMemoryRepository<Caja> */', $judge);
+        self::assertStringContainsString('/** @var InMemoryRepository<Estante> */', $judge);
+        self::assertStringContainsString('private InMemoryRepository $cajas;', $judge);
+        self::assertStringContainsString('private InMemoryRepository $estantes;', $judge);
         self::assertStringContainsString('$this->cajas = new InMemoryRepository(Caja::class);', $judge);
         self::assertStringContainsString('$this->estantes = new InMemoryRepository(Estante::class);', $judge);
         self::assertStringContainsString('self::fail(', $judge);

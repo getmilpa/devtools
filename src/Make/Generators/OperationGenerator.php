@@ -136,7 +136,7 @@ final class OperationGenerator implements GeneratorInterface
         $httpPath = self::httpPathOf($context);
         $scope = self::domainOf($name) . ($reads ? ':read' : ':write');
         $description = self::describe($context);
-        $contextLines = self::contextLines($context->root . '/' . $appDir . '/Plugins/' . $context->plugin, $entities, $context->name, $reads);
+        $contextLines = self::contextLines($context->root . '/' . $appDir . '/Plugins/' . $context->plugin, $entities, $context->name, $reads, $context->root);
 
         $contents = $this->renderer->render($this->stubs->path('operation.runtime.php.stub'), [
             'namespace' => $namespace,
@@ -199,7 +199,7 @@ final class OperationGenerator implements GeneratorInterface
      *
      * @return list<string>
      */
-    private static function contextLines(string $pluginDir, array $entities, string $className, bool $reads): array
+    private static function contextLines(string $pluginDir, array $entities, string $className, bool $reads, string $root): array
     {
         $contracts = [];
         foreach ($entities as $entity) {
@@ -209,7 +209,9 @@ final class OperationGenerator implements GeneratorInterface
         }
         if ($entities !== []) {
             $contracts[] = '`RepositoryInterface::save($entity)` returns the id it stored; the readonly entity is not changed, so one built with `id: null` still has none.';
-            $contracts[] = 'For atomic cross-process read-modify-write transitions (idempotent state changes under concurrency), type-hint `Milpa\\Data\\AtomicRepository` instead of `RepositoryInterface` and call `transition($id, fn)` or `transitionAll(fn)`.';
+            if (!$reads && self::hasAtomicRepository($root)) {
+                $contracts[] = 'For atomic cross-process read-modify-write transitions (idempotent state changes under concurrency), type-hint `Milpa\\Data\\AtomicRepository` instead of `RepositoryInterface` and call `transition($id, fn (?Entity $row): ?Entity)` or `transitionAll(fn (Entity $row): ?Entity)` (returning `null` writes nothing).';
+            }
         }
         $siblings = self::siblingOperationsLine($pluginDir, $className);
         $readContract = $reads
@@ -217,6 +219,16 @@ final class OperationGenerator implements GeneratorInterface
             : null;
 
         return array_values(array_filter([...$contracts, $siblings, $readContract]));
+    }
+
+    /** Whether `Milpa\Data\AtomicRepository` is available in the target app's installed `milpa/data`. */
+    private static function hasAtomicRepository(string $root): bool
+    {
+        $dataSrc = rtrim($root, '/') . '/vendor/milpa/data/src';
+
+        return is_dir($dataSrc)
+            ? is_file($dataSrc . '/AtomicRepository.php')
+            : interface_exists('Milpa\\Data\\AtomicRepository');
     }
 
     /**
@@ -729,7 +741,7 @@ final class OperationGenerator implements GeneratorInterface
     private static function collaborators(array $repositories, ?string $needs, GenerationContext $context, string $appNamespace, string $appDir): string
     {
         $seen = ['this' => true] + array_fill_keys($repositories, true);
-        $types = $repositories === [] ? [] : ['milpa\\data\\repositoryinterface' => true, 'milpa\\data\\atomicrepository' => true];
+        $types = [];
         $parameters = array_map(static fn (string $name): string => "RepositoryInterface \${$name}", $repositories);
         $trimmedNeeds = trim($needs ?? '');
         if ($trimmedNeeds === '') {

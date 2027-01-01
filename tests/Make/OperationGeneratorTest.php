@@ -675,14 +675,45 @@ final class OperationGeneratorTest extends TestCase
         self::assertStringContainsString($expectedSibling, $guidance);
         self::assertStringContainsString("return `['ok' => false, 'error' => '...']`", $code);
         self::assertStringContainsString('`RepositoryInterface::save($entity)` returns the id it stored; the readonly entity is not changed', $code);
-        self::assertStringContainsString('`Milpa\\Data\\AtomicRepository`', $code);
-        self::assertStringContainsString('transition($id, fn)', $code);
-        self::assertStringContainsString('transitionAll(fn)', $code);
-        self::assertStringContainsString('`Milpa\\Data\\AtomicRepository`', $guidance);
+        self::assertStringNotContainsString('AtomicRepository', $code, 'AtomicRepository guidance is omitted when milpa/data does not ship it');
         self::assertSame(1, substr_count($guidance, 'returns the id it stored'));
         self::assertStringContainsString('return ok: false with an error message (never ok: true)', $guidance);
         self::assertStringNotContainsString('herramientas:prestar(', $code, 'an operation never lists itself as its own sibling');
         $this->assertPhpLints($code);
+    }
+
+    public function testAtomicRepositoryGuidanceIsEmittedOnlyForMutatingOperationsWhenAvailable(): void
+    {
+        $this->write((new EntityGenerator())->generate(new GenerationContext(
+            $this->plugin,
+            'Herramienta',
+            ['flavor' => 'runtime', 'fields' => 'nombre:string'],
+            $this->root,
+        )));
+
+        // App on milpa/data 0.6.x (vendor/milpa/data/src without AtomicRepository.php): never advertised.
+        $dataSrc = $this->root . '/vendor/milpa/data/src';
+        mkdir($dataSrc, 0o775, true);
+        file_put_contents($dataSrc . '/RepositoryInterface.php', "<?php\nnamespace Milpa\\Data;\ninterface RepositoryInterface {}\n");
+
+        $withoutAtomic = $this->make('PrestarHerramienta', ['operation' => 'herramientas:prestar']);
+        self::assertStringNotContainsString('AtomicRepository', $this->fileNamed($withoutAtomic->files, 'PrestarHerramienta.php')->contents);
+        self::assertStringNotContainsString('AtomicRepository', (string) $withoutAtomic->guidance);
+
+        // App on milpa/data 0.7.x (AtomicRepository.php present): emitted for mutating ops, omitted for #[Reads].
+        file_put_contents($dataSrc . '/AtomicRepository.php', "<?php\nnamespace Milpa\\Data;\ninterface AtomicRepository extends RepositoryInterface {}\n");
+
+        $mutating = $this->make('PrestarHerramienta', ['operation' => 'herramientas:prestar']);
+        $mutatingCode = $this->fileNamed($mutating->files, 'PrestarHerramienta.php')->contents;
+        self::assertStringContainsString('`Milpa\\Data\\AtomicRepository`', $mutatingCode);
+        self::assertStringContainsString('transition($id, fn (?Entity $row): ?Entity)', $mutatingCode);
+        self::assertStringContainsString('transitionAll(fn (Entity $row): ?Entity)', $mutatingCode);
+        self::assertStringContainsString('returning `null` writes nothing', $mutatingCode);
+        self::assertStringContainsString('`Milpa\\Data\\AtomicRepository`', (string) $mutating->guidance);
+
+        $readOnly = $this->make('ListarHerramientas', ['operation' => 'herramientas:listar', 'reads' => '1']);
+        self::assertStringNotContainsString('AtomicRepository', $this->fileNamed($readOnly->files, 'ListarHerramientas.php')->contents);
+        self::assertStringNotContainsString('AtomicRepository', (string) $readOnly->guidance);
     }
 
     public function testSingleEntityEntryResolvesAtomicRepositoryAndPassesPhpStanLevelEight(): void

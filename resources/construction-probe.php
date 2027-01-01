@@ -195,16 +195,35 @@ foreach ($kernel->commands() as $command) {
     // A resolver that takes it is told the name of each parameter too (milpa/command 0.32.3): the handler closes over
     // the names it tells, and over none when the type is all it says. It is asked here with what it is asked there.
     $names = \is_array($closed['names'] ?? null) ? $closed['names'] : [];
+    $repositories = ['Milpa\\Data\\RepositoryInterface', 'Milpa\\Data\\AtomicRepository'];
+    $seenRepos = 0;
+    $runParams = class_exists($class) && method_exists($class, 'run') ? (new \ReflectionMethod($class, 'run'))->getParameters() : [];
     $unhanded = [];
     foreach ($closed['collaborators'] as $position => $type) {
         // Who is running it is handed by the surface: no entry is asked for it.
         if (!\is_string($type) || $type === \Milpa\Command\InvocationContext::class) {
             continue;
         }
+        $normType = ltrim($type, '\\');
         $told = \is_string($names[$position] ?? null) ? ['parameter' => $names[$position]] : [];
+        if (\in_array($normType, $repositories, true) && ++$seenRepos > 1 && $names === []) {
+            $param = isset($runParams[$position]) ? ['parameter' => $runParams[$position]->getName()] : [];
+            $unhanded[] = [
+                'type' => $type,
+                'error' => 'the entry only takes the type and cannot distinguish multiple repository parameters — use fn (string $type, string $name): object',
+            ] + $param;
+            continue;
+        }
+        if (!class_exists($normType) && !interface_exists($normType)) {
+            $unhanded[] = ['type' => $type, 'error' => 'the collaborator type does not exist in this app'] + $told;
+            continue;
+        }
         try {
-            if (!$resolve instanceof \Closure || !\is_object($resolve($type, ...array_values($told)))) {
+            $resolved = $resolve instanceof \Closure ? $resolve($type, ...array_values($told)) : null;
+            if (!\is_object($resolved)) {
                 $unhanded[] = ['type' => $type, 'error' => 'the entry that lists it gave nothing back'] + $told;
+            } elseif (!$resolved instanceof $normType) {
+                $unhanded[] = ['type' => $type, 'error' => 'the entry returned ' . $resolved::class . ', which does not implement ' . $normType] + $told;
             }
         } catch (\Milpa\Exceptions\ServiceNotFoundException) {
             $unhanded[] = ['type' => $type, 'error' => 'the collaborator is not registered in the container'] + $told;

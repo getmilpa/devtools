@@ -338,13 +338,39 @@ final class ImplementHandsAnOperationWhatItWorksThroughTest extends TestCase
     }
 
     /**
-     * An operation taking `Milpa\Data\AtomicRepository` passes the real probe when wired by
-     * `OperationGenerator::entry()`, is refused with entity-wiring guidance (never `registerService`)
-     * when unwired, and still flags unrelated unregistered services.
+     * An operation taking `Milpa\Data\AtomicRepository`:
+     * - fails closed when `AtomicRepository` is absent in the app (`milpa/data 0.6.x`);
+     * - fails closed when the registered repository does not implement `AtomicRepository` (B2);
+     * - passes the real probe when the registered repository actually implements `AtomicRepository`;
+     * - fails closed when a single-entity entry receives two repository parameters of different types (B1);
+     * - guides entity wiring (never `registerService`) when unwired, naming the exact entity/entry (Nit 2);
+     * - still flags unrelated unregistered services.
      */
     public function testAtomicRepositoryPassesProbeWhenWiredAndGuidesEntityWiringWhenUnhanded(): void
     {
-        // Expose a local AtomicRepository interface in the temp app's autoloader (compatible with milpa/data 0.6.x).
+        $atomicOp = $this->operation(
+            "use App\\Plugins\\Bodega\\Entities\\Caja;\nuse Milpa\\Data\\AtomicRepository;\n",
+            'AtomicRepository $cajas',
+            "\$cajas->save(new Caja(null, \$this->etiqueta));\n\n        return ['ok' => true];",
+        );
+        file_put_contents($this->operationFile(), $atomicOp);
+
+        // 0. Without AtomicRepository in the app (milpa/data 0.6.0): probe fails closed instead of passing.
+        $this->plugin(self::BY_ENTITY);
+        $missingInterface = (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Bodega\\Operations\\GuardarCaja');
+        self::assertFalse($missingInterface['operation']['handed'] ?? null);
+        self::assertStringContainsString('does not exist in this app', (string) ($missingInterface['operation']['unhanded'][0]['error'] ?? ''));
+        $upgradeGuidance = ConstructionProbe::unhanded(
+            $this->root . '/src/Plugins/Bodega',
+            'Bodega',
+            'GuardarCaja',
+            'App\\Plugins\\Bodega\\Operations\\GuardarCaja',
+            'bodega:guardar',
+            $missingInterface['operation']['unhanded'],
+        );
+        self::assertStringContainsString('Upgrade milpa/data to 0.7 or later', $upgradeGuidance);
+
+        // Expose a local AtomicRepository interface + implementing store in the temp app's autoloader.
         mkdir($this->root . '/src/DataCompat', 0o775, true);
         file_put_contents($this->root . '/src/DataCompat/AtomicRepository.php', <<<'PHP'
             <?php
@@ -358,6 +384,37 @@ final class ImplementHandsAnOperationWhatItWorksThroughTest extends TestCase
             {
             }
             PHP);
+        file_put_contents($this->root . '/src/DataCompat/AtomicMemoryStore.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\DataCompat;
+
+            use Milpa\Data\AtomicRepository;
+            use Milpa\Data\EntityInterface;
+            use Milpa\Data\InMemoryRepository;
+
+            /** @template T of EntityInterface @implements AtomicRepository<T> */
+            final class AtomicMemoryStore implements AtomicRepository
+            {
+                /** @var InMemoryRepository<T> */
+                private InMemoryRepository $inner;
+
+                /** @param class-string<T> $entityClass */
+                public function __construct(string $entityClass)
+                {
+                    $this->inner = new InMemoryRepository($entityClass);
+                }
+
+                public function find(int|string $id): ?EntityInterface { return $this->inner->find($id); }
+                public function save(EntityInterface $entity): int|string { return $this->inner->save($entity); }
+                public function delete(int|string $id): void { $this->inner->delete($id); }
+                public function all(): array { return $this->inner->all(); }
+                public function nextId(): int|string { return $this->inner->nextId(); }
+                public function query(array $criteria): array { return $this->inner->query($criteria); }
+            }
+            PHP);
         $package = \dirname(__DIR__, 2);
         file_put_contents($this->root . '/vendor/autoload.php', "<?php\n\$loader = require "
             . var_export($package . '/vendor/autoload.php', true) . ";\n"
@@ -366,22 +423,64 @@ final class ImplementHandsAnOperationWhatItWorksThroughTest extends TestCase
             . "    require_once __DIR__ . '/../src/DataCompat/AtomicRepository.php';\n"
             . "}\n\nreturn \$loader;\n");
 
-        $atomicOp = $this->operation(
-            "use App\\Plugins\\Bodega\\Entities\\Caja;\nuse Milpa\\Data\\AtomicRepository;\n",
-            'AtomicRepository $cajas',
-            "\$cajas->save(new Caja(null, \$this->etiqueta));\n\n        return ['ok' => true];",
-        );
-        file_put_contents($this->operationFile(), $atomicOp);
-
-        // 1. Wired via BY_ENTITY -> probe succeeds cleanly.
+        // 1. B2: Plain InMemoryRepository (does NOT implement local AtomicRepository) MUST fail closed!
         $this->plugin(self::BY_ENTITY);
+        $wrongImpl = (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Bodega\\Operations\\GuardarCaja');
+        self::assertFalse($wrongImpl['operation']['handed'] ?? null);
+        self::assertStringContainsString('does not implement Milpa\\Data\\AtomicRepository', (string) ($wrongImpl['operation']['unhanded'][0]['error'] ?? ''));
+        $implGuidance = ConstructionProbe::unhanded(
+            $this->root . '/src/Plugins/Bodega',
+            'Bodega',
+            'GuardarCaja',
+            'App\\Plugins\\Bodega\\Operations\\GuardarCaja',
+            'bodega:guardar',
+            $wrongImpl['operation']['unhanded'],
+        );
+        self::assertStringContainsString('Register a repository implementing «Milpa\\Data\\AtomicRepository»', $implGuidance);
+
+        // 2. Wired via BY_ENTITY with an actually-implementing AtomicMemoryStore -> probe succeeds cleanly.
+        $this->plugin(self::BY_ENTITY, '\\App\\DataCompat\\AtomicMemoryStore');
         $wired = (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Bodega\\Operations\\GuardarCaja');
         self::assertSame('bodega:guardar', $wired['operation']['name'] ?? null);
         self::assertTrue($wired['operation']['handed'] ?? null);
         self::assertSame([], $wired['operation']['unhanded'] ?? null);
 
-        // 2. Unwired (BY_CLASS) -> probe fails and ConstructionProbe::unhanded() guides entity resolver, NOT registerService.
-        $this->plugin(self::BY_CLASS);
+        // 3. B1: Single-entity resolver (BY_ENTITY) + two repository params of DIFFERENT types MUST fail closed!
+        $entitiesDir = $this->root . '/src/Plugins/Bodega/Entities/';
+        file_put_contents($entitiesDir . 'Estante.php', str_replace('class Caja', 'class Estante', (string) file_get_contents($entitiesDir . 'Caja.php')));
+        $twoRepoOp = $this->operation(
+            "use App\\Plugins\\Bodega\\Entities\\Caja;\nuse Milpa\\Data\\AtomicRepository;\nuse Milpa\\Data\\RepositoryInterface;\n",
+            'RepositoryInterface $cajas, AtomicRepository $estantes',
+            "\$cajas->save(new Caja(null, \$this->etiqueta));\n\n        return ['ok' => true, 'e' => \\count(\$estantes->all())];",
+        );
+        file_put_contents($this->operationFile(), $twoRepoOp);
+        $b1Probe = (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Bodega\\Operations\\GuardarCaja');
+        self::assertFalse($b1Probe['operation']['handed'] ?? null);
+        self::assertSame('Milpa\\Data\\AtomicRepository', $b1Probe['operation']['unhanded'][0]['type'] ?? null);
+        self::assertSame('estantes', $b1Probe['operation']['unhanded'][0]['parameter'] ?? null);
+        self::assertStringContainsString('multiple repository parameters', (string) ($b1Probe['operation']['unhanded'][0]['error'] ?? ''));
+        $b1Guidance = ConstructionProbe::unhanded(
+            $this->root . '/src/Plugins/Bodega',
+            'Bodega',
+            'GuardarCaja',
+            'App\\Plugins\\Bodega\\Operations\\GuardarCaja',
+            'bodega:guardar',
+            $b1Probe['operation']['unhanded'],
+        );
+        self::assertStringContainsString('fn (string $type, string $name): object', $b1Guidance);
+        self::assertStringContainsString("'cajas' => \\App\\Plugins\\Bodega\\Entities\\Caja::class . 'Repository'", $b1Guidance);
+        self::assertStringContainsString("'estantes' => \\App\\Plugins\\Bodega\\Entities\\Estante::class . 'Repository'", $b1Guidance);
+
+        // And with BY_NAME + AtomicMemoryStore for both entities, the same two-repo operation passes cleanly!
+        $this->withAnotherEntity('\\App\\DataCompat\\AtomicMemoryStore');
+        $b1Fixed = (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Bodega\\Operations\\GuardarCaja');
+        self::assertTrue($b1Fixed['operation']['handed'] ?? null);
+        self::assertSame([], $b1Fixed['operation']['unhanded'] ?? null);
+
+        // 4. Unwired (BY_CLASS) -> probe fails and ConstructionProbe::unhanded() guides entity resolver, NOT registerService.
+        unlink($entitiesDir . 'Estante.php');
+        file_put_contents($this->operationFile(), $atomicOp);
+        $this->plugin(self::BY_CLASS, '\\App\\DataCompat\\AtomicMemoryStore');
         $unwired = (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Bodega\\Operations\\GuardarCaja');
         self::assertFalse($unwired['operation']['handed'] ?? null);
         self::assertSame('Milpa\\Data\\AtomicRepository', $unwired['operation']['unhanded'][0]['type'] ?? null);
@@ -399,19 +498,18 @@ final class ImplementHandsAnOperationWhatItWorksThroughTest extends TestCase
         self::assertStringContainsString('edit plugin=Bodega class=Bodega', $guidance);
         self::assertStringNotContainsString('registerService(\\Milpa\\Data\\AtomicRepository::class', $guidance);
 
-        // 3. Unregistered non-entity service beside AtomicRepository STILL fails and gets registerService guidance.
+        // 5. Unregistered non-entity service beside AtomicRepository STILL fails and gets registerService guidance.
         $mixedOp = $this->operation(
             "use App\\Plugins\\Bodega\\Services\\Etiquetas;\nuse Milpa\\Data\\AtomicRepository;\n",
             'AtomicRepository $cajas, Etiquetas $etiquetas',
             "return ['ok' => true, 'e' => \$etiquetas->limpia(\$this->etiqueta)];",
         );
         file_put_contents($this->operationFile(), $mixedOp);
-        $this->plugin(self::BY_ENTITY);
+        $this->plugin(self::BY_ENTITY, '\\App\\DataCompat\\AtomicMemoryStore');
         $mixedProbe = (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Bodega\\Operations\\GuardarCaja');
         self::assertFalse($mixedProbe['operation']['handed'] ?? null);
         self::assertCount(1, $mixedProbe['operation']['unhanded'] ?? []);
         self::assertSame('App\\Plugins\\Bodega\\Services\\Etiquetas', $mixedProbe['operation']['unhanded'][0]['type'] ?? null);
-
         $mixedGuidance = ConstructionProbe::unhanded(
             $this->root . '/src/Plugins/Bodega',
             'Bodega',
@@ -422,8 +520,22 @@ final class ImplementHandsAnOperationWhatItWorksThroughTest extends TestCase
         );
         self::assertStringContainsString('registerService(\\App\\Plugins\\Bodega\\Services\\Etiquetas::class', $mixedGuidance);
 
-        // 4. Multi-entity entry: renamed AtomicRepository parameter is guided by name; legacy entry without AtomicRepository is told to update resolver.
-        $this->withAnotherEntity();
+        // 6. Nit 2: Multi-entity legacy single-entity entry already naming Caja prints Caja (not <Entity>),
+        // and outdated named entry prints the exact updated named replacement snippet.
+        $this->withAnotherEntity('\\App\\DataCompat\\AtomicMemoryStore');
+        $this->plugin("fn (string \$type): object => \$type === \\Milpa\\Data\\RepositoryInterface::class ? \$this->container->get(\\App\\Plugins\\Bodega\\Entities\\Caja::class . 'Repository') : \$this->container->get(\$type)");
+        $legacySingleInMulti = ConstructionProbe::unhanded(
+            $this->root . '/src/Plugins/Bodega',
+            'Bodega',
+            'GuardarCaja',
+            'App\\Plugins\\Bodega\\Operations\\GuardarCaja',
+            'bodega:guardar',
+            [['type' => 'Milpa\\Data\\AtomicRepository', 'error' => 'not registered']],
+        );
+        self::assertStringContainsString("\\App\\Plugins\\Bodega\\Entities\\Caja::class . 'Repository'", $legacySingleInMulti);
+        self::assertStringNotContainsString('<Entity>', $legacySingleInMulti);
+
+        $this->withAnotherEntity('\\App\\DataCompat\\AtomicMemoryStore');
         $renamedWay = ConstructionProbe::unhanded(
             $this->root . '/src/Plugins/Bodega',
             'Bodega',
@@ -445,6 +557,7 @@ final class ImplementHandsAnOperationWhatItWorksThroughTest extends TestCase
             [['type' => 'Milpa\\Data\\AtomicRepository', 'error' => 'not registered', 'parameter' => 'cajas']],
         );
         self::assertStringContainsString("resolve 'Milpa\\\\Data\\\\AtomicRepository' alongside", $legacyWay);
+        self::assertStringContainsString('DeclaredOperation::from(\\App\\Plugins\\Bodega\\Operations\\GuardarCaja::class, fn (string $type, string $name): object =>', $legacyWay);
         self::assertStringNotContainsString('registerService(\\Milpa\\Data\\AtomicRepository::class', $legacyWay);
     }
 
@@ -481,14 +594,14 @@ final class ImplementHandsAnOperationWhatItWorksThroughTest extends TestCase
     }
 
     /** A second entity, Estante, and a plugin that hands both by name. */
-    private function withAnotherEntity(): void
+    private function withAnotherEntity(string $repoClass = '\\Milpa\\Data\\InMemoryRepository'): void
     {
         $entities = $this->root . '/src/Plugins/Bodega/Entities/';
         file_put_contents($entities . 'Estante.php', str_replace('class Caja', 'class Estante', (string) file_get_contents($entities . 'Caja.php')));
-        $this->plugin(self::BY_NAME);
+        $this->plugin(self::BY_NAME, $repoClass);
         $plugin = $this->root . '/src/Plugins/Bodega/Bodega.php';
         $caja = "        \$this->container->registerService(\n            \\App\\Plugins\\Bodega\\Entities\\Caja::class . 'Repository',\n"
-            . "            new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Bodega\\Entities\\Caja::class),\n        );\n";
+            . "            new {$repoClass}(\\App\\Plugins\\Bodega\\Entities\\Caja::class),\n        );\n";
         file_put_contents($plugin, str_replace($caja, $caja . str_replace('Caja', 'Estante', $caja), (string) file_get_contents($plugin), $added));
         self::assertSame(1, $added);
     }
@@ -535,7 +648,7 @@ final class ImplementHandsAnOperationWhatItWorksThroughTest extends TestCase
     }
 
     /** The Bodega plugin: it registers the repository of Caja, and lists the operation with `$resolver`. */
-    private function plugin(string $resolver): void
+    private function plugin(string $resolver, string $repoClass = '\\Milpa\\Data\\InMemoryRepository'): void
     {
         file_put_contents($this->root . '/src/Plugins/Bodega/Bodega.php', <<<PHP
             <?php
@@ -559,7 +672,7 @@ final class ImplementHandsAnOperationWhatItWorksThroughTest extends TestCase
                 {
                     \$this->container->registerService(
                         \\App\\Plugins\\Bodega\\Entities\\Caja::class . 'Repository',
-                        new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Bodega\\Entities\\Caja::class),
+                        new {$repoClass}(\\App\\Plugins\\Bodega\\Entities\\Caja::class),
                     );
                 }
 

@@ -115,14 +115,8 @@ final class TestGenerator implements GeneratorInterface
             );
         }
 
-        if ($target === $plugin) {
-            $pluginJudge = $this->judgeOfAPlugin($context, $plugin, $judge, $target);
-            if ($pluginJudge !== null) {
-                return new GenerationResult(
-                    files: [new PlannedFile($path, $pluginJudge['contents'])],
-                    guidance: $pluginJudge['guidance'],
-                );
-            }
+        if ($target === $plugin && ($pluginJudge = $this->judgeOfAPlugin($context, $plugin, $judge, $target)) !== null) {
+            return new GenerationResult(files: [new PlannedFile($path, $pluginJudge['contents'])], guidance: $pluginJudge['guidance']);
         }
 
         $contents = <<<PHP
@@ -192,10 +186,11 @@ PHP;
         $pluginFile = $dir . '/' . $context->plugin . '.php';
         $handed = is_file($pluginFile) ? OperationGenerator::entitiesHandedTo((string) file_get_contents($pluginFile), $target) : [];
         if (preg_match('/function run\((.*?)\)\s*:/s', $source, $run) === 1) {
+            $aliases = self::useAliases($source);
             preg_match_all($parameter, $run[1], $takes, PREG_SET_ORDER);
             foreach ($takes as $taken) {
                 $entity = $handed[$taken[2]] ?? ($repositories === [] ? $handed[''] ?? null : null);
-                $repoType = self::repositoryType($taken[1]);
+                $repoType = self::repositoryType($taken[1], $aliases);
                 if ($entity !== null && $repoType !== null) {
                     $repositories[$taken[2]] = $entity;
                     $repositoryTypes[$taken[2]] = $repoType;
@@ -206,20 +201,36 @@ PHP;
             }
         }
 
-        return [
-            'fqcn' => $namespace[1] . '\\' . $target,
-            'input' => $input,
-            'optional' => $optional,
-            'hands' => $hands,
-            'repositories' => $repositories,
-            'repositoryTypes' => $repositoryTypes,
-        ];
+        return ['fqcn' => $namespace[1] . '\\' . $target, 'input' => $input, 'optional' => $optional, 'hands' => $hands, 'repositories' => $repositories, 'repositoryTypes' => $repositoryTypes];
     }
 
-    /** Resolves a supported repository parameter type hint to its canonical FQCN, or null. */
-    private static function repositoryType(string $type): ?string
+    /** @return array<string, string> */
+    private static function useAliases(string $source): array
     {
-        return self::REPOSITORY_TYPES[strtolower(ltrim($type, '?\\'))] ?? null;
+        $aliases = [];
+        preg_match_all('/^\s*use\s+([A-Za-z_\\\\][A-Za-z0-9_\\\\]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*;/m', GeneratorSupport::withoutComments($source), $imports, \PREG_SET_ORDER);
+        foreach ($imports as $import) {
+            $fqcn = ltrim($import[1], '\\');
+            $aliases[strtolower(($import[2] ?? '') !== '' ? $import[2] : self::shortName($fqcn))] = $fqcn;
+        }
+
+        return $aliases;
+    }
+
+    /**
+     * Resolves a supported repository parameter type hint (short, aliased, qualified, or FQCN) to its canonical FQCN.
+     *
+     * @param array<string, string> $aliases
+     */
+    private static function repositoryType(string $type, array $aliases): ?string
+    {
+        $bare = ltrim($type, '?');
+        $parts = explode('\\', ltrim($bare, '\\'), 2);
+        $resolved = !str_starts_with($bare, '\\') && isset($aliases[$head = strtolower($parts[0])])
+            ? $aliases[$head] . (isset($parts[1]) ? '\\' . $parts[1] : '')
+            : ltrim($bare, '\\');
+
+        return self::REPOSITORY_TYPES[strtolower($resolved)] ?? null;
     }
 
     /** The name of a class without its namespace. */
@@ -343,12 +354,11 @@ PHP;
 
         $uses = self::imports([
             'Milpa\\Data\\InMemoryRepository',
-            'Milpa\\Data\\RepositoryInterface',
             'PHPUnit\\Framework\\TestCase',
             ...array_map(static fn (string $e): string => "{$appNamespace}\\Plugins\\{$plugin}\\Entities\\{$e}", $entities),
         ]);
         $propsBlock = implode("\n\n", array_map(
-            static fn (string $e): string => "    /** @var RepositoryInterface<{$e}> */\n    private RepositoryInterface \$" . lcfirst($e) . 's;',
+            static fn (string $e): string => "    /** @var InMemoryRepository<{$e}> */\n    private InMemoryRepository \$" . lcfirst($e) . 's;',
             $entities,
         ));
         $setupBlock = implode("\n", array_map(
@@ -470,23 +480,16 @@ PHP;
     private function hasTestingPackage(string $root): bool
     {
         $root = rtrim($root, '/');
-        $installed = $root . '/vendor/composer/installed.json';
-        $packages = is_file($installed) ? (json_decode((string) file_get_contents($installed), true)['packages'] ?? []) : [];
-        if (is_array($packages) && in_array('milpa/testing', array_column($packages, 'name'), true)) {
-            return true;
-        }
-        $composer = $root . '/composer.json';
-        $manifest = is_file($composer) ? json_decode((string) file_get_contents($composer), true) : null;
-        return (is_array($manifest['require'] ?? null) && array_key_exists('milpa/testing', $manifest['require']))
+        $packages = is_file($installed = $root . '/vendor/composer/installed.json') ? (json_decode((string) file_get_contents($installed), true)['packages'] ?? []) : [];
+        $manifest = is_file($composer = $root . '/composer.json') ? json_decode((string) file_get_contents($composer), true) : null;
+
+        return (is_array($packages) && in_array('milpa/testing', array_column($packages, 'name'), true))
+            || (is_array($manifest['require'] ?? null) && array_key_exists('milpa/testing', $manifest['require']))
             || (is_array($manifest['require-dev'] ?? null) && array_key_exists('milpa/testing', $manifest['require-dev']));
     }
 
     /**
      * Splits `$name` into the judge class and the production class it judges.
-     *
-     * `TareaService` and `TareaServiceTest` both yield judge `TareaServiceTest` / target
-     * `TareaService`. A bare `Test` is a target named Test — stripping it would collapse the
-     * remainder to empty.
      *
      * @return array{0: string, 1: string}
      */
@@ -497,31 +500,21 @@ PHP;
         return [$target . 'Test', $target];
     }
 
-    /**
-     * Names the real target. When that class is not on disk yet, the next step is to create it
-     * (or implement judge and target together) — never "fill the judge, then land the body".
-     */
+    /** Names the real target so missing targets never teach a circular implement loop. */
     private function guidance(GenerationContext $context, string $judge, string $target): string
     {
-        if ($this->targetExists($context, $target)) {
-            return "This judge (class {$judge}) will run when {$target} lands. Fill it with `implement` declaring what {$target} must do.";
-        }
-
-        return "No {$target} exists yet in plugin {$context->plugin}. Create the target first, or implement the judge (class {$judge}) and {$target} together.";
+        return $this->targetExists($context, $target)
+            ? "This judge (class {$judge}) will run when {$target} lands. Fill it with `implement` declaring what {$target} must do."
+            : "No {$target} exists yet in plugin {$context->plugin}. Create the target first, or implement the judge (class {$judge}) and {$target} together.";
     }
 
     /** True when `$target.php` already lives under `src/Plugins/<plugin>/`. */
     private function targetExists(GenerationContext $context, string $target): bool
     {
-        $tree = $context->root . '/src/Plugins/' . $context->plugin;
-        if (!is_dir($tree)) {
+        if (!is_dir($tree = $context->root . '/src/Plugins/' . $context->plugin)) {
             return false;
         }
-
-        $iterator = new \RecursiveIteratorIterator(
-            new \RecursiveDirectoryIterator($tree, \FilesystemIterator::SKIP_DOTS),
-        );
-        foreach ($iterator as $entry) {
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($tree, \FilesystemIterator::SKIP_DOTS)) as $entry) {
             if ($entry instanceof \SplFileInfo && $entry->getFilename() === $target . '.php') {
                 return true;
             }

@@ -88,7 +88,7 @@ PHP);
 
         self::assertTrue($sameTwo['ok'], (string) ($sameTwo['error'] ?? ''));
         self::assertStringContainsString(
-            '; behavior unverified — MyPluginTest still has 2 pre-existing failure(s) unchanged from pre-edit baseline; '
+            '; behavior unverified — MyPluginTest still has 2 pre-existing failure(s) remaining from pre-edit baseline; '
             . 'plugin wiring landed after static analysis and construction passed so dependent classes can be updated — '
             . 'make MyPluginTest green with `test` before promoting',
             (string) $sameTwo['verified'],
@@ -104,7 +104,7 @@ PHP);
         ]);
 
         self::assertTrue($oneLeft['ok'], (string) ($oneLeft['error'] ?? ''));
-        self::assertStringContainsString('MyPluginTest still has 1 pre-existing failure(s) unchanged from pre-edit baseline', (string) $oneLeft['verified']);
+        self::assertStringContainsString('MyPluginTest still has 1 pre-existing failure(s) remaining from pre-edit baseline', (string) $oneLeft['verified']);
         self::assertStringContainsString("return 'v3';", (string) file_get_contents($this->pluginFile()));
 
         // Fixing the last failure lands on the normal green path.
@@ -245,6 +245,177 @@ PHP);
         self::assertSame('behavior', $refused['diagnostic']['phase'] ?? null);
         self::assertSame(1, $refused['diagnostic']['result']['errors'] ?? null);
         self::assertTrue($refused['diagnostic']['rolled_back'] ?? false);
+        self::assertSame($before, (string) file_get_contents($this->pluginFile()));
+    }
+
+    public function testPluginEntryAllowsDeEscalatingErrorToFailureOnExactSameTest(): void
+    {
+        // Pre-edit: testFeatureA throws RuntimeException (Error), testFeatureB passes.
+        $throwing = str_replace(
+            'return false;',
+            "throw new \\RuntimeException('missing binding');",
+            $this->pluginSource('v1', false, true),
+        );
+        file_put_contents($this->pluginFile(), $throwing);
+        $this->writePluginTest(<<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace App\Tests\Plugins\MyPlugin;
+
+use App\Plugins\MyPlugin\MyPlugin;
+use PHPUnit\Framework\TestCase;
+
+final class MyPluginTest extends TestCase
+{
+    public function testFeatureA(): void
+    {
+        self::assertTrue((new MyPlugin())->featureA());
+    }
+
+    public function testFeatureB(): void
+    {
+        self::assertTrue((new MyPlugin())->featureB());
+    }
+}
+PHP);
+
+        // Post-edit: testFeatureA stops throwing (Error -> Failure on same test); testFeatureB still passes.
+        $landed = $this->handlerWithPhpUnit()->handle([
+            'plugin' => 'MyPlugin',
+            'class' => 'MyPlugin',
+            'content' => $this->pluginSource('v2', false, true),
+        ]);
+
+        self::assertTrue($landed['ok'], (string) ($landed['error'] ?? ''));
+        self::assertStringContainsString('still has 1 pre-existing failure(s) remaining from pre-edit baseline', (string) $landed['verified']);
+        self::assertStringContainsString("return 'v2';", (string) file_get_contents($this->pluginFile()));
+    }
+
+    public function testPluginEntryPartsModeStartAndFinishLandsWithBaselineAndCleansStaging(): void
+    {
+        $this->writePluginTest(<<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace App\Tests\Plugins\MyPlugin;
+
+use App\Plugins\MyPlugin\MyPlugin;
+use PHPUnit\Framework\TestCase;
+
+final class MyPluginTest extends TestCase
+{
+    public function testStableCheck(): void
+    {
+        self::assertTrue((new MyPlugin())->stable());
+    }
+
+    public function testFeatureA(): void
+    {
+        self::assertTrue((new MyPlugin())->featureA());
+    }
+}
+PHP);
+
+        $handler = $this->handlerWithPhpUnit();
+        $next = $this->pluginSource('v2-parts', false, false);
+        $start = $handler->handle(['plugin' => 'MyPlugin', 'class' => 'MyPlugin', 'mode' => 'start', 'content' => $next]);
+        self::assertTrue($start['ok'], (string) ($start['error'] ?? ''));
+        $staging = $this->pluginFile() . ImplementHandler::STAGING_SUFFIX;
+        self::assertFileExists($staging);
+
+        $finished = $handler->handle(['plugin' => 'MyPlugin', 'class' => 'MyPlugin', 'mode' => 'finish']);
+        self::assertTrue($finished['ok'], (string) ($finished['error'] ?? ''));
+        self::assertSame('consumed', $finished['staging_cleanup']['action'] ?? null);
+        self::assertTrue($finished['staging_cleanup']['deleted'] ?? false);
+        self::assertFileDoesNotExist($staging);
+        self::assertStringContainsString('still has 1 pre-existing failure(s) remaining from pre-edit baseline', (string) $finished['verified']);
+        self::assertStringContainsString("return 'v2-parts';", (string) file_get_contents($this->pluginFile()));
+    }
+
+    public function testPluginEntryRefusesWhenTestFileMutatesMidRun(): void
+    {
+        $this->writePluginTest(<<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace App\Tests\Plugins\MyPlugin;
+
+use PHPUnit\Framework\TestCase;
+
+final class MyPluginTest extends TestCase
+{
+    public function testA(): void { self::assertTrue(false); }
+}
+PHP);
+        $before = (string) file_get_contents($this->pluginFile());
+        $counter = $this->root . '/mutate-count.txt';
+        $testPath = $this->root . '/tests/Plugins/MyPlugin/MyPluginTest.php';
+        $runner = $this->root . '/mutating-runner.sh';
+        file_put_contents($runner, <<<SH
+#!/bin/sh
+if [ ! -f {$counter} ]; then
+    echo 1 > {$counter}
+else
+    printf "\n// mutated mid-run\n" >> {$testPath}
+fi
+printf "There was 1 failure:\n\n1) MyPluginTest::testA\nFailed\n\nFAILURES!\nTests: 1, Assertions: 1, Failures: 1.\n"
+exit 1
+SH);
+        chmod($runner, 0o755);
+
+        $res = (new ImplementHandler(new RootResolver($this->root), behaviorRunner: $runner))->handle([
+            'plugin' => 'MyPlugin',
+            'class' => 'MyPlugin',
+            'content' => $this->pluginSource('v2', false, false),
+        ]);
+
+        self::assertFalse($res['ok'], 'mid-run mutation of the test selector must fail closed');
+        self::assertSame($before, (string) file_get_contents($this->pluginFile()));
+    }
+
+    public function testPluginEntryRefusesEmbeddedNumberedHeaderInFailureBodyWithRealPhpUnit(): void
+    {
+        $this->writePlugin('v1', false, true);
+        $this->writePluginTest(<<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace App\Tests\Plugins\MyPlugin;
+
+use App\Plugins\MyPlugin\MyPlugin;
+use PHPUnit\Framework\TestCase;
+
+final class MyPluginTest extends TestCase
+{
+    public function testFeatureA(): void
+    {
+        if (!(new MyPlugin())->featureA()) {
+            self::fail("mismatch\n2) Fake\\Class::method");
+        }
+        self::assertTrue(true);
+    }
+
+    public function testFeatureB(): void
+    {
+        self::assertTrue((new MyPlugin())->featureB());
+    }
+}
+PHP);
+
+        $before = (string) file_get_contents($this->pluginFile());
+        // Post-edit breaks testFeatureB too while testFeatureA's body carries "2) Fake\Class::method".
+        $refused = $this->handlerWithPhpUnit()->handle([
+            'plugin' => 'MyPlugin',
+            'class' => 'MyPlugin',
+            'content' => $this->pluginSource('v2', false, false),
+        ]);
+
+        self::assertFalse($refused['ok'], 'embedded numbered header inside failure body must fail closed');
         self::assertSame($before, (string) file_get_contents($this->pluginFile()));
     }
 
@@ -474,6 +645,91 @@ SH);
             $hash,
         );
         self::assertFalse($validPre->allowsNonRegressing($addedWarning));
+
+        // Blocker 1: Embedded numbered header inside failure #1's body (with or without blank line) fails closed.
+        $preTwo = PluginBehaviorBaseline::parse(
+            1,
+            "There were 2 failures:\n\n1) MyPluginTest::testA\nFailed A\n\n2) MyPluginTest::testB\nFailed B\n\nFAILURES!\nTests: 3, Assertions: 3, Failures: 2.\n",
+            $hash,
+        );
+        self::assertTrue($preTwo->parseable);
+
+        $embeddedNoBlank = PluginBehaviorBaseline::parse(
+            1,
+            "There were 2 failures:\n\n1) MyPluginTest::testA\nExpected diff line\n2) MyPluginTest::testB\n/path/MyPluginTest.php:10\n\n2) MyPluginTest::testNewBroken\nFailed new\n\nFAILURES!\nTests: 3, Assertions: 3, Failures: 2.\n",
+            $hash,
+        );
+        self::assertFalse($embeddedNoBlank->parseable, 'embedded numbered header without preceding blank line must fail closed');
+        self::assertFalse($preTwo->allowsNonRegressing($embeddedNoBlank));
+
+        $embeddedWithBlank = PluginBehaviorBaseline::parse(
+            1,
+            "There were 2 failures:\n\n1) MyPluginTest::testA\nExpected diff line\n\n2) MyPluginTest::testB\n/path/MyPluginTest.php:10\n\n2) MyPluginTest::testNewBroken\nFailed new\n\nFAILURES!\nTests: 3, Assertions: 3, Failures: 2.\n",
+            $hash,
+        );
+        self::assertFalse($embeddedWithBlank->parseable, 'embedded numbered header causing out-of-sequence real header #2 must fail closed');
+        self::assertFalse($preTwo->allowsNonRegressing($embeddedWithBlank));
+
+        // Blocker 2a: PHPUnit Warnings vs Warnings exact-key separation (must not collide).
+        $prePhpunitWarn = PluginBehaviorBaseline::parse(
+            1,
+            "There was 1 failure:\n\n1) MyPluginTest::testA\nFailed\n\nFAILURES!\nTests: 2, Assertions: 2, Failures: 1, PHPUnit Warnings: 1.\n",
+            $hash,
+        );
+        $postAddedRealWarnings = PluginBehaviorBaseline::parse(
+            1,
+            "There was 1 failure:\n\n1) MyPluginTest::testA\nFailed\n\nFAILURES!\nTests: 2, Assertions: 2, Failures: 1, PHPUnit Warnings: 1, Warnings: 5.\n",
+            $hash,
+        );
+        self::assertTrue($prePhpunitWarn->parseable);
+        self::assertTrue($postAddedRealWarnings->parseable);
+        self::assertSame(1, $prePhpunitWarn->issues['PHPUnit Warnings']);
+        self::assertSame(0, $prePhpunitWarn->issues['Warnings']);
+        self::assertSame(5, $postAddedRealWarnings->issues['Warnings']);
+        self::assertFalse($prePhpunitWarn->allowsNonRegressing($postAddedRealWarnings));
+
+        // Blocker 2b: Spoofed Tests/Warnings inside failure body cannot mask real dropped count or real warning.
+        $preClean = PluginBehaviorBaseline::parse(
+            1,
+            "There was 1 failure:\n\n1) MyPluginTest::testA\nFailed\n\nFAILURES!\nTests: 3, Assertions: 3, Failures: 1.\n",
+            $hash,
+        );
+        $postSpoofedDrop = PluginBehaviorBaseline::parse(
+            1,
+            "There was 1 failure:\n\n1) MyPluginTest::testA\nMessage quoting:\nTests: 99, Assertions: 99, Warnings: 10.\n\nFAILURES!\nTests: 2, Assertions: 2, Failures: 1.\n",
+            $hash,
+        );
+        self::assertTrue($postSpoofedDrop->parseable);
+        self::assertSame(2, $postSpoofedDrop->tests);
+        self::assertFalse($preClean->allowsNonRegressing($postSpoofedDrop));
+
+        $postSpoofedRealWarn = PluginBehaviorBaseline::parse(
+            1,
+            "There was 1 failure:\n\n1) MyPluginTest::testA\nMessage quoting:\nTests: 99, Assertions: 99, Warnings: 10.\n\nFAILURES!\nTests: 3, Assertions: 3, Failures: 1, Warnings: 1.\n",
+            $hash,
+        );
+        self::assertSame(1, $postSpoofedRealWarn->issues['Warnings']);
+        self::assertFalse($preClean->allowsNonRegressing($postSpoofedRealWarn));
+
+        // Blocker 2c: Newly introduced Deprecations or Notices fail closed.
+        foreach (['Deprecations: 1', 'PHPUnit Deprecations: 1', 'Notices: 1'] as $extra) {
+            $postExtra = PluginBehaviorBaseline::parse(
+                1,
+                "There was 1 failure:\n\n1) MyPluginTest::testA\nFailed\n\nFAILURES!\nTests: 3, Assertions: 3, Failures: 1, {$extra}.\n",
+                $hash,
+            );
+            self::assertTrue($postExtra->parseable);
+            self::assertFalse($preClean->allowsNonRegressing($postExtra), "newly introduced {$extra} must be refused");
+        }
+
+        // Trailing baseline-ignored notice after the final summary is accepted cleanly.
+        $withIgnoredBaseline = PluginBehaviorBaseline::parse(
+            1,
+            "There was 1 failure:\n\n1) MyPluginTest::testA\nFailed\n\nFAILURES!\nTests: 3, Assertions: 3, Failures: 1.\n\n2 issues were ignored by baseline.\n",
+            $hash,
+        );
+        self::assertTrue($withIgnoredBaseline->parseable);
+        self::assertTrue($preClean->allowsNonRegressing($withIgnoredBaseline));
     }
 
     private function pluginFile(): string
@@ -544,6 +800,9 @@ PHP;
     private function handlerWithPhpUnit(): ImplementHandler
     {
         $phpunit = \dirname(__DIR__, 2) . '/vendor/bin/phpunit';
+        if (!is_file($phpunit)) {
+            $phpunit = \dirname(__DIR__, 3) . '/../vendor/bin/phpunit';
+        }
         $runner = $this->root . '/judge.sh';
         file_put_contents(
             $runner,

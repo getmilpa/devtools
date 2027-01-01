@@ -27,6 +27,7 @@ use Milpa\DevTools\Make\PluginSurgeon;
 use Milpa\DevTools\Make\StubLocator;
 use Milpa\DevTools\Make\StubRenderer;
 use Milpa\DevTools\Make\Support\GeneratorSupport;
+use Milpa\DevTools\Make\Support\OperationEntityInspector;
 use Milpa\DevTools\Make\Support\OperationInputs;
 use Milpa\DevTools\Support\ComposerAutoload;
 
@@ -372,7 +373,7 @@ final class OperationGenerator implements GeneratorInterface
                     "«{$token}» is not an entity of plugin «{$context->plugin}» — use <Entity> or <Plugin>/<Entity>",
                 );
             }
-            $realFile = self::canonicalEntityFile($context->root, $appDir, $targetPlugin, $entityName);
+            $realFile = OperationEntityInspector::canonicalEntityFile($context->root, $appDir, $targetPlugin, $entityName);
             if ($realFile === null) {
                 throw new \InvalidArgumentException(
                     "«{$entityName}» is not an entity of plugin «{$targetPlugin}» — scaffold it first: make entity {$targetPlugin} {$entityName}",
@@ -402,44 +403,6 @@ final class OperationGenerator implements GeneratorInterface
         }
 
         return array_values($named);
-    }
-
-    /**
-     * Resolves `<root>/<appDir>/Plugins/<plugin>/Entities/<entity>.php` canonically, rejecting symlinks that redirect
-     * or escape the plugin tree and rejecting non-entity classes (enums, value objects) that do not declare
-     * `EntityInterface`.
-     */
-    private static function canonicalEntityFile(string $root, string $appDir, string $plugin, string $entity): ?string
-    {
-        if (preg_match(self::IDENTIFIER, $plugin) !== 1 || preg_match(self::IDENTIFIER, $entity) !== 1) {
-            return null;
-        }
-        $pluginsRoot = realpath($root . '/' . $appDir . '/Plugins');
-        if ($pluginsRoot === false || !is_dir($pluginsRoot)) {
-            return null;
-        }
-        $pluginDir = realpath($pluginsRoot . '/' . $plugin);
-        if ($pluginDir === false || !is_dir($pluginDir) || $pluginDir !== $pluginsRoot . '/' . $plugin) {
-            return null;
-        }
-        $entitiesDir = realpath($pluginDir . '/Entities');
-        if ($entitiesDir === false || !is_dir($entitiesDir) || $entitiesDir !== $pluginDir . '/Entities') {
-            return null;
-        }
-        $candidate = $entitiesDir . '/' . $entity . '.php';
-        if (is_link($candidate) || !is_file($candidate)) {
-            return null;
-        }
-        $realFile = realpath($candidate);
-        if ($realFile === false || $realFile !== $candidate) {
-            return null;
-        }
-        $source = file_get_contents($realFile);
-        if ($source === false || !str_contains(GeneratorSupport::withoutComments($source), 'EntityInterface')) {
-            return null;
-        }
-
-        return $realFile;
     }
 
     /**
@@ -502,9 +465,11 @@ final class OperationGenerator implements GeneratorInterface
     {
         $found = [];
         foreach (glob(rtrim($pluginDir, '/') . '/Entities/*.php') ?: [] as $file) {
+            $name = basename($file, '.php');
+            $source = file_get_contents($file);
             // An entity says it is one; an enum or a value object that lives beside them is not counted.
-            if (str_contains((string) file_get_contents($file), 'EntityInterface')) {
-                $found[] = basename($file, '.php');
+            if ($source !== false && OperationEntityInspector::declaresEntityClass($source, $name)) {
+                $found[] = $name;
             }
         }
         sort($found);
@@ -775,7 +740,7 @@ final class OperationGenerator implements GeneratorInterface
      */
     private static function collaborators(array $repositories, ?string $needs, GenerationContext $context, string $appNamespace, string $appDir): string
     {
-        $seen = array_fill_keys($repositories, true);
+        $seen = ['this' => true] + array_fill_keys($repositories, true);
         $types = $repositories === [] ? [] : ['milpa\\data\\repositoryinterface' => true];
         $parameters = array_map(static fn (string $name): string => "RepositoryInterface \${$name}", $repositories);
         $trimmedNeeds = trim($needs ?? '');
@@ -787,7 +752,7 @@ final class OperationGenerator implements GeneratorInterface
         foreach (explode(',', $trimmedNeeds) as $rawToken) {
             $trimmed = trim($rawToken);
             $fqcn = str_starts_with($trimmed, '\\') ? substr($trimmed, 1) : $trimmed;
-            if ($trimmed === '' || preg_match(self::FQCN, $fqcn) !== 1 || \in_array(strtolower($fqcn), self::RESERVED_TYPES, true)) {
+            if ($trimmed === '' || preg_match(self::FQCN, $fqcn) !== 1 || \in_array(strtolower(self::shortName($fqcn)), self::RESERVED_TYPES, true)) {
                 throw new \InvalidArgumentException(
                     "«{$trimmed}» is not a valid class or interface name for needs — needs expects comma-separated fully-qualified PHP class/interface names (e.g. App\\Plugins\\...\\MyService), not name:Type; entity repositories belong in entity=<Entity> or entity=<Plugin>/<Entity>",
                 );
@@ -798,7 +763,7 @@ final class OperationGenerator implements GeneratorInterface
                 );
             }
             if (preg_match($entityPattern, $fqcn, $entityMatch) === 1
-                && self::canonicalEntityFile($context->root, $appDir, $entityMatch[1], $entityMatch[2]) !== null) {
+                && OperationEntityInspector::canonicalEntityFile($context->root, $appDir, $entityMatch[1], $entityMatch[2]) !== null) {
                 $suggested = $entityMatch[1] === $context->plugin ? $entityMatch[2] : "{$entityMatch[1]}/{$entityMatch[2]}";
 
                 throw new \InvalidArgumentException(

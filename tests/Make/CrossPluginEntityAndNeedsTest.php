@@ -237,19 +237,48 @@ final class CrossPluginEntityAndNeedsTest extends TestCase
         $this->make('BadCross', ['entity' => "{$this->otherPlugin}/MissingEntity"]);
     }
 
-    public function testEnumAndCommentOnlyFakeEntityInOtherPluginAreRefused(): void
+    public function testEnumStringLiteralAndHelperMapperClassInEntitiesAreRefused(): void
     {
         file_put_contents(
             "{$this->root}/src/Plugins/{$this->otherPlugin}/Entities/StatusEnum.php",
-            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\{$this->otherPlugin}\\Entities;\n\n// Not an EntityInterface\nenum StatusEnum: string\n{\n    case Active = 'active';\n}\n",
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\{$this->otherPlugin}\\Entities;\n\n// Not an EntityInterface\nenum StatusEnum: string\n{\n    case Note = 'EntityInterface';\n}\n",
+        );
+        file_put_contents(
+            "{$this->root}/src/Plugins/{$this->otherPlugin}/Entities/EntityMapper.php",
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\{$this->otherPlugin}\\Entities;\n\nuse Milpa\\Data\\EntityInterface;\n\nfinal class EntityMapper\n{\n    /** @return array<string, mixed> */\n    public function map(EntityInterface \$entity): array\n    {\n        return \$entity->toArray();\n    }\n}\n",
+        );
+        file_put_contents(
+            "{$this->root}/src/Plugins/{$this->otherPlugin}/Entities/BaseEntity.php",
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\{$this->otherPlugin}\\Entities;\n\nuse Milpa\\Data\\EntityInterface;\n\nabstract class BaseEntity implements EntityInterface {}\n",
         );
 
-        try {
-            $this->make('UseEnum', ['entity' => "{$this->otherPlugin}/StatusEnum"]);
-            self::fail('enum must be refused as an entity');
-        } catch (\InvalidArgumentException $e) {
-            self::assertStringContainsString("«StatusEnum» is not an entity of plugin «{$this->otherPlugin}»", $e->getMessage());
+        foreach (['StatusEnum', 'EntityMapper', 'BaseEntity'] as $nonEntity) {
+            try {
+                $this->make('UseNonEntity', ['entity' => "{$this->otherPlugin}/{$nonEntity}"]);
+                self::fail("{$nonEntity} must be refused as an entity");
+            } catch (\InvalidArgumentException $e) {
+                self::assertStringContainsString("«{$nonEntity}» is not an entity of plugin «{$this->otherPlugin}»", $e->getMessage());
+            }
         }
+
+        // EntityMapper uses EntityInterface as a parameter type without implementing it -> accepted in --needs.
+        $needsMapper = $this->make('UsesMapper', [
+            'operation' => 'enrollment:uses-mapper',
+            'needs' => "App\\Plugins\\{$this->otherPlugin}\\Entities\\EntityMapper",
+        ]);
+        self::assertStringContainsString(
+            "\\App\\Plugins\\{$this->otherPlugin}\\Entities\\EntityMapper \$entityMapper",
+            $needsMapper->files[0]->contents,
+        );
+        $this->assertPhpLints($needsMapper->files[0]->contents);
+
+        // Aliased and fully-qualified EntityInterface implementations ARE accepted as entities.
+        file_put_contents(
+            "{$this->root}/src/Plugins/{$this->otherPlugin}/Entities/AliasedEntity.php",
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\{$this->otherPlugin}\\Entities;\n\nuse Milpa\\Data\\EntityInterface as DomainEntity;\n\nfinal readonly class AliasedEntity implements DomainEntity {}\n",
+        );
+        $aliased = $this->make('UsesAliased', ['entity' => "{$this->otherPlugin}/AliasedEntity"]);
+        self::assertStringContainsString('RepositoryInterface $aliasedEntitys', $aliased->files[0]->contents);
     }
 
     public function testSymlinkEscapingPluginTreeIsRefusedFailClosed(): void
@@ -278,6 +307,48 @@ final class CrossPluginEntityAndNeedsTest extends TestCase
             self::fail('symlinked plugin directory must be refused');
         } catch (\InvalidArgumentException $e) {
             self::assertStringContainsString('«Escaped» is not an entity of plugin «LinkedPlugin»', $e->getMessage());
+        }
+
+        // Symlinked Plugins/ directory escaping root must be refused.
+        $rootWithLinkedPlugins = $this->outside . '/app-linked-plugins';
+        mkdir($rootWithLinkedPlugins . '/src', 0o775, true);
+        file_put_contents($rootWithLinkedPlugins . '/composer.json', (string) json_encode(['autoload' => ['psr-4' => ['App\\' => 'src/']]]));
+        $outsidePluginsDir = $this->outside . '/real-plugins';
+        mkdir($outsidePluginsDir . '/Other/Entities', 0o775, true);
+        copy($outsideEntity, $outsidePluginsDir . '/Other/Entities/Escaped.php');
+        symlink($outsidePluginsDir, $rootWithLinkedPlugins . '/src/Plugins');
+
+        try {
+            (new OperationGenerator())->generate(new GenerationContext(
+                'Home',
+                'EscapePluginsDir',
+                ['flavor' => 'runtime', 'entity' => 'Other/Escaped'],
+                $rootWithLinkedPlugins,
+            ));
+            self::fail('symlinked Plugins/ directory escaping root must be refused');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString('«Escaped» is not an entity of plugin «Other»', $e->getMessage());
+        }
+
+        // Symlinked src/ (<appDir>) escaping root must be refused.
+        $rootWithLinkedSrc = $this->outside . '/app-linked-src';
+        mkdir($rootWithLinkedSrc, 0o775, true);
+        file_put_contents($rootWithLinkedSrc . '/composer.json', (string) json_encode(['autoload' => ['psr-4' => ['App\\' => 'src/']]]));
+        $outsideSrcDir = $this->outside . '/real-src';
+        mkdir($outsideSrcDir . '/Plugins/Other/Entities', 0o775, true);
+        copy($outsideEntity, $outsideSrcDir . '/Plugins/Other/Entities/Escaped.php');
+        symlink($outsideSrcDir, $rootWithLinkedSrc . '/src');
+
+        try {
+            (new OperationGenerator())->generate(new GenerationContext(
+                'Home',
+                'EscapeSrcDir',
+                ['flavor' => 'runtime', 'entity' => 'Other/Escaped'],
+                $rootWithLinkedSrc,
+            ));
+            self::fail('symlinked src/ directory escaping root must be refused');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString('«Escaped» is not an entity of plugin «Other»', $e->getMessage());
         }
     }
 
@@ -315,6 +386,23 @@ final class CrossPluginEntityAndNeedsTest extends TestCase
         yield 'php scalar string' => ['string'];
         yield 'php scalar int' => ['int'];
         yield 'php pseudo mixed' => ['mixed'];
+        yield 'namespaced reserved string' => ['App\\Plugins\\Foo\\string'];
+        yield 'namespaced reserved mixed' => ['App\\Plugins\\Foo\\mixed'];
+        yield 'namespaced reserved self' => ['App\\Plugins\\Foo\\self'];
+        yield 'namespaced reserved void' => ['App\\Plugins\\Foo\\Void'];
+    }
+
+    public function testNeedsShortNameThisAvoidsFatalDollarThisParameter(): void
+    {
+        $result = $this->make('UsesThisClass', [
+            'operation' => 'enrollment:uses-this',
+            'needs' => 'App\\Foo\\This',
+        ]);
+        $op = $result->files[0]->contents;
+
+        self::assertStringContainsString('public function run(\\App\\Foo\\This $this2): array', $op);
+        self::assertStringNotContainsString('$this)', $op);
+        $this->assertPhpLints($op);
     }
 
     #[DataProvider('invalidNeedsTokens')]

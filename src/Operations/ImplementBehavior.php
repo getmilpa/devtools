@@ -89,13 +89,13 @@ final class ImplementBehavior
             return ', behavior (' . $judge . ' green)';
         }
         $verdict = implode("\n", $lines);
-        if ($baseline !== null && self::isPluginEntry($target) && \is_string($selector)) {
+        if ($baseline !== null && self::isPluginEntry($target) && \is_string($selector) && $selector === hash_file('sha256', $test)) {
             $post = PluginBehaviorBaseline::parse($exit, $verdict, $selector);
             if ($baseline->allowsNonRegressing($post)) {
                 $total = $post->totalUnsatisfied();
 
                 return '; behavior unverified — ' . $judge . ' still has ' . $total
-                    . ' pre-existing failure(s) unchanged from pre-edit baseline; plugin wiring landed after '
+                    . ' pre-existing failure(s) remaining from pre-edit baseline; plugin wiring landed after '
                     . 'static analysis and construction passed so dependent classes can be updated — make '
                     . $judge . ' green with `test` before promoting';
             }
@@ -141,6 +141,9 @@ final class ImplementBehavior
             return null;
         }
         exec($runner . ' ' . escapeshellarg($test) . ' 2>&1', $lines, $exit);
+        if ($selector !== hash_file('sha256', $test)) {
+            return null;
+        }
 
         return PluginBehaviorBaseline::parse($exit, implode("\n", $lines), $selector);
     }

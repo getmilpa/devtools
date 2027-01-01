@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.62.3](https://github.com/getmilpa/devtools/compare/v0.62.2...v0.62.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* accept non-ignorable PHPStan rule findings while rejecting engine and incomplete runs ([#278](https://github.com/getmilpa/devtools/issues/278)) ([7efa525](https://github.com/getmilpa/devtools/commit/7efa525f7f263918085f59bed8b7eac8f9cab98b))
+
 ## [0.62.2](https://github.com/getmilpa/devtools/compare/v0.62.1...v0.62.2) (2027-01-01)
 
 

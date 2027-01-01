@@ -780,4 +780,24 @@ final class ImplementHandsAnOperationWhatItWorksThroughTest extends TestCase
     {
         return (new ImplementHandler(new RootResolver($this->root)))->handle(['plugin' => 'Bodega', 'class' => 'GuardarCaja', 'content' => $content]);
     }
+
+    /** A direct `RepositoryInterface::class` registration in `boot()` cannot silently satisfy a `BY_CLASS` operation entry. */
+    public function testAnOperationCannotSilentlyLandThroughASharedRepositoryContainerRegistration(): void
+    {
+        $pluginFile = $this->root . '/src/Plugins/Bodega/Bodega.php';
+        $source = (string) file_get_contents($pluginFile);
+        file_put_contents($pluginFile, str_replace(
+            "new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Bodega\\Entities\\Caja::class),\n        );",
+            "new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Bodega\\Entities\\Caja::class),\n        );\n        \$this->container->registerService(\\Milpa\\Data\\RepositoryInterface::class, new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Bodega\\Entities\\Caja::class));",
+            $source,
+        ));
+        $before = (string) file_get_contents($this->operationFile());
+
+        $r = $this->implement($this->saves());
+
+        self::assertFalse($r['ok'], 'an operation must not silently pass via a shared RepositoryInterface container registration');
+        self::assertSame('container', $r['diagnostic']['phase'] ?? null);
+        self::assertSame(['Milpa\\Data\\RepositoryInterface'], $r['diagnostic']['result']['shared_repositories'] ?? null);
+        self::assertSame($before, (string) file_get_contents($this->operationFile()));
+    }
 }

@@ -765,4 +765,126 @@ final class ConstructionProbePluginRoutesTest extends TestCase
         self::assertSame([['parameter' => '$posts', 'type' => 'App\\Plugins\\Blog\\Services\\PostsInterface']], $probed['unresolvable'] ?? null);
         self::assertStringNotContainsString('routes_second_call_canary', (string) json_encode($probed));
     }
+
+    /** `pluginRefusal()` never emits `registerService` for `RepositoryInterface` or `AtomicRepository`. */
+    public function testPluginRefusalNeverSuggestsRegisteringSharedRepositoryInterfaces(): void
+    {
+        $reposOnly = ConstructionProbe::pluginRefusal('Panel', [[
+            'controller' => 'App\\Plugins\\Panel\\Controllers\\PanelController',
+            'routes' => ['GET /panel'],
+            'error' => 'controller construction failed',
+            'unresolvable' => [
+                ['parameter' => '$organizations', 'type' => 'Milpa\\Data\\RepositoryInterface'],
+                ['parameter' => '$athletes', 'type' => '\\Milpa\\Data\\AtomicRepository'],
+            ],
+        ]]);
+
+        self::assertStringNotContainsString('registerService(\\Milpa\\Data\\RepositoryInterface::class', $reposOnly);
+        self::assertStringNotContainsString('registerService(\\Milpa\\Data\\AtomicRepository::class', $reposOnly);
+        self::assertStringContainsString("Entity::class . 'Repository'", $reposOnly);
+        self::assertStringContainsString('ServiceRedefinitionException', $reposOnly);
+        self::assertStringContainsString('lazy closure factory', $reposOnly);
+        self::assertStringContainsString('Panel::boot() or the failing controller constructor', $reposOnly);
+
+        $mixed = ConstructionProbe::pluginRefusal('Panel', [[
+            'controller' => 'App\\Plugins\\Panel\\Controllers\\PanelController',
+            'routes' => ['GET /panel'],
+            'error' => 'controller construction failed',
+            'unresolvable' => [
+                ['parameter' => '$organizations', 'type' => 'Milpa\\Data\\RepositoryInterface'],
+                ['parameter' => '$container', 'type' => '\\Milpa\\Interfaces\\Di\\DIContainerInterface'],
+                ['parameter' => '$posts', 'type' => '\\App\\Plugins\\Blog\\Services\\PostsInterface'],
+            ],
+        ]]);
+        self::assertStringContainsString('Do not take the container:', $mixed);
+        self::assertStringContainsString('lazy closure factory', $mixed);
+        self::assertStringContainsString('registerService(\\App\\Plugins\\Blog\\Services\\PostsInterface::class,', $mixed);
+        self::assertStringNotContainsString('registerService(\\Milpa\\Data\\RepositoryInterface::class', $mixed);
+        self::assertStringNotContainsString('registerService(\\Milpa\\Interfaces\\Di\\DIContainerInterface::class', $mixed);
+    }
+
+    /** Editing or implementing a routed OR routeless plugin that registers `RepositoryInterface`/`AtomicRepository` fails closed. */
+    public function testPluginEditAndImplementRegisteringSharedRepositoryInterfaceAreRefusedFailClosed(): void
+    {
+        mkdir($this->root . '/src/Plugins/Blog/Entities', 0o775, true);
+        file_put_contents($this->root . '/src/Plugins/Blog/Entities/Post.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Blog\Entities;
+
+            use Milpa\Data\EntityInterface;
+
+            final readonly class Post implements EntityInterface
+            {
+                public function __construct(public int|string|null $id, public string $title) {}
+                public function id(): int|string|null { return $this->id; }
+                public function toArray(): array { return ['id' => $this->id, 'title' => $this->title]; }
+                public static function fromArray(array $row): static { return new self($row['id'] ?? null, (string) ($row['title'] ?? '')); }
+            }
+
+            PHP);
+
+        $beforeBlog = (string) file_get_contents($this->blogPluginFile());
+        foreach ([
+            'edit routed plugin with RepositoryInterface' => [
+                '$this->container->registerService(\\Milpa\\Data\\RepositoryInterface::class, new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Post::class));',
+                ['Milpa\\Data\\RepositoryInterface'],
+            ],
+            'edit routed plugin with lazy RepositoryInterface factory' => [
+                '$this->container->registerService(\\Milpa\\Data\\RepositoryInterface::class, static fn (): \\Milpa\\Data\\RepositoryInterface => new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Post::class));',
+                ['Milpa\\Data\\RepositoryInterface'],
+            ],
+            'edit routed plugin with AtomicRepository' => [
+                '$this->container->registerService(\'Milpa\\\\Data\\\\AtomicRepository\', new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Post::class));',
+                ['Milpa\\Data\\AtomicRepository'],
+            ],
+        ] as $case => [$line, $expectedShared]) {
+            $edited = (new EditHandler(new RootResolver($this->root)))->handle([
+                'plugin' => 'Blog',
+                'class' => 'Blog',
+                'edits' => [[
+                    'find' => self::REGISTER_POSTS,
+                    'replace' => self::REGISTER_POSTS . "\n        " . $line,
+                ]],
+            ]);
+            self::assertFalse($edited['ok'], "{$case} must be refused fail-closed");
+            self::assertSame('container', $edited['diagnostic']['phase'] ?? null, $case);
+            self::assertSame($expectedShared, $edited['diagnostic']['result']['shared_repositories'] ?? null, $case);
+            self::assertStringContainsString('lazy closure factory', (string) $edited['error'], $case);
+            self::assertStringNotContainsString('registerService(\\Milpa\\Data\\RepositoryInterface::class', (string) $edited['error'], $case);
+            self::assertSame($beforeBlog, (string) file_get_contents($this->blogPluginFile()), $case);
+        }
+
+        // `implement` on a routed plugin adding RepositoryInterface::class fails closed too.
+        $implemented = (new ImplementHandler(new RootResolver($this->root)))->handle([
+            'plugin' => 'Blog',
+            'class' => 'Blog',
+            'content' => str_replace(
+                self::REGISTER_POSTS,
+                self::REGISTER_POSTS . "\n        \$this->container->registerService(\\Milpa\\Data\\RepositoryInterface::class, new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Post::class));",
+                $beforeBlog,
+            ),
+        ]);
+        self::assertFalse($implemented['ok'], 'implement on plugin registering RepositoryInterface must fail closed');
+        self::assertSame(['Milpa\\Data\\RepositoryInterface'], $implemented['diagnostic']['result']['shared_repositories'] ?? null);
+        self::assertSame($beforeBlog, (string) file_get_contents($this->blogPluginFile()));
+
+        // Routeless plugin (`Worker`) registering RepositoryInterface::class in boot() is ALSO refused fail-closed.
+        $workerFile = $this->root . '/src/Plugins/Worker/Worker.php';
+        $beforeWorker = (string) file_get_contents($workerFile);
+        $workerEdit = (new EditHandler(new RootResolver($this->root)))->handle([
+            'plugin' => 'Worker',
+            'class' => 'Worker',
+            'edits' => [[
+                'find' => "public function boot(): void\n    {\n    }",
+                'replace' => "public function boot(): void\n    {\n        \$this->container->registerService(\\Milpa\\Data\\RepositoryInterface::class, new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Post::class));\n    }",
+            ]],
+        ]);
+        self::assertFalse($workerEdit['ok'], 'routeless plugin registering RepositoryInterface must fail closed');
+        self::assertSame('container', $workerEdit['diagnostic']['phase'] ?? null);
+        self::assertSame(['Milpa\\Data\\RepositoryInterface'], $workerEdit['diagnostic']['result']['shared_repositories'] ?? null);
+        self::assertSame($beforeWorker, (string) file_get_contents($workerFile));
+    }
 }

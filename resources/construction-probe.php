@@ -247,6 +247,29 @@ foreach ($kernel->router()->routes() as $route) {
 }
 
 $container = $kernel->container();
+// A repository belongs to one entity under Entity::class . 'Repository', never to the shared interface.
+$sharedRepositories = [];
+foreach (['Milpa\\Data\\RepositoryInterface', 'Milpa\\Data\\AtomicRepository'] as $repoInterface) {
+    try {
+        if ($container->has($repoInterface) || $container->has('\\' . $repoInterface)) {
+            $sharedRepositories[] = $repoInterface;
+        }
+    } catch (\Throwable) {
+        // Container inspection errors surface through controller construction below.
+    }
+}
+/** @param list<string> $targetRoutes
+ * @return array<string, mixed>
+ */
+$sharedRepositoryFailure = static fn (array $targetRoutes): array => [
+    'booted' => true,
+    'routes' => $targetRoutes,
+    'built' => false,
+    'error' => 'shared repository interface registered in container',
+    'unresolvable' => [],
+    'shared_repositories' => $sharedRepositories,
+] + $asked;
+
 // What the container could not fill, named from the constructor: a parameter whose class-typed hint
 // nothing registered, registered incompatibly, or failed to build, with no default and no null fallback.
 $unresolvableFor = static function (string $target) use ($container): array {
@@ -320,8 +343,8 @@ $bootedPluginControllers = static function (string $target) use ($kernel): ?arra
 
     return $booted ? $registered : null;
 };
-/** @return array<string, list<string>> */
-$pluginRoutesByController = static function (string $target) use ($kernel, $formatRoute, $bootedPluginControllers): array {
+/** @return array<string, list<string>>|null null when $target is not an actually-booted plugin */
+$pluginRoutesByController = static function (string $target) use ($kernel, $formatRoute, $bootedPluginControllers): ?array {
     try {
         $isPlugin = $target !== ''
             && class_exists($target)
@@ -334,11 +357,11 @@ $pluginRoutesByController = static function (string $target) use ($kernel, $form
         $isPlugin = false;
     }
     if (!$isPlugin) {
-        return [];
+        return null;
     }
     $registered = $bootedPluginControllers($target);
     if ($registered === null) {
-        return [];
+        return null;
     }
     $slash = strrpos($target, '\\');
     $prefix = $slash === false ? '' : substr($target, 0, $slash + 1);
@@ -356,19 +379,26 @@ $pluginRoutesByController = static function (string $target) use ($kernel, $form
     return $byController;
 };
 /** @return array<string, mixed> */
-$probePlugin = static function (string $target) use ($asked, $tryBuild, $pluginRoutesByController): array {
+$probePlugin = static function (string $target) use ($asked, $operation, $sharedRepositories, $sharedRepositoryFailure, $tryBuild, $pluginRoutesByController): array {
     $byController = $pluginRoutesByController($target);
+    if ($byController === null) {
+        return $operation !== null && $sharedRepositories !== []
+            ? $sharedRepositoryFailure([])
+            : ['booted' => true, 'routes' => []] + $asked;
+    }
+    $allRoutes = $byController === [] ? [] : array_merge(...array_values($byController));
+    if ($sharedRepositories !== []) {
+        return $sharedRepositoryFailure($allRoutes);
+    }
     if ($byController === []) {
         return ['booted' => true, 'routes' => []] + $asked;
     }
 
-    $allRoutes = [];
     $failedRoutes = [];
     $failedUnresolvable = [];
     $seenUnresolvable = [];
     $failures = [];
     foreach ($byController as $controller => $controllerRoutes) {
-        array_push($allRoutes, ...$controllerRoutes);
         $attempt = $tryBuild($controller);
         if ($attempt['ok']) {
             continue;
@@ -405,6 +435,9 @@ $probePlugin = static function (string $target) use ($asked, $tryBuild, $pluginR
 
 if ($routes === []) {
     $say($probePlugin($normalizedClass));
+}
+if ($sharedRepositories !== []) {
+    $say($sharedRepositoryFailure($routes));
 }
 
 $attempt = $tryBuild($normalizedClass);

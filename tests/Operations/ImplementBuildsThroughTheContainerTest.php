@@ -339,4 +339,412 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
         self::assertStringContainsString('$container', (string) $r['error']);
         self::assertSame($this->scaffold(), (string) file_get_contents($this->controllerFile()));
     }
+
+    /**
+     * `ConstructionProbe::refusal()` must never suggest registering `RepositoryInterface::class` or
+     * `AtomicRepository::class` in `boot()`, must explain lazy-factory typed collaborators instead, and
+     * must deduplicate repeated custom interface types.
+     */
+    public function testRefusalNeverSuggestsRegisteringSharedRepositoryInterfacesAndDeduplicatesCustomTypes(): void
+    {
+        $singleRepo = ConstructionProbe::refusal('Panel', 'PanelController', ['GET /panel'], 'controller construction failed', [
+            ['parameter' => '$organizations', 'type' => 'Milpa\\Data\\RepositoryInterface'],
+        ]);
+        $twoRepos = ConstructionProbe::refusal('Panel', 'PanelController', ['GET /panel'], 'controller construction failed', [
+            ['parameter' => '$organizations', 'type' => 'Milpa\\Data\\RepositoryInterface'],
+            ['parameter' => '$athletes', 'type' => 'Milpa\\Data\\RepositoryInterface'],
+        ]);
+        $atomic = ConstructionProbe::refusal('Panel', 'PanelController', ['GET /panel'], 'controller construction failed', [
+            ['parameter' => '$organizations', 'type' => '\\Milpa\\Data\\AtomicRepository'],
+        ]);
+        $mixed = ConstructionProbe::refusal('Panel', 'PanelController', ['GET /panel'], 'controller construction failed', [
+            ['parameter' => '$organizations', 'type' => 'Milpa\\Data\\RepositoryInterface'],
+            ['parameter' => '$primary', 'type' => '\\App\\Plugins\\Blog\\Services\\PostsInterface'],
+            ['parameter' => '$secondary', 'type' => 'App\\Plugins\\Blog\\Services\\PostsInterface'],
+            ['parameter' => '$container', 'type' => '\\Milpa\\Interfaces\\Di\\DIContainerInterface'],
+        ]);
+
+        foreach (['single' => $singleRepo, 'two' => $twoRepos, 'atomic' => $atomic, 'mixed' => $mixed] as $case => $message) {
+            self::assertStringNotContainsString('registerService(\\Milpa\\Data\\RepositoryInterface::class', $message, $case);
+            self::assertStringNotContainsString('registerService(\\Milpa\\Data\\AtomicRepository::class', $message, $case);
+            self::assertStringContainsString("Entity::class . 'Repository'", $message, $case);
+            self::assertStringContainsString('ServiceRedefinitionException', $message, $case);
+            self::assertStringContainsString('lazy closure factory', $message, $case);
+            self::assertStringContainsString('$this->container->get(Entity::class . \'Repository\')', $message, $case);
+            self::assertStringContainsString('make crud', $message, $case);
+        }
+
+        foreach (['single' => $singleRepo, 'two' => $twoRepos, 'atomic' => $atomic] as $case => $message) {
+            self::assertStringNotContainsString('SomeInterface::class', $message, $case);
+        }
+
+        self::assertStringContainsString('Do not take the container:', $mixed);
+        self::assertStringNotContainsString('registerService(\\Milpa\\Interfaces\\Di\\DIContainerInterface::class', $mixed);
+        self::assertSame(
+            1,
+            substr_count($mixed, '$this->container->registerService(\\App\\Plugins\\Blog\\Services\\PostsInterface::class,'),
+            'repeated custom interface types must be deduplicated in registerService guidance',
+        );
+        self::assertStringContainsString('fills $primary, $secondary.', $mixed);
+        self::assertStringNotContainsString('fills $organizations', $mixed);
+
+        $sharedBoth = ConstructionProbe::refusalFor('Panel', 'Panel', [
+            'routes' => ['GET /panel'],
+            'shared_repositories' => ['\\Milpa\\Data\\RepositoryInterface', '\\Milpa\\Data\\AtomicRepository'],
+        ]);
+        self::assertStringContainsString('Milpa\\Data\\RepositoryInterface, Milpa\\Data\\AtomicRepository', $sharedBoth);
+        self::assertStringNotContainsString('\\\\Milpa\\', $sharedBoth);
+        self::assertStringContainsString('Remove the direct Milpa\\Data\\RepositoryInterface / Milpa\\Data\\AtomicRepository registration from Panel::boot():', $sharedBoth);
+        self::assertStringNotContainsString('registerService(\\Milpa\\Data\\RepositoryInterface::class', $sharedBoth);
+        self::assertStringNotContainsString('registerService(\\Milpa\\Data\\AtomicRepository::class', $sharedBoth);
+    }
+
+    /**
+     * A controller asking for two `RepositoryInterface` parameters is refused without `registerService` advice,
+     * and directly registering `RepositoryInterface::class` or `AtomicRepository::class` in `boot()` is refused
+     * fail-closed (for both eager instances and lazy factories, and leading-backslash keys).
+     */
+    public function testControllerRepositoryParametersAndSharedRepositoryRegistrationsAreRefusedFailClosed(): void
+    {
+        $this->writeEntity('Blog', 'Organization');
+        $this->writeEntity('Blog', 'Athlete');
+        $twoRepoController = $this->controller(
+            "use Milpa\\Data\\RepositoryInterface;\n",
+            'private readonly RepositoryInterface $organizations, private readonly RepositoryInterface $athletes',
+        );
+        $before = (string) file_get_contents($this->controllerFile());
+
+        // 1. Unregistered: refused without telling the author to register RepositoryInterface::class.
+        $unregistered = $this->implement($twoRepoController);
+        self::assertFalse($unregistered['ok']);
+        self::assertStringNotContainsString('registerService(\\Milpa\\Data\\RepositoryInterface::class', (string) $unregistered['error']);
+        self::assertStringContainsString('lazy closure factory', (string) $unregistered['error']);
+        self::assertSame($before, (string) file_get_contents($this->controllerFile()));
+
+        // 2. Directly registering RepositoryInterface::class in boot() (eager, lazy, or leading backslash) MUST fail closed.
+        foreach ([
+            'eager RepositoryInterface' => [
+                '$this->container->registerService(\\Milpa\\Data\\RepositoryInterface::class, new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Organization::class));',
+                ['Milpa\\Data\\RepositoryInterface'],
+            ],
+            'lazy RepositoryInterface' => [
+                '$this->container->registerService(\\Milpa\\Data\\RepositoryInterface::class, static fn (): \\Milpa\\Data\\RepositoryInterface => new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Organization::class));',
+                ['Milpa\\Data\\RepositoryInterface'],
+            ],
+            'leading-backslash RepositoryInterface' => [
+                '$this->container->registerService(\'\\\\Milpa\\\\Data\\\\RepositoryInterface\', new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Organization::class));',
+                ['Milpa\\Data\\RepositoryInterface'],
+            ],
+            'AtomicRepository' => [
+                '$this->container->registerService(\'Milpa\\\\Data\\\\AtomicRepository\', new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Organization::class));',
+                ['Milpa\\Data\\AtomicRepository'],
+            ],
+        ] as $case => [$bootLine, $expectedShared]) {
+            $this->plugin($bootLine);
+            $shared = $this->implement($twoRepoController);
+            self::assertFalse($shared['ok'], "{$case} must be refused fail-closed");
+            self::assertSame('container', $shared['diagnostic']['phase'] ?? null, $case);
+            self::assertSame($expectedShared, $shared['diagnostic']['result']['shared_repositories'] ?? null, $case);
+            self::assertStringContainsString($expectedShared[0], (string) $shared['error'], $case);
+            self::assertStringContainsString("Entity::class . 'Repository'", (string) $shared['error'], $case);
+            self::assertStringContainsString('lazy closure factory', (string) $shared['error'], $case);
+            self::assertStringNotContainsString('registerService(\\Milpa\\Data\\RepositoryInterface::class', (string) $shared['error'], $case);
+            self::assertStringNotContainsString('registerService(\\Milpa\\Data\\AtomicRepository::class', (string) $shared['error'], $case);
+            self::assertSame($before, (string) file_get_contents($this->controllerFile()), $case);
+        }
+    }
+
+    /** The `make crud` pattern registers `Entity::class . 'Repository'` and `Controller::class` directly, never `RepositoryInterface::class`. */
+    public function testMakeCrudDirectControllerRegistrationPasses(): void
+    {
+        $this->writeEntity('Blog', 'Organization');
+        $this->plugin(<<<'PHP'
+            $orgRepo = new \Milpa\Data\InMemoryRepository(\App\Plugins\Blog\Entities\Organization::class);
+            $this->container->registerService(\App\Plugins\Blog\Entities\Organization::class . 'Repository', $orgRepo);
+            $this->container->registerService(BlogController::class, new BlogController($orgRepo));
+            PHP);
+
+        $r = $this->implement($this->controller(
+            "use Milpa\\Data\\RepositoryInterface;\n",
+            'private readonly RepositoryInterface $organizations',
+        ));
+
+        self::assertTrue($r['ok'], (string) ($r['error'] ?? ''));
+        self::assertStringContainsString('construction (GET /blog builds it through the container)', (string) $r['verified']);
+    }
+
+    /**
+     * Cross-plugin typed collaborator registered via a lazy closure factory in `boot()` passes regardless
+     * of plugin boot order, throws no `ServiceRedefinitionException`, and hands distinct repositories.
+     */
+    public function testCrossPluginLazyFactoryTypedCollaboratorPassesAndHandsDistinctRepositories(): void
+    {
+        foreach (['Organizations/Entities', 'Athletes/Entities', 'Panel/Controllers', 'Panel/Services'] as $dir) {
+            mkdir($this->root . '/src/Plugins/' . $dir, 0o775, true);
+        }
+        $this->writeEntity('Organizations', 'Organization');
+        $this->writeEntity('Athletes', 'Athlete');
+
+        file_put_contents($this->root . '/src/Plugins/Organizations/Organizations.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Organizations;
+
+            use App\Plugins\Organizations\Entities\Organization;
+            use Milpa\Attributes\PluginMetadata;
+            use Milpa\Data\InMemoryRepository;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Milpa\Interfaces\Plugin\PluginInterface;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'Organizations', type: 'Service')]
+            final class Organizations implements PluginInterface
+            {
+                public function __construct(private readonly DIContainerInterface $container)
+                {
+                }
+
+                public function boot(): void
+                {
+                    $repo = new InMemoryRepository(Organization::class);
+                    $repo->save(new Organization(null, 'Club Norte'));
+                    $this->container->registerService(Organization::class . 'Repository', $repo);
+                }
+
+                public function install(): void {}
+                public function uninstall(): void {}
+                public function enable(): void {}
+                public function disable(): void {}
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Athletes/Athletes.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Athletes;
+
+            use App\Plugins\Athletes\Entities\Athlete;
+            use Milpa\Attributes\PluginMetadata;
+            use Milpa\Data\InMemoryRepository;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Milpa\Interfaces\Plugin\PluginInterface;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'Athletes', type: 'Service')]
+            final class Athletes implements PluginInterface
+            {
+                public function __construct(private readonly DIContainerInterface $container)
+                {
+                }
+
+                public function boot(): void
+                {
+                    $repo = new InMemoryRepository(Athlete::class);
+                    $repo->save(new Athlete(null, 'Ana Perez'));
+                    $this->container->registerService(Athlete::class . 'Repository', $repo);
+                }
+
+                public function install(): void {}
+                public function uninstall(): void {}
+                public function enable(): void {}
+                public function disable(): void {}
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Panel/Services/PanelData.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Panel\Services;
+
+            use App\Plugins\Athletes\Entities\Athlete;
+            use App\Plugins\Organizations\Entities\Organization;
+            use Milpa\Data\RepositoryInterface;
+
+            final readonly class PanelData
+            {
+                /**
+                 * @param RepositoryInterface<Organization> $organizations
+                 * @param RepositoryInterface<Athlete>      $athletes
+                 */
+                public function __construct(
+                    public RepositoryInterface $organizations,
+                    public RepositoryInterface $athletes,
+                ) {
+                }
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Panel/Panel.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Panel;
+
+            use App\Plugins\Athletes\Entities\Athlete;
+            use App\Plugins\Organizations\Entities\Organization;
+            use App\Plugins\Panel\Controllers\PanelController;
+            use App\Plugins\Panel\Services\PanelData;
+            use Milpa\Attributes\PluginMetadata;
+            use Milpa\Http\HttpMethod;
+            use Milpa\Http\Routing\HandlerReference;
+            use Milpa\Http\Routing\Route;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Milpa\Interfaces\Plugin\PluginInterface;
+            use Milpa\Runtime\Http\RouteProviderInterface;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'Panel', type: 'Web')]
+            final class Panel implements PluginInterface, RouteProviderInterface
+            {
+                public function __construct(private readonly DIContainerInterface $container)
+                {
+                }
+
+                public function boot(): void
+                {
+                    $this->container->registerService(
+                        PanelData::class,
+                        fn (): PanelData => new PanelData(
+                            $this->container->get(Organization::class . 'Repository'),
+                            $this->container->get(Athlete::class . 'Repository'),
+                        ),
+                    );
+                }
+
+                public function install(): void {}
+                public function uninstall(): void {}
+                public function enable(): void {}
+                public function disable(): void {}
+
+                /** @return list<Route> */
+                public function routes(): array
+                {
+                    return [new Route(path: '/panel', methods: HttpMethod::GET, name: 'panel_index', handler: new HandlerReference(PanelController::class, 'index'))];
+                }
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Panel/Controllers/PanelController.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Panel\Controllers;
+
+            use Nyholm\Psr7\Response;
+            use Psr\Http\Message\ResponseInterface;
+            use Psr\Http\Message\ServerRequestInterface;
+
+            final class PanelController
+            {
+                public function index(ServerRequestInterface $request): ResponseInterface
+                {
+                    return new Response(200, [], 'scaffold');
+                }
+            }
+
+            PHP);
+        // Boot Panel FIRST (before Organizations and Athletes) to prove lazy factory immunity to boot order.
+        file_put_contents($this->root . '/config/boot.php', "<?php\n\nreturn ['container' => new \\Milpa\\Container\\DIContainer(), "
+            . "'plugins' => [\\App\\Plugins\\Panel\\Panel::class, \\App\\Plugins\\Organizations\\Organizations::class, \\App\\Plugins\\Athletes\\Athletes::class]];\n");
+
+        $panelController = <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Panel\Controllers;
+
+            use App\Plugins\Panel\Services\PanelData;
+            use Nyholm\Psr7\Response;
+            use Psr\Http\Message\ResponseInterface;
+            use Psr\Http\Message\ServerRequestInterface;
+
+            final class PanelController
+            {
+                public function __construct(private readonly PanelData $data)
+                {
+                }
+
+                public function index(ServerRequestInterface $request): ResponseInterface
+                {
+                    $payload = [
+                        'organizations' => array_map(static fn (object $o): array => [$o::class, $o->name], $this->data->organizations->all()),
+                        'athletes' => array_map(static fn (object $a): array => [$a::class, $a->name], $this->data->athletes->all()),
+                    ];
+
+                    return new Response(200, ['Content-Type' => 'application/json'], (string) json_encode($payload));
+                }
+            }
+
+            PHP;
+
+        $r = (new ImplementHandler(new RootResolver($this->root)))
+            ->handle(['plugin' => 'Panel', 'class' => 'PanelController', 'content' => $panelController]);
+
+        self::assertTrue($r['ok'], (string) ($r['error'] ?? ''));
+        self::assertStringContainsString('construction (GET /panel builds it through the container)', (string) $r['verified']);
+
+        exec(\PHP_BINARY . ' -r ' . escapeshellarg(
+            'require ' . var_export($this->root . '/vendor/autoload.php', true) . ';'
+            . '$boot = require ' . var_export($this->root . '/config/boot.php', true) . ';'
+            . '$kernel = \Milpa\Runtime\Kernel::boot(["root" => ' . var_export($this->root, true) . ', "plugins" => $boot["plugins"], "config" => [], "container" => $boot["container"]]);'
+            . '$controller = $kernel->container()->get(\App\Plugins\Panel\Controllers\PanelController::class);'
+            . 'echo (string) $controller->index(new \Nyholm\Psr7\ServerRequest("GET", "/panel"))->getBody();',
+        ) . ' 2>&1', $out, $exit);
+        self::assertSame(0, $exit, implode("\n", $out));
+        self::assertSame(
+            [
+                'organizations' => [['App\\Plugins\\Organizations\\Entities\\Organization', 'Club Norte']],
+                'athletes' => [['App\\Plugins\\Athletes\\Entities\\Athlete', 'Ana Perez']],
+            ],
+            json_decode(implode("\n", $out), true),
+            'each typed repository field must receive its own entity rows with zero cross-contamination',
+        );
+    }
+
+    /** Writes a minimal `EntityInterface` class under `src/Plugins/<plugin>/Entities/<name>.php`. */
+    private function writeEntity(string $plugin, string $name): void
+    {
+        $dir = $this->root . '/src/Plugins/' . $plugin . '/Entities';
+        if (!is_dir($dir)) {
+            mkdir($dir, 0o775, true);
+        }
+        file_put_contents($dir . '/' . $name . '.php', <<<PHP
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\\Plugins\\{$plugin}\\Entities;
+
+            use Milpa\\Data\\EntityInterface;
+
+            final readonly class {$name} implements EntityInterface
+            {
+                public function __construct(public int|string|null \$id, public string \$name)
+                {
+                }
+
+                public function id(): int|string|null
+                {
+                    return \$this->id;
+                }
+
+                public function toArray(): array
+                {
+                    return ['id' => \$this->id, 'name' => \$this->name];
+                }
+
+                public static function fromArray(array \$row): static
+                {
+                    return new self(\$row['id'] ?? null, (string) (\$row['name'] ?? ''));
+                }
+            }
+
+            PHP);
+    }
 }

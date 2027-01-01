@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.62.5](https://github.com/getmilpa/devtools/compare/v0.62.4...v0.62.5) (2027-01-01)
+
+
+### Bug Fixes
+
+* **devtools:** wire AtomicRepository in operations and tighten defensive enum hydration ([#284](https://github.com/getmilpa/devtools/issues/284)) ([a642779](https://github.com/getmilpa/devtools/commit/a642779385d0948de5d981119ab576056c2da245))
+* **pre-release:** enable milpa/data before dependents milpa/devtools and milpa/sql ([#285](https://github.com/getmilpa/devtools/issues/285)) ([ef34957](https://github.com/getmilpa/devtools/commit/ef3495781be17c9c9bff9d4740c27e65c9dae115))
+
 ## [0.62.4](https://github.com/getmilpa/devtools/compare/v0.62.3...v0.62.4) (2027-01-01)
 
 

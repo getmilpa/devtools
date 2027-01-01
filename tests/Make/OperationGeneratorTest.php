@@ -657,6 +657,8 @@ final class OperationGeneratorTest extends TestCase
             'operation' => 'herramientas:registrar',
             'fields' => 'codigo:string, nombre:string',
         ]));
+        // Pin an app without AtomicRepository so this assertion stays deterministic on both milpa/data 0.6.x and 0.7.x.
+        mkdir($this->root . '/vendor/milpa/data/src', 0o775, true);
 
         $result = $this->make('PrestarHerramienta', [
             'operation' => 'herramientas:prestar',

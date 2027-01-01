@@ -312,8 +312,9 @@ final class EntityGenerator implements GeneratorInterface
     }
 
     /**
-     * Option-A `fromArray()` hydration for a backed enum field: absent, `null`, and `''` fall back
-     * defensively (`cases()[0]` or `null`), while any invalid non-empty value fails closed with `\ValueError`.
+     * Option-A `fromArray()` hydration for a backed enum field: non-nullable enums fall back to
+     * `cases()[0]` only when the key is absent (`!array_key_exists`); nullable enums fall back to
+     * `null` on absent, `null`, or `''`. Any other invalid value fails closed with `\ValueError`.
      *
      * @return array{0: string, 1: string}
      */
@@ -321,6 +322,7 @@ final class EntityGenerator implements GeneratorInterface
     {
         $backing = self::enumBackingType($enumsDir . '/' . $enum . '.php', $enum, $field->cases);
         $default = $field->nullable ? 'null' : "{$enum}::cases()[0]";
+        $missing = $field->nullable ? "{$rawVar} === null || {$rawVar} === ''" : "!array_key_exists('{$field->name}', \$row)";
         if ($backing !== null) {
             $parse = $backing === 'string'
                 ? "is_string({$rawVar}) ? {$enum}::from({$rawVar}) : throw new \\ValueError('Invalid value for {$enum}')"
@@ -328,7 +330,7 @@ final class EntityGenerator implements GeneratorInterface
 
             return [
                 "        {$rawVar} = \$row['{$field->name}'] ?? null;",
-                "            {$field->name}: {$rawVar} === null || {$rawVar} === '' ? {$default} : ({$parse}),",
+                "            {$field->name}: {$missing} ? {$default} : ({$parse}),",
             ];
         }
 
@@ -336,7 +338,7 @@ final class EntityGenerator implements GeneratorInterface
 
         return [
             "        {$rawVar} = \$row['{$field->name}'] ?? null;\n"
-                . "        if ({$rawVar} === null || {$rawVar} === '') {\n"
+                . "        if ({$missing}) {\n"
                 . "            {$hydratedVar} = {$default};\n"
                 . "        } elseif (is_int({$rawVar}) || is_string({$rawVar})) {\n"
                 . "            try {\n"
@@ -370,7 +372,7 @@ final class EntityGenerator implements GeneratorInterface
                         "enum «{$enum}» is a unit enum without a scalar backing type — persisted entity fields require a backed enum (enum {$enum}: string or enum {$enum}: int)",
                     );
                 }
-                if (preg_match('/\bcase\s+[A-Za-z_][A-Za-z0-9_]*\s*=/', $clean) !== 1) {
+                if (preg_match('/\bcase\s+[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*\s*=/', $clean) !== 1) {
                     throw new \InvalidArgumentException(
                         "enum «{$enum}» declares no cases — add at least one case before using it on a persisted entity field",
                     );

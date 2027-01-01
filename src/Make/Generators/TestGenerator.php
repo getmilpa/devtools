@@ -208,10 +208,13 @@ PHP;
     private static function useAliases(string $source): array
     {
         $aliases = [];
-        preg_match_all('/^\s*use\s+([A-Za-z_\\\\][A-Za-z0-9_\\\\]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*;/m', GeneratorSupport::withoutComments($source), $imports, \PREG_SET_ORDER);
+        preg_match_all('/^\s*use\s+(?!function\b|const\b)([A-Za-z_\\\\][A-Za-z0-9_\\\\]*)(?:\s*\{([^}]+)\}|\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*;/m', GeneratorSupport::withoutComments($source), $imports, \PREG_SET_ORDER);
         foreach ($imports as $import) {
-            $fqcn = ltrim($import[1], '\\');
-            $aliases[strtolower(($import[2] ?? '') !== '' ? $import[2] : self::shortName($fqcn))] = $fqcn;
+            foreach (($import[2] ?? '') !== '' ? array_filter(array_map(trim(...), explode(',', $import[2])), static fn (string $v): bool => $v !== '') : [''] as $item) {
+                [$sub, $as] = $item === '' ? ['', $import[3] ?? ''] : array_pad(preg_split('/\s+as\s+/i', $item, 2) ?: [], 2, '');
+                $fqcn = trim($import[1], '\\') . ($sub === '' ? '' : '\\' . ltrim($sub, '\\'));
+                $aliases[strtolower($as !== '' ? $as : self::shortName($fqcn))] = $fqcn;
+            }
         }
 
         return $aliases;

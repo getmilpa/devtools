@@ -466,7 +466,7 @@ final class EntityGeneratorRuntimeTest extends TestCase
         $this->assertStringContainsString('public ArticleStatus $status,', $code);
         $this->assertStringContainsString("'status' => \$this->status->value,", $code);
         $this->assertStringContainsString("\$rawStatus = \$row['status'] ?? null;", $code);
-        $this->assertStringContainsString('if ($rawStatus === null || $rawStatus === \'\') {', $code);
+        $this->assertStringContainsString("if (!array_key_exists('status', \$row)) {", $code);
         $this->assertStringContainsString('$hydratedStatus = ArticleStatus::cases()[0];', $code);
         $this->assertStringContainsString('ArticleStatus::from($rawStatus)', $code);
         $this->assertStringContainsString('status: $hydratedStatus,', $code);
@@ -563,26 +563,35 @@ final class EntityGeneratorRuntimeTest extends TestCase
         /** @var class-string<EntityInterface> $orderClass */
         $orderClass = $result->verifyTarget;
 
-        // Absent, null, and empty string all hydrate defensively without throwing.
+        // Absent keys hydrate defensively for every field; nullable enums and DateTime fields also tolerate null and ''.
+        $empty = $orderClass::fromArray([]);
+        $this->assertNull($empty->id());
+        $this->assertSame('', $empty->code);
+        $this->assertSame(0, $empty->amount);
+        $this->assertSame(0.0, $empty->ratio);
+        $this->assertFalse($empty->paid);
+        $this->assertSame('pending', $empty->status->value);
+        $this->assertNull($empty->cancelReason);
+        $this->assertSame(1, $empty->priority->value);
+        $this->assertNull($empty->backupPriority);
+        $this->assertSame('web', $empty->channel->value);
+        $this->assertNull($empty->optChannel);
+        $this->assertSame(10, $empty->tier->value);
+        $this->assertNull($empty->optTier);
+        $this->assertInstanceOf(\DateTime::class, $empty->createdAt);
+        $this->assertNull($empty->shippedAt);
+
         foreach ([
-            'empty' => [],
             'nulls' => [
-                'status' => null, 'cancelReason' => null, 'priority' => null, 'backupPriority' => null,
-                'channel' => null, 'optChannel' => null, 'tier' => null, 'optTier' => null,
+                'cancelReason' => null, 'backupPriority' => null, 'optChannel' => null, 'optTier' => null,
                 'createdAt' => null, 'shippedAt' => null,
             ],
             'empty-strings' => [
-                'status' => '', 'cancelReason' => '', 'priority' => '', 'backupPriority' => '',
-                'channel' => '', 'optChannel' => '', 'tier' => '', 'optTier' => '',
+                'cancelReason' => '', 'backupPriority' => '', 'optChannel' => '', 'optTier' => '',
                 'createdAt' => '', 'shippedAt' => '',
             ],
         ] as $label => $input) {
             $row = $orderClass::fromArray($input);
-            $this->assertNull($row->id(), $label);
-            $this->assertSame('', $row->code, $label);
-            $this->assertSame(0, $row->amount, $label);
-            $this->assertSame(0.0, $row->ratio, $label);
-            $this->assertFalse($row->paid, $label);
             $this->assertSame('pending', $row->status->value, $label);
             $this->assertNull($row->cancelReason, $label);
             $this->assertSame(1, $row->priority->value, $label);
@@ -595,8 +604,16 @@ final class EntityGeneratorRuntimeTest extends TestCase
             $this->assertNull($row->shippedAt, $label);
         }
 
-        // Invalid non-empty values MUST fail closed (never silently coerced to first case, now, or null).
+        // Invalid values — including explicit null or '' on non-nullable enums — MUST fail closed.
         $invalidCases = [
+            'explicit null on required string enum' => [['status' => null], \ValueError::class],
+            'empty string on required string enum' => [['status' => ''], \ValueError::class],
+            'explicit null on required int enum' => [['priority' => null], \ValueError::class],
+            'empty string on required int enum' => [['priority' => ''], \ValueError::class],
+            'explicit null on required late string enum' => [['channel' => null], \ValueError::class],
+            'empty string on required late string enum' => [['channel' => ''], \ValueError::class],
+            'explicit null on required late int enum' => [['tier' => null], \ValueError::class],
+            'empty string on required late int enum' => [['tier' => ''], \ValueError::class],
             'unknown required string enum' => [['status' => 'entregada'], \ValueError::class],
             'unknown nullable string enum' => [['cancelReason' => 'entregada'], \ValueError::class],
             'wrong type on string enum' => [['status' => ['bad']], \ValueError::class],
@@ -696,6 +713,20 @@ final class EntityGeneratorRuntimeTest extends TestCase
         } catch (\InvalidArgumentException $e) {
             $this->assertStringContainsString('declares no cases', $e->getMessage());
         }
+
+        // UTF-8 PHP identifiers in enum case names are accepted as valid backed cases.
+        file_put_contents(
+            $enumsDir . '/Acento.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\ShopPlugin\\Enums;\n\nenum Acento: string\n{\n    case Único = 'unico';\n}\n",
+        );
+        $utf8Result = (new EntityGenerator())->generate(new GenerationContext(
+            plugin: 'ShopPlugin',
+            name: 'Etiqueta',
+            options: ['flavor' => 'runtime', 'fields' => 'acento:enum:Acento'],
+            root: $this->root,
+        ));
+        $this->assertStringContainsString('Acento::from($rawAcento)', $utf8Result->files[0]->contents);
+        $this->assertPhpLints($utf8Result->files[0]->contents);
     }
 
     /**

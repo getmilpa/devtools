@@ -210,7 +210,8 @@ final class ConstructionProbe
             if (str_contains($entry['error'], 'does not exist in this app')) {
                 $steps[] = "Upgrade milpa/data to 0.7 or later for «{$entry['type']}», or type-hint Milpa\\Data\\RepositoryInterface.";
             } elseif (str_contains($entry['error'], 'does not implement')) {
-                $steps[] = "Register a repository implementing «{$entry['type']}» in boot() of {$plugin}, or type-hint Milpa\\Data\\RepositoryInterface if atomic transitions are not needed.";
+                $downgrade = $entry['type'] === 'Milpa\\Data\\AtomicRepository' ? ', or type-hint Milpa\\Data\\RepositoryInterface if atomic transitions are not needed' : '';
+                $steps[] = "Register a repository implementing «{$entry['type']}» in boot() of {$plugin}{$downgrade}.";
             } elseif (str_contains($entry['error'], 'multiple repository parameters')) {
                 $multiRepo = true;
             } else {

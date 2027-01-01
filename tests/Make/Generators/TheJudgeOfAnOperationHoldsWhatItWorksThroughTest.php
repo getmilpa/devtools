@@ -369,6 +369,17 @@ final class TheJudgeOfAnOperationHoldsWhatItWorksThroughTest extends TestCase
         );
         self::assertSame($judge, $this->judge('GuardarCaja')->files[0]->contents);
 
+        // Grouped `use Milpa\Data\{AtomicRepository as Cajas};` resolves cleanly too.
+        file_put_contents(
+            $file,
+            str_replace(
+                ['use Milpa\\Data\\AtomicRepository;', 'AtomicRepository $cajas'],
+                ['use Milpa\\Data\\{AtomicRepository as Cajas};', 'Cajas $cajas'],
+                $updated,
+            ),
+        );
+        self::assertSame($judge, $this->judge('GuardarCaja')->files[0]->contents);
+
         // Non-Milpa `use App\Data;` with `Data\RepositoryInterface` stays fail-closed.
         file_put_contents(
             $file,

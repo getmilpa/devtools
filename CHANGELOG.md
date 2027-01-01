@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.62.1](https://github.com/getmilpa/devtools/compare/v0.62.0...v0.62.1) (2027-01-01)
+
+
+### Documentation
+
+* **make:** say where a middleware runs and what saving returns ([#272](https://github.com/getmilpa/devtools/pull/272)) ([6f37dae](https://github.com/getmilpa/devtools/commit/6f37dae79842bc50630859fb889366afc443249b))
+
 ## [0.62.0](https://github.com/getmilpa/devtools/compare/v0.61.0...v0.62.0) (2026-12-31)
 
 

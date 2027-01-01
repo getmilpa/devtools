@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.62.2](https://github.com/getmilpa/devtools/compare/v0.62.1...v0.62.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **devtools:** probe plugin-owned routed controllers in ConstructionProbe ([#275](https://github.com/getmilpa/devtools/issues/275)) ([800a2da](https://github.com/getmilpa/devtools/commit/800a2daa9b1ba17e60b59ec3196b6afde311d487))
+
 ## [0.62.1](https://github.com/getmilpa/devtools/compare/v0.62.0...v0.62.1) (2027-01-01)
 
 

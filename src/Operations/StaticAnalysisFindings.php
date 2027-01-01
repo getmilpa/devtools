@@ -8,7 +8,10 @@ namespace Milpa\DevTools\Operations;
 /** Attribute a complete PHPStan report; identify findings separately from proposed bytes. */
 final class StaticAnalysisFindings
 {
-    /** Read only rule findings belonging to the one analyzed subject, without global errors.
+    /**
+     * Read complete rule findings (both ignorable and non-ignorable) belonging to the one analyzed
+     * subject, without global errors.
+     *
      * @return list<array{message: string, identifier: string, line: int|null}>|null
      */
     public static function fromJson(string $json, string $subject, string $root): ?array
@@ -28,7 +31,7 @@ final class StaticAnalysisFindings
         }
         $findings = [];
         foreach ($file['messages'] as $message) {
-            if (!is_array($message) || ($message['ignorable'] ?? null) !== true
+            if (!is_array($message) || !\is_bool($message['ignorable'] ?? null)
                 || !array_key_exists('line', $message)) {
                 return null;
             }

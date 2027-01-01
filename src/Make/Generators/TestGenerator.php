@@ -18,7 +18,7 @@ use Milpa\DevTools\Make\GenerationContext;
 use Milpa\DevTools\Make\GenerationResult;
 use Milpa\DevTools\Make\GeneratorInterface;
 use Milpa\DevTools\Make\PlannedFile;
-use Milpa\DevTools\Support\ComposerAutoload;
+use Milpa\DevTools\Make\Support\GeneratorSupport;
 
 /**
  * Scaffold the behavioral judge of a class: `tests/Plugins/<Plugin>/<Class>Test.php`.
@@ -50,6 +50,17 @@ use Milpa\DevTools\Support\ComposerAutoload;
  */
 final class TestGenerator implements GeneratorInterface
 {
+    /** Supported repository parameter type names mapped to their canonical FQCN. */
+    private const REPOSITORY_TYPES = [
+        'repositoryinterface' => 'Milpa\\Data\\RepositoryInterface',
+        'milpa\\data\\repositoryinterface' => 'Milpa\\Data\\RepositoryInterface',
+        'atomicrepository' => 'Milpa\\Data\\AtomicRepository',
+        'milpa\\data\\atomicrepository' => 'Milpa\\Data\\AtomicRepository',
+    ];
+
+    /** Sample literals for scalar constructor inputs in operation test stubs. */
+    private const SAMPLES = ['string' => "'…'", 'int' => '1', 'float' => '1.0', 'bool' => 'true', 'array' => '[]'];
+
     /** The `<what>` token this generator answers to: `'test'`. */
     public function name(): string
     {
@@ -104,14 +115,8 @@ final class TestGenerator implements GeneratorInterface
             );
         }
 
-        if ($target === $plugin) {
-            $pluginJudge = $this->judgeOfAPlugin($context, $plugin, $judge, $target);
-            if ($pluginJudge !== null) {
-                return new GenerationResult(
-                    files: [new PlannedFile($path, $pluginJudge['contents'])],
-                    guidance: $pluginJudge['guidance'],
-                );
-            }
+        if ($target === $plugin && ($pluginJudge = $this->judgeOfAPlugin($context, $plugin, $judge, $target)) !== null) {
+            return new GenerationResult(files: [new PlannedFile($path, $pluginJudge['contents'])], guidance: $pluginJudge['guidance']);
         }
 
         $contents = <<<PHP
@@ -154,7 +159,7 @@ PHP;
      *
      * Read, never loaded: this runs in a copy of the house whose classes nothing autoloads here.
      *
-     * @return array{fqcn: string, input: list<string>, optional: list<string>, hands: list<string>, repositories: array<string, string>}|null
+     * @return array{fqcn: string, input: list<string>, optional: list<string>, hands: list<string>, repositories: array<string, string>, repositoryTypes: array<string, string>}|null
      */
     private function operation(GenerationContext $context, string $target): ?array
     {
@@ -166,31 +171,29 @@ PHP;
         }
 
         $parameter = '/(\??[A-Za-z_\\\\][A-Za-z0-9_\\\\|]*)\s+\$(\w+)(\s*=)?/';
-        $input = [];
-        $optional = [];
+        $input = $optional = $hands = $repositories = $repositoryTypes = [];
         if (preg_match('/function __construct\((.*?)\)\s*\{/s', $source, $constructor) === 1) {
             preg_match_all($parameter, $constructor[1], $fields, PREG_SET_ORDER);
             foreach ($fields as $field) {
                 if (($field[3] ?? '') !== '') {
                     $optional[] = $field[2];
-                    continue;
+                } else {
+                    $input[] = $field[2] . ': ' . self::sample($field[1]);
                 }
-                $input[] = $field[2] . ': ' . self::sample($field[1]);
             }
         }
 
         $pluginFile = $dir . '/' . $context->plugin . '.php';
         $handed = is_file($pluginFile) ? OperationGenerator::entitiesHandedTo((string) file_get_contents($pluginFile), $target) : [];
-        // The judge holds a repository only when run() takes it AND its plugin says of which entity: by the name of its
-        // parameter, or the first of them when the entry hands one by its type.
-        $hands = [];
-        $repositories = [];
         if (preg_match('/function run\((.*?)\)\s*:/s', $source, $run) === 1) {
+            $aliases = self::useAliases($source);
             preg_match_all($parameter, $run[1], $takes, PREG_SET_ORDER);
             foreach ($takes as $taken) {
                 $entity = $handed[$taken[2]] ?? ($repositories === [] ? $handed[''] ?? null : null);
-                if ($entity !== null && str_ends_with($taken[1], 'RepositoryInterface')) {
+                $repoType = self::repositoryType($taken[1], $aliases);
+                if ($entity !== null && $repoType !== null) {
                     $repositories[$taken[2]] = $entity;
+                    $repositoryTypes[$taken[2]] = $repoType;
                     $hands[] = '$this->' . $taken[2];
                     continue;
                 }
@@ -198,13 +201,39 @@ PHP;
             }
         }
 
-        return [
-            'fqcn' => $namespace[1] . '\\' . $target,
-            'input' => $input,
-            'optional' => $optional,
-            'hands' => $hands,
-            'repositories' => $repositories,
-        ];
+        return ['fqcn' => $namespace[1] . '\\' . $target, 'input' => $input, 'optional' => $optional, 'hands' => $hands, 'repositories' => $repositories, 'repositoryTypes' => $repositoryTypes];
+    }
+
+    /** @return array<string, string> */
+    private static function useAliases(string $source): array
+    {
+        $aliases = [];
+        preg_match_all('/^\s*use\s+(?!function\b|const\b)([A-Za-z_\\\\][A-Za-z0-9_\\\\]*)(?:\s*\{([^}]+)\}|\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*;/m', GeneratorSupport::withoutComments($source), $imports, \PREG_SET_ORDER);
+        foreach ($imports as $import) {
+            foreach (($import[2] ?? '') !== '' ? array_filter(array_map(trim(...), explode(',', $import[2])), static fn (string $v): bool => $v !== '') : [''] as $item) {
+                [$sub, $as] = $item === '' ? ['', $import[3] ?? ''] : array_pad(preg_split('/\s+as\s+/i', $item, 2) ?: [], 2, '');
+                $fqcn = trim($import[1], '\\') . ($sub === '' ? '' : '\\' . ltrim($sub, '\\'));
+                $aliases[strtolower($as !== '' ? $as : self::shortName($fqcn))] = $fqcn;
+            }
+        }
+
+        return $aliases;
+    }
+
+    /**
+     * Resolves a supported repository parameter type hint (short, aliased, qualified, or FQCN) to its canonical FQCN.
+     *
+     * @param array<string, string> $aliases
+     */
+    private static function repositoryType(string $type, array $aliases): ?string
+    {
+        $bare = ltrim($type, '?');
+        $parts = explode('\\', ltrim($bare, '\\'), 2);
+        $resolved = !str_starts_with($bare, '\\') && isset($aliases[$head = strtolower($parts[0])])
+            ? $aliases[$head] . (isset($parts[1]) ? '\\' . $parts[1] : '')
+            : ltrim($bare, '\\');
+
+        return self::REPOSITORY_TYPES[strtolower($resolved)] ?? null;
     }
 
     /** The name of a class without its namespace. */
@@ -216,20 +245,15 @@ PHP;
     /** A value of an input's type that the call can be made with — the judge's author replaces it. */
     private static function sample(string $type): string
     {
-        return match (ltrim($type, '?')) {
-            'string' => "'…'",
-            'int' => '1',
-            'float' => '1.0',
-            'bool' => 'true',
-            'array' => '[]',
-            default => 'null /* ' . ltrim($type, '?') . ' */',
-        };
+        $bare = ltrim($type, '?');
+
+        return self::SAMPLES[$bare] ?? 'null /* ' . $bare . ' */';
     }
 
     /**
      * The judge of an operation: it holds what `run()` works through and shows the call the house makes.
      *
-     * @param array{fqcn: string, input: list<string>, optional: list<string>, hands: list<string>, repositories: array<string, string>} $operation
+     * @param array{fqcn: string, input: list<string>, optional: list<string>, hands: list<string>, repositories: array<string, string>, repositoryTypes: array<string, string>} $operation
      */
     private function judgeOfAnOperation(string $plugin, string $judge, string $target, array $operation): string
     {
@@ -237,23 +261,15 @@ PHP;
         $holds = '';
         $after = '$answer';
         if ($operation['repositories'] !== []) {
-            array_push($uses, 'Milpa\\Data\\InMemoryRepository', 'Milpa\\Data\\RepositoryInterface', ...array_values(array_unique($operation['repositories'])));
+            array_push($uses, 'Milpa\\Data\\InMemoryRepository', ...array_values(array_unique($operation['repositoryTypes'])), ...array_values(array_unique($operation['repositories'])));
             $after = '$answer, and on what $this->' . implode(' and $this->', array_keys($operation['repositories']))
                 . (\count($operation['repositories']) === 1 ? ' holds' : ' hold') . ' afterwards';
-            $says = "    /**\n     * What {$target}::run() works through, as the house hands it — in memory here: a test stores nothing.\n     *\n     * ";
-            $built = '';
-            foreach ($operation['repositories'] as $name => $fqcn) {
-                $entity = self::shortName($fqcn);
-                $holds .= ($holds === '' ? $says : '    /** ') . "@var RepositoryInterface<{$entity}>" . ($holds === '' ? "\n    " : '') . " */\n"
-                    . "    private RepositoryInterface \${$name};\n\n";
-                $built .= "        \$this->{$name} = new InMemoryRepository({$entity}::class);\n";
-            }
-            $holds .= "    protected function setUp(): void\n    {\n{$built}    }\n\n";
+            $holds = self::repositoryScaffold($target, $operation['repositories'], $operation['repositoryTypes']);
         }
         $uses = self::imports($uses);
         $input = implode(', ', $operation['input']);
         $hands = implode(', ', $operation['hands']);
-        $optional = $operation['optional'] === [] ? '' : "        // Left out of that call because it is optional: " . implode(', ', $operation['optional']) . ".\n";
+        $optional = $operation['optional'] === [] ? '' : '        // Left out of that call because it is optional: ' . implode(', ', $operation['optional']) . ".\n";
 
         return <<<PHP
 <?php
@@ -296,6 +312,27 @@ PHP;
     }
 
     /**
+     * Renders typed repository properties and `setUp()` for an operation test class.
+     *
+     * @param array<string, string> $repositories
+     * @param array<string, string> $repositoryTypes
+     */
+    private static function repositoryScaffold(string $target, array $repositories, array $repositoryTypes): string
+    {
+        $says = "    /**\n     * What {$target}::run() works through, as the house hands it — in memory here: a test stores nothing.\n     *\n     * ";
+        $holds = $built = '';
+        foreach ($repositories as $name => $fqcn) {
+            $entity = self::shortName($fqcn);
+            $repoShort = self::shortName($repositoryTypes[$name]);
+            $holds .= ($holds === '' ? $says : '    /** ') . "@var {$repoShort}<{$entity}>" . ($holds === '' ? "\n    " : '') . " */\n"
+                . "    private {$repoShort} \${$name};\n\n";
+            $built .= "        \$this->{$name} = new InMemoryRepository({$entity}::class);\n";
+        }
+
+        return $holds . "    protected function setUp(): void\n    {\n{$built}    }\n\n";
+    }
+
+    /**
      * Plugin-level behavioral judge when `make what=test plugin=<P> name=<P>Test` targets the plugin
      * itself and entities already exist under `src/Plugins/<P>/Entities/`.
      *
@@ -307,35 +344,30 @@ PHP;
      */
     private function judgeOfAPlugin(GenerationContext $context, string $plugin, string $judge, string $target): ?array
     {
-        [$appNamespace, $appDir] = ComposerAutoload::primaryNamespace($context->root) ?? ['App', 'src'];
-        $appDir = trim($appDir, '/');
-        $pluginDir = $context->root . '/' . $appDir . '/Plugins/' . $plugin;
-        $entities = OperationGenerator::entitiesIn($pluginDir);
-
+        [$appNamespace, $appDir] = GeneratorSupport::primaryNamespace($context->root);
+        $pluginDir = $context->root . '/' . trim($appDir, '/') . '/Plugins/' . $plugin;
         if ($this->hasTestingPackage($context->root) && is_file($pluginDir . '/' . $plugin . '.php')) {
             return $this->judgeOfAPluginWithTestApp($appNamespace, $plugin, $judge, $target);
         }
 
+        $entities = OperationGenerator::entitiesIn($pluginDir);
         if ($entities === []) {
             return null;
         }
 
-        $uses = [
+        $uses = self::imports([
             'Milpa\\Data\\InMemoryRepository',
-            'Milpa\\Data\\RepositoryInterface',
             'PHPUnit\\Framework\\TestCase',
-        ];
-        $props = [];
-        $setupLines = [];
-        foreach ($entities as $entity) {
-            $uses[] = "{$appNamespace}\\Plugins\\{$plugin}\\Entities\\{$entity}";
-            $prop = lcfirst($entity) . 's';
-            $props[] = "    /** @var RepositoryInterface<{$entity}> */\n    private RepositoryInterface \${$prop};";
-            $setupLines[] = "        \$this->{$prop} = new InMemoryRepository({$entity}::class);";
-        }
-        $usesBlock = self::imports($uses);
-        $propsBlock = implode("\n\n", $props);
-        $setupBlock = implode("\n", $setupLines);
+            ...array_map(static fn (string $e): string => "{$appNamespace}\\Plugins\\{$plugin}\\Entities\\{$e}", $entities),
+        ]);
+        $propsBlock = implode("\n\n", array_map(
+            static fn (string $e): string => "    /** @var InMemoryRepository<{$e}> */\n    private InMemoryRepository \$" . lcfirst($e) . 's;',
+            $entities,
+        ));
+        $setupBlock = implode("\n", array_map(
+            static fn (string $e): string => '        $this->' . lcfirst($e) . "s = new InMemoryRepository({$e}::class);",
+            $entities,
+        ));
         $entityList = implode(', ', $entities);
 
         $contents = <<<PHP
@@ -345,7 +377,7 @@ declare(strict_types=1);
 
 namespace App\\Tests\\Plugins\\{$plugin};
 
-{$usesBlock}
+{$uses}
 
 /**
  * The behavioral judge of {@see \\{$appNamespace}\\Plugins\\{$plugin}\\{$target}}.
@@ -389,12 +421,7 @@ PHP;
     private function judgeOfAPluginWithTestApp(string $appNamespace, string $plugin, string $judge, string $target): array
     {
         $pluginFqcn = "{$appNamespace}\\Plugins\\{$plugin}\\{$plugin}";
-        $uses = [
-            $pluginFqcn,
-            'Milpa\\Testing\\TestApp',
-            'PHPUnit\\Framework\\TestCase',
-        ];
-        $usesBlock = self::imports($uses);
+        $usesBlock = self::imports([$pluginFqcn, 'Milpa\\Testing\\TestApp', 'PHPUnit\\Framework\\TestCase']);
 
         $contents = <<<PHP
 <?php
@@ -456,23 +483,16 @@ PHP;
     private function hasTestingPackage(string $root): bool
     {
         $root = rtrim($root, '/');
-        $installed = $root . '/vendor/composer/installed.json';
-        $packages = is_file($installed) ? (json_decode((string) file_get_contents($installed), true)['packages'] ?? []) : [];
-        if (is_array($packages) && in_array('milpa/testing', array_column($packages, 'name'), true)) {
-            return true;
-        }
-        $composer = $root . '/composer.json';
-        $manifest = is_file($composer) ? json_decode((string) file_get_contents($composer), true) : null;
-        return (is_array($manifest['require'] ?? null) && array_key_exists('milpa/testing', $manifest['require']))
+        $packages = is_file($installed = $root . '/vendor/composer/installed.json') ? (json_decode((string) file_get_contents($installed), true)['packages'] ?? []) : [];
+        $manifest = is_file($composer = $root . '/composer.json') ? json_decode((string) file_get_contents($composer), true) : null;
+
+        return (is_array($packages) && in_array('milpa/testing', array_column($packages, 'name'), true))
+            || (is_array($manifest['require'] ?? null) && array_key_exists('milpa/testing', $manifest['require']))
             || (is_array($manifest['require-dev'] ?? null) && array_key_exists('milpa/testing', $manifest['require-dev']));
     }
 
     /**
      * Splits `$name` into the judge class and the production class it judges.
-     *
-     * `TareaService` and `TareaServiceTest` both yield judge `TareaServiceTest` / target
-     * `TareaService`. A bare `Test` is a target named Test — stripping it would collapse the
-     * remainder to empty.
      *
      * @return array{0: string, 1: string}
      */
@@ -483,31 +503,21 @@ PHP;
         return [$target . 'Test', $target];
     }
 
-    /**
-     * Names the real target. When that class is not on disk yet, the next step is to create it
-     * (or implement judge and target together) — never "fill the judge, then land the body".
-     */
+    /** Names the real target so missing targets never teach a circular implement loop. */
     private function guidance(GenerationContext $context, string $judge, string $target): string
     {
-        if ($this->targetExists($context, $target)) {
-            return "This judge (class {$judge}) will run when {$target} lands. Fill it with `implement` declaring what {$target} must do.";
-        }
-
-        return "No {$target} exists yet in plugin {$context->plugin}. Create the target first, or implement the judge (class {$judge}) and {$target} together.";
+        return $this->targetExists($context, $target)
+            ? "This judge (class {$judge}) will run when {$target} lands. Fill it with `implement` declaring what {$target} must do."
+            : "No {$target} exists yet in plugin {$context->plugin}. Create the target first, or implement the judge (class {$judge}) and {$target} together.";
     }
 
     /** True when `$target.php` already lives under `src/Plugins/<plugin>/`. */
     private function targetExists(GenerationContext $context, string $target): bool
     {
-        $tree = $context->root . '/src/Plugins/' . $context->plugin;
-        if (!is_dir($tree)) {
+        if (!is_dir($tree = $context->root . '/src/Plugins/' . $context->plugin)) {
             return false;
         }
-
-        $iterator = new \RecursiveIteratorIterator(
-            new \RecursiveDirectoryIterator($tree, \FilesystemIterator::SKIP_DOTS),
-        );
-        foreach ($iterator as $entry) {
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($tree, \FilesystemIterator::SKIP_DOTS)) as $entry) {
             if ($entry instanceof \SplFileInfo && $entry->getFilename() === $target . '.php') {
                 return true;
             }

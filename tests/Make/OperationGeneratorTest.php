@@ -657,6 +657,8 @@ final class OperationGeneratorTest extends TestCase
             'operation' => 'herramientas:registrar',
             'fields' => 'codigo:string, nombre:string',
         ]));
+        // Pin an app without AtomicRepository so this assertion stays deterministic on both milpa/data 0.6.x and 0.7.x.
+        mkdir($this->root . '/vendor/milpa/data/src', 0o775, true);
 
         $result = $this->make('PrestarHerramienta', [
             'operation' => 'herramientas:prestar',
@@ -675,10 +677,106 @@ final class OperationGeneratorTest extends TestCase
         self::assertStringContainsString($expectedSibling, $guidance);
         self::assertStringContainsString("return `['ok' => false, 'error' => '...']`", $code);
         self::assertStringContainsString('`RepositoryInterface::save($entity)` returns the id it stored; the readonly entity is not changed', $code);
+        self::assertStringNotContainsString('AtomicRepository', $code, 'AtomicRepository guidance is omitted when milpa/data does not ship it');
         self::assertSame(1, substr_count($guidance, 'returns the id it stored'));
         self::assertStringContainsString('return ok: false with an error message (never ok: true)', $guidance);
         self::assertStringNotContainsString('herramientas:prestar(', $code, 'an operation never lists itself as its own sibling');
         $this->assertPhpLints($code);
+    }
+
+    public function testAtomicRepositoryGuidanceIsEmittedOnlyForMutatingOperationsWhenAvailable(): void
+    {
+        $this->write((new EntityGenerator())->generate(new GenerationContext(
+            $this->plugin,
+            'Herramienta',
+            ['flavor' => 'runtime', 'fields' => 'nombre:string'],
+            $this->root,
+        )));
+
+        // App on milpa/data 0.6.x (vendor/milpa/data/src without AtomicRepository.php): never advertised.
+        $dataSrc = $this->root . '/vendor/milpa/data/src';
+        mkdir($dataSrc, 0o775, true);
+        file_put_contents($dataSrc . '/RepositoryInterface.php', "<?php\nnamespace Milpa\\Data;\ninterface RepositoryInterface {}\n");
+
+        $withoutAtomic = $this->make('PrestarHerramienta', ['operation' => 'herramientas:prestar']);
+        self::assertStringNotContainsString('AtomicRepository', $this->fileNamed($withoutAtomic->files, 'PrestarHerramienta.php')->contents);
+        self::assertStringNotContainsString('AtomicRepository', (string) $withoutAtomic->guidance);
+
+        // App on milpa/data 0.7.x (AtomicRepository.php present): emitted for mutating ops, omitted for #[Reads].
+        file_put_contents($dataSrc . '/AtomicRepository.php', "<?php\nnamespace Milpa\\Data;\ninterface AtomicRepository extends RepositoryInterface {}\n");
+
+        $mutating = $this->make('PrestarHerramienta', ['operation' => 'herramientas:prestar']);
+        $mutatingCode = $this->fileNamed($mutating->files, 'PrestarHerramienta.php')->contents;
+        self::assertStringContainsString('`Milpa\\Data\\AtomicRepository`', $mutatingCode);
+        self::assertStringContainsString('transition($id, fn (?Entity $row): ?Entity)', $mutatingCode);
+        self::assertStringContainsString('transitionAll(fn (Entity $row): ?Entity)', $mutatingCode);
+        self::assertStringContainsString('returning `null` writes nothing', $mutatingCode);
+        self::assertStringContainsString('`Milpa\\Data\\AtomicRepository`', (string) $mutating->guidance);
+
+        $readOnly = $this->make('ListarHerramientas', ['operation' => 'herramientas:listar', 'reads' => '1']);
+        self::assertStringNotContainsString('AtomicRepository', $this->fileNamed($readOnly->files, 'ListarHerramientas.php')->contents);
+        self::assertStringNotContainsString('AtomicRepository', (string) $readOnly->guidance);
+    }
+
+    public function testSingleEntityEntryResolvesAtomicRepositoryAndPassesPhpStanLevelEight(): void
+    {
+        $this->write((new EntityGenerator())->generate(new GenerationContext($this->plugin, 'Herramienta', ['flavor' => 'runtime', 'fields' => 'nombre:string'], $this->root)));
+        $result = $this->make('PrestarHerramienta', ['operation' => 'herramientas:prestar', 'entity' => 'Herramienta']);
+        $this->write($result);
+
+        $plugin = $this->fileNamed($result->files, $this->plugin . '.php')->contents;
+        self::assertStringContainsString(
+            "(\$type === \\Milpa\\Data\\RepositoryInterface::class || \$type === 'Milpa\\\\Data\\\\AtomicRepository')",
+            $plugin,
+        );
+
+        // Execute the generated single-entity resolver directly for both repository types and an unrelated class.
+        $entry = OperationGenerator::entry(
+            "App\\Plugins\\{$this->plugin}\\Operations\\PrestarHerramienta",
+            "App\\Plugins\\{$this->plugin}\\Entities\\Herramienta",
+        );
+        self::assertSame(1, preg_match('/fn \(string \$type\): object => .+(?=\),$)/', $entry, $m));
+        $asked = [];
+        $container = $this->createStub(DIContainerInterface::class);
+        $container->method('get')->willReturnCallback(static function (string $id) use (&$asked): object {
+            $asked[] = $id;
+
+            return new \stdClass();
+        });
+        $holder = new class ($container, $m[0]) {
+            /** @var \Closure(string): object */
+            public \Closure $resolver;
+
+            public function __construct(private readonly DIContainerInterface $container, string $expr)
+            {
+                /** @var \Closure(string): object $fn */
+                $fn = eval("return {$expr};");
+                $this->resolver = $fn;
+            }
+        };
+
+        ($holder->resolver)(RepositoryInterface::class);
+        ($holder->resolver)('Milpa\\Data\\AtomicRepository');
+        ($holder->resolver)('ArrayObject');
+        self::assertSame([
+            "App\\Plugins\\{$this->plugin}\\Entities\\HerramientaRepository",
+            "App\\Plugins\\{$this->plugin}\\Entities\\HerramientaRepository",
+            'ArrayObject',
+        ], $asked);
+
+        // Verify generated plugin + operation pass PHPStan Level 8 even on milpa/data 0.6.x (no AtomicRepository class).
+        $vendor = \dirname(__DIR__, 2) . '/vendor';
+        $pluginDir = $this->root . '/src/Plugins/' . $this->plugin;
+        file_put_contents($this->root . '/phpstan.neon', "parameters:\n    level: 8\n    tmpDir: {$this->root}/cache\n    paths:\n        - {$pluginDir}\n");
+        exec(implode(' ', array_map(escapeshellarg(...), [
+            \PHP_BINARY, '-d', 'memory_limit=1G', $vendor . '/bin/phpstan', 'analyse', '--configuration=' . $this->root . '/phpstan.neon',
+            '--autoload-file=' . $vendor . '/autoload.php', '--no-progress', '--error-format=json',
+        ])) . ' 2>/dev/null', $out, $exit);
+        $report = json_decode(implode("\n", $out), true);
+        self::assertIsArray($report);
+        self::assertSame(0, $exit, implode("\n", $out));
+        self::assertSame([], $report['errors']);
+        self::assertSame([], $report['files']);
     }
 
     /**

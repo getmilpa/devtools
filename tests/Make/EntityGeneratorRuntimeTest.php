@@ -465,19 +465,268 @@ final class EntityGeneratorRuntimeTest extends TestCase
         $this->assertStringContainsString('use App\\Plugins\\BlogPlugin\\Enums\\ArticleStatus;', $code);
         $this->assertStringContainsString('public ArticleStatus $status,', $code);
         $this->assertStringContainsString("'status' => \$this->status->value,", $code);
-        $this->assertStringContainsString("\$rawStatus = \$row['status'] ?? '';", $code);
-        $this->assertStringContainsString("status: ArticleStatus::from(is_string(\$rawStatus) ? \$rawStatus : ''),", $code);
+        $this->assertStringContainsString("\$rawStatus = \$row['status'] ?? null;", $code);
+        $this->assertStringContainsString("if (!array_key_exists('status', \$row)) {", $code);
+        $this->assertStringContainsString('$hydratedStatus = ArticleStatus::cases()[0];', $code);
+        $this->assertStringContainsString('ArticleStatus::from($rawStatus)', $code);
+        $this->assertStringContainsString('status: $hydratedStatus,', $code);
 
         $this->assertStringContainsString('use DateTime;', $code);
         $this->assertStringContainsString('public ?DateTime $publishedAt,', $code);
         $this->assertStringContainsString("'publishedAt' => \$this->publishedAt?->format(DATE_ATOM),", $code);
         $this->assertStringContainsString("\$rawPublishedAt = \$row['publishedAt'] ?? null;", $code);
         $this->assertStringContainsString(
-            "publishedAt: is_string(\$rawPublishedAt) ? new DateTime(\$rawPublishedAt) : null,",
+            "publishedAt: \$rawPublishedAt === null || \$rawPublishedAt === '' ? null : (\$rawPublishedAt instanceof \\DateTimeInterface ? DateTime::createFromInterface(\$rawPublishedAt) : (is_string(\$rawPublishedAt) ? new DateTime(\$rawPublishedAt) : throw new \\ValueError('Invalid datetime value for publishedAt'))),",
             $code,
         );
 
         $this->assertPhpLints($code);
+    }
+
+    /**
+     * Option-A runtime `fromArray()` hydration for backed enums (string-backed, int-backed, and
+     * referenced-before-creation) and DateTime fields: absent keys, `null`, and `''` fall back
+     * defensively (`cases()[0]`, `new DateTime('now')`, or `null`), while invalid non-empty values
+     * fail closed with `\ValueError` / `\DateMalformedStringException` on both nullable and
+     * non-nullable fields. Generated code passes PHPStan Level 8 with 0 errors.
+     */
+    #[RunInSeparateProcess]
+    public function testDefensiveEnumAndDateTimeHydrationHandlesEmptyAndInvalidRowsAndPassesPhpStanLevelEight(): void
+    {
+        $enumsDir = $this->root . '/src/Plugins/ShopPlugin/Enums';
+        mkdir($enumsDir, 0o775, true);
+        // Pre-existing int-backed enum with a decoy docblock mentioning `: string` to prove comments are ignored.
+        file_put_contents(
+            $enumsDir . '/OrderPriority.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\ShopPlugin\\Enums;\n\n/** Example: enum OrderPriority: string */\nenum OrderPriority: int\n{\n    case Low = 1;\n    case High = 2;\n}\n",
+        );
+
+        $ctx = new GenerationContext(
+            plugin: 'ShopPlugin',
+            name: 'Order',
+            options: [
+                'flavor' => 'runtime',
+                'fields' => 'code:string, amount:int, ratio:float, paid:bool, '
+                    . 'status:enum:OrderStatus(pending,shipped), ?cancelReason:enum:CancelReason(buyer,stock), '
+                    . 'priority:enum:OrderPriority, ?backupPriority:enum:OrderPriority, '
+                    . 'channel:enum:OrderChannel, ?optChannel:enum:OrderChannel, '
+                    . 'tier:enum:CustomerTier, ?optTier:enum:CustomerTier, '
+                    . 'createdAt:datetime, ?shippedAt:datetime',
+            ],
+            root: $this->root,
+        );
+
+        $result = (new EntityGenerator())->generate($ctx);
+        foreach ($result->files as $file) {
+            @mkdir(\dirname($file->path), 0o775, true);
+            file_put_contents($file->path, $file->contents);
+        }
+
+        // Referenced enums created AFTER entity generation (one string-backed, one int-backed).
+        file_put_contents(
+            $enumsDir . '/OrderChannel.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\ShopPlugin\\Enums;\n\nenum OrderChannel: string\n{\n    case Web = 'web';\n    case Pos = 'pos';\n}\n",
+        );
+        file_put_contents(
+            $enumsDir . '/CustomerTier.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\ShopPlugin\\Enums;\n\nenum CustomerTier: int\n{\n    case Basic = 10;\n    case Vip = 20;\n}\n",
+        );
+
+        $entityCode = $this->fileNamed($result->files, 'Order.php')->contents;
+        $this->assertStringContainsString('filter_var($rawPriority, FILTER_VALIDATE_INT)', $entityCode, 'docblock comment must not spoof OrderPriority as string-backed');
+
+        // 1. PHPStan Level 8 passes with 0 errors across generated entity + all enums.
+        $vendor = \dirname(__DIR__, 2) . '/vendor';
+        $pluginDir = $this->root . '/src/Plugins/ShopPlugin';
+        file_put_contents(
+            $this->root . '/phpstan.neon',
+            "parameters:\n    level: 8\n    tmpDir: {$this->root}/cache\n    paths:\n        - {$pluginDir}/Entities\n        - {$pluginDir}/Enums\n",
+        );
+        exec(implode(' ', array_map(escapeshellarg(...), [
+            \PHP_BINARY, '-d', 'memory_limit=1G', $vendor . '/bin/phpstan', 'analyse',
+            '--configuration=' . $this->root . '/phpstan.neon',
+            '--autoload-file=' . $vendor . '/autoload.php',
+            '--no-progress', '--error-format=json',
+        ])) . ' 2>/dev/null', $stanOut, $stanExit);
+        $report = json_decode(implode("\n", $stanOut), true);
+        $this->assertIsArray($report);
+        $this->assertSame(0, $stanExit, implode("\n", $stanOut));
+        $this->assertSame([], $report['errors']);
+        $this->assertSame([], $report['files']);
+
+        // 2. Runtime behavior checks.
+        foreach (['OrderPriority', 'OrderStatus', 'CancelReason', 'OrderChannel', 'CustomerTier'] as $enumClass) {
+            require_once $enumsDir . '/' . $enumClass . '.php';
+        }
+        require_once $this->fileNamed($result->files, 'Order.php')->path;
+
+        /** @var class-string<EntityInterface> $orderClass */
+        $orderClass = $result->verifyTarget;
+
+        // Absent keys hydrate defensively for every field; nullable enums and DateTime fields also tolerate null and ''.
+        $empty = $orderClass::fromArray([]);
+        $this->assertNull($empty->id());
+        $this->assertSame('', $empty->code);
+        $this->assertSame(0, $empty->amount);
+        $this->assertSame(0.0, $empty->ratio);
+        $this->assertFalse($empty->paid);
+        $this->assertSame('pending', $empty->status->value);
+        $this->assertNull($empty->cancelReason);
+        $this->assertSame(1, $empty->priority->value);
+        $this->assertNull($empty->backupPriority);
+        $this->assertSame('web', $empty->channel->value);
+        $this->assertNull($empty->optChannel);
+        $this->assertSame(10, $empty->tier->value);
+        $this->assertNull($empty->optTier);
+        $this->assertInstanceOf(\DateTime::class, $empty->createdAt);
+        $this->assertNull($empty->shippedAt);
+
+        foreach ([
+            'nulls' => [
+                'cancelReason' => null, 'backupPriority' => null, 'optChannel' => null, 'optTier' => null,
+                'createdAt' => null, 'shippedAt' => null,
+            ],
+            'empty-strings' => [
+                'cancelReason' => '', 'backupPriority' => '', 'optChannel' => '', 'optTier' => '',
+                'createdAt' => '', 'shippedAt' => '',
+            ],
+        ] as $label => $input) {
+            $row = $orderClass::fromArray($input);
+            $this->assertSame('pending', $row->status->value, $label);
+            $this->assertNull($row->cancelReason, $label);
+            $this->assertSame(1, $row->priority->value, $label);
+            $this->assertNull($row->backupPriority, $label);
+            $this->assertSame('web', $row->channel->value, $label);
+            $this->assertNull($row->optChannel, $label);
+            $this->assertSame(10, $row->tier->value, $label);
+            $this->assertNull($row->optTier, $label);
+            $this->assertInstanceOf(\DateTime::class, $row->createdAt, $label);
+            $this->assertNull($row->shippedAt, $label);
+        }
+
+        // Invalid values — including explicit null or '' on non-nullable enums — MUST fail closed.
+        $invalidCases = [
+            'explicit null on required string enum' => [['status' => null], \ValueError::class],
+            'empty string on required string enum' => [['status' => ''], \ValueError::class],
+            'explicit null on required int enum' => [['priority' => null], \ValueError::class],
+            'empty string on required int enum' => [['priority' => ''], \ValueError::class],
+            'explicit null on required late string enum' => [['channel' => null], \ValueError::class],
+            'empty string on required late string enum' => [['channel' => ''], \ValueError::class],
+            'explicit null on required late int enum' => [['tier' => null], \ValueError::class],
+            'empty string on required late int enum' => [['tier' => ''], \ValueError::class],
+            'unknown required string enum' => [['status' => 'entregada'], \ValueError::class],
+            'unknown nullable string enum' => [['cancelReason' => 'entregada'], \ValueError::class],
+            'wrong type on string enum' => [['status' => ['bad']], \ValueError::class],
+            'bool on string enum' => [['status' => true], \ValueError::class],
+            'unknown required int enum' => [['priority' => 999], \ValueError::class],
+            'unknown nullable int enum' => [['backupPriority' => 999], \ValueError::class],
+            'trailing junk on int enum' => [['priority' => '2abc'], \ValueError::class],
+            'trailing junk on nullable int enum' => [['backupPriority' => '2abc'], \ValueError::class],
+            'unknown late string enum' => [['channel' => 'entregada'], \ValueError::class],
+            'unknown nullable late string enum' => [['optChannel' => 'entregada'], \ValueError::class],
+            'int on late string enum' => [['channel' => 42], \ValueError::class],
+            'array on late string enum' => [['channel' => ['bad']], \ValueError::class],
+            'unknown late int enum' => [['tier' => 999], \ValueError::class],
+            'trailing junk on late int enum' => [['tier' => '20abc'], \ValueError::class],
+            'non-numeric string on nullable late int enum' => [['optTier' => 'wrong_type'], \ValueError::class],
+            'malformed required datetime' => [['createdAt' => '10/marzo/2026'], \DateMalformedStringException::class],
+            'malformed nullable datetime' => [['shippedAt' => 'ayer no más'], \DateMalformedStringException::class],
+            'non-string required datetime' => [['createdAt' => 12345], \ValueError::class],
+            'array nullable datetime' => [['shippedAt' => ['bad']], \ValueError::class],
+        ];
+        foreach ($invalidCases as $label => [$rowInput, $expectedException]) {
+            $thrown = null;
+            try {
+                $orderClass::fromArray($rowInput);
+            } catch (\Throwable $e) {
+                $thrown = $e;
+            }
+            $this->assertInstanceOf($expectedException, $thrown, "{$label} must fail closed with {$expectedException}");
+        }
+
+        // Valid values (including numeric string for late-created int enum and DateTimeImmutable) round-trip cleanly.
+        $valid = $orderClass::fromArray([
+            'id' => 'ord-9',
+            'code' => 'ORD-9',
+            'amount' => 3,
+            'ratio' => 1.5,
+            'paid' => true,
+            'status' => 'shipped',
+            'cancelReason' => 'stock',
+            'priority' => 2,
+            'backupPriority' => '2',
+            'channel' => 'pos',
+            'optChannel' => 'web',
+            'tier' => '20',
+            'optTier' => 10,
+            'createdAt' => new \DateTimeImmutable('2026-03-10T12:00:00+00:00'),
+            'shippedAt' => '2026-03-11T15:30:00+00:00',
+        ]);
+        $this->assertSame('ord-9', $valid->id());
+        $this->assertSame('shipped', $valid->status->value);
+        $this->assertSame('stock', $valid->cancelReason?->value);
+        $this->assertSame(2, $valid->priority->value);
+        $this->assertSame(2, $valid->backupPriority?->value);
+        $this->assertSame('pos', $valid->channel->value);
+        $this->assertSame('web', $valid->optChannel?->value);
+        $this->assertSame(20, $valid->tier->value);
+        $this->assertSame(10, $valid->optTier?->value);
+        $this->assertSame('2026-03-10T12:00:00+00:00', $valid->createdAt->format(\DATE_ATOM));
+        $this->assertSame('2026-03-11T15:30:00+00:00', $valid->shippedAt?->format(\DATE_ATOM));
+        $this->assertSame($valid->toArray(), $orderClass::fromArray($valid->toArray())->toArray());
+    }
+
+    public function testUnitEnumAndZeroCaseEnumAreRefusedFailClosed(): void
+    {
+        $enumsDir = $this->root . '/src/Plugins/ShopPlugin/Enums';
+        mkdir($enumsDir, 0o775, true);
+
+        file_put_contents(
+            $enumsDir . '/UnitStatus.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\ShopPlugin\\Enums;\n\nenum UnitStatus\n{\n    case Open;\n}\n",
+        );
+        try {
+            (new EntityGenerator())->generate(new GenerationContext(
+                plugin: 'ShopPlugin',
+                name: 'Ticket',
+                options: ['flavor' => 'runtime', 'fields' => 'status:enum:UnitStatus'],
+                root: $this->root,
+            ));
+            $this->fail('unit enum must be refused');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('unit enum without a scalar backing type', $e->getMessage());
+        }
+
+        // 0-case backed enum (even with commented case and switch case) must be refused.
+        file_put_contents(
+            $enumsDir . '/EmptyStatus.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\ShopPlugin\\Enums;\n\nenum EmptyStatus: string\n{\n    // case Fake = 'fake';\n    public static function helper(int \$x): int\n    {\n        switch (\$x) {\n            case 1:\n                return 1;\n            default:\n                return 0;\n        }\n    }\n}\n",
+        );
+        try {
+            (new EntityGenerator())->generate(new GenerationContext(
+                plugin: 'ShopPlugin',
+                name: 'Ticket',
+                options: ['flavor' => 'runtime', 'fields' => 'status:enum:EmptyStatus'],
+                root: $this->root,
+            ));
+            $this->fail('0-case backed enum must be refused');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('declares no cases', $e->getMessage());
+        }
+
+        // UTF-8 PHP identifiers in enum case names are accepted as valid backed cases.
+        file_put_contents(
+            $enumsDir . '/Acento.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\ShopPlugin\\Enums;\n\nenum Acento: string\n{\n    case Único = 'unico';\n}\n",
+        );
+        $utf8Result = (new EntityGenerator())->generate(new GenerationContext(
+            plugin: 'ShopPlugin',
+            name: 'Etiqueta',
+            options: ['flavor' => 'runtime', 'fields' => 'acento:enum:Acento'],
+            root: $this->root,
+        ));
+        $this->assertStringContainsString('Acento::from($rawAcento)', $utf8Result->files[0]->contents);
+        $this->assertPhpLints($utf8Result->files[0]->contents);
     }
 
     /**

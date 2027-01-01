@@ -92,7 +92,7 @@ final class CrossPluginEntityAndNeedsTest extends TestCase
             $op,
         );
         self::assertStringContainsString(
-            "fn (string \$type, string \$name): object => \$type === \\Milpa\\Data\\RepositoryInterface::class "
+            "fn (string \$type, string \$name): object => (\$type === \\Milpa\\Data\\RepositoryInterface::class || \$type === 'Milpa\\\\Data\\\\AtomicRepository') "
             . "? \$this->container->get(match (\$name) { 'athletes' => \\App\\Plugins\\{$this->plugin}\\Entities\\Athlete::class . 'Repository', "
             . "'organizations' => \\App\\Plugins\\{$this->otherPlugin}\\Entities\\Organization::class . 'Repository', default => \$type }) "
             . ': $this->container->get($type)',
@@ -464,13 +464,19 @@ final class CrossPluginEntityAndNeedsTest extends TestCase
     public function testRepositoryInterfaceInNeedsWithZeroEntitiesIsRefusedFailClosed(): void
     {
         // Plugin has 2 entities (Athlete, Item) and none named -> $repositories === [].
-        foreach (['Milpa\\Data\\RepositoryInterface', '\\Milpa\\Data\\RepositoryInterface'] as $needs) {
+        foreach ([
+            'Milpa\\Data\\RepositoryInterface',
+            '\\Milpa\\Data\\RepositoryInterface',
+            'Milpa\\Data\\AtomicRepository',
+            '\\Milpa\\Data\\AtomicRepository',
+            'milpa\\data\\atomicrepository',
+        ] as $needs) {
             try {
                 $this->make('NeedsRepoAlone', [
                     'operation' => 'enrollment:needs-repo',
                     'needs' => $needs,
                 ]);
-                self::fail("RepositoryInterface in needs («{$needs}») must be refused even with 0 entities");
+                self::fail("repository interface in needs («{$needs}») must be refused even with 0 entities");
             } catch (\InvalidArgumentException $e) {
                 self::assertStringContainsString('never registered by class alone', $e->getMessage());
                 self::assertStringContainsString('entity=<Entity>', $e->getMessage());

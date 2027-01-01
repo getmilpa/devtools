@@ -304,6 +304,121 @@ final class TheJudgeOfAnOperationHoldsWhatItWorksThroughTest extends TestCase
         self::assertStringContainsString('No ListarCajas exists yet', (string) $result->guidance);
     }
 
+    public function testTheJudgeOfAnOperationUsingAtomicRepositoryWiresTypedInMemoryRepository(): void
+    {
+        $this->house();
+        $file = "{$this->root}/src/Plugins/{$this->plugin}/Operations/GuardarCaja.php";
+        $updated = str_replace(
+            ['use Milpa\\Data\\RepositoryInterface;', 'RepositoryInterface $cajas'],
+            ['use Milpa\\Data\\AtomicRepository;', 'AtomicRepository $cajas'],
+            (string) file_get_contents($file),
+            $replaced,
+        );
+        self::assertSame(2, $replaced);
+        file_put_contents($file, $updated);
+
+        $judge = $this->judge('GuardarCaja')->files[0]->contents;
+
+        self::assertStringContainsString("use App\\Plugins\\{$this->plugin}\\Entities\\Caja;", $judge);
+        self::assertStringContainsString('use Milpa\\Data\\AtomicRepository;', $judge);
+        self::assertStringContainsString('use Milpa\\Data\\InMemoryRepository;', $judge);
+        self::assertStringNotContainsString('use Milpa\\Data\\RepositoryInterface;', $judge);
+        self::assertStringContainsString('@var AtomicRepository<Caja>', $judge);
+        self::assertStringContainsString('private AtomicRepository $cajas;', $judge);
+        self::assertStringContainsString('$this->cajas = new InMemoryRepository(Caja::class);', $judge);
+        self::assertStringContainsString("\$answer = (new GuardarCaja(etiqueta: '…'))->run(\$this->cajas);", $judge);
+
+        // FQCN parameter hint works identically.
+        file_put_contents($file, str_replace('AtomicRepository $cajas', '\\Milpa\\Data\\AtomicRepository $cajas', $updated));
+        self::assertSame($judge, $this->judge('GuardarCaja')->files[0]->contents);
+
+        // Unrecognized custom suffix and shadowed non-Milpa alias stay fail-closed.
+        file_put_contents($file, str_replace('AtomicRepository $cajas', 'CustomAtomicRepository $cajas', $updated));
+        $custom = $this->judge('GuardarCaja')->files[0]->contents;
+        self::assertStringNotContainsString('InMemoryRepository', $custom);
+        self::assertStringContainsString('->run(/* CustomAtomicRepository $cajas */);', $custom);
+
+        // Qualified `Data\AtomicRepository` and aliased `Store\AtomicRepository` / `AtomicStore` resolve cleanly.
+        file_put_contents(
+            $file,
+            str_replace(
+                ['use Milpa\\Data\\AtomicRepository;', 'AtomicRepository $cajas'],
+                ['use Milpa\\Data;', 'Data\\AtomicRepository $cajas'],
+                $updated,
+            ),
+        );
+        self::assertSame($judge, $this->judge('GuardarCaja')->files[0]->contents);
+
+        file_put_contents(
+            $file,
+            str_replace(
+                ['use Milpa\\Data\\AtomicRepository;', 'AtomicRepository $cajas'],
+                ['use Milpa\\Data as Store;', 'Store\\AtomicRepository $cajas'],
+                $updated,
+            ),
+        );
+        self::assertSame($judge, $this->judge('GuardarCaja')->files[0]->contents);
+
+        file_put_contents(
+            $file,
+            str_replace(
+                ['use Milpa\\Data\\AtomicRepository;', 'AtomicRepository $cajas'],
+                ['use Milpa\\Data\\AtomicRepository as AtomicStore;', 'AtomicStore $cajas'],
+                $updated,
+            ),
+        );
+        self::assertSame($judge, $this->judge('GuardarCaja')->files[0]->contents);
+
+        // Grouped `use Milpa\Data\{AtomicRepository as Cajas};` resolves cleanly too.
+        file_put_contents(
+            $file,
+            str_replace(
+                ['use Milpa\\Data\\AtomicRepository;', 'AtomicRepository $cajas'],
+                ['use Milpa\\Data\\{AtomicRepository as Cajas};', 'Cajas $cajas'],
+                $updated,
+            ),
+        );
+        self::assertSame($judge, $this->judge('GuardarCaja')->files[0]->contents);
+
+        // Non-Milpa `use App\Data;` with `Data\RepositoryInterface` stays fail-closed.
+        file_put_contents(
+            $file,
+            str_replace(
+                ['use Milpa\\Data\\AtomicRepository;', 'AtomicRepository $cajas'],
+                ['use App\\Data;', 'Data\\RepositoryInterface $cajas'],
+                $updated,
+            ),
+        );
+        self::assertStringContainsString('->run(/* Data\\RepositoryInterface $cajas */);', $this->judge('GuardarCaja')->files[0]->contents);
+    }
+
+    public function testTheJudgeOfAMultiEntityOperationMixingRepositoryInterfaceAndAtomicRepositoryKeepsEachType(): void
+    {
+        $this->house(entities: ['Estante', 'Caja'], operation: ['entity' => 'Estante,Caja']);
+        $file = "{$this->root}/src/Plugins/{$this->plugin}/Operations/GuardarCaja.php";
+        $updated = str_replace(
+            'RepositoryInterface $estantes, RepositoryInterface $cajas',
+            'RepositoryInterface $estantes, \\Milpa\\Data\\AtomicRepository $cajas',
+            (string) file_get_contents($file),
+            $replaced,
+        );
+        self::assertSame(1, $replaced);
+        file_put_contents($file, $updated);
+
+        $judge = $this->judge('GuardarCaja')->files[0]->contents;
+
+        self::assertStringContainsString('use Milpa\\Data\\AtomicRepository;', $judge);
+        self::assertStringContainsString('use Milpa\\Data\\InMemoryRepository;', $judge);
+        self::assertStringContainsString('use Milpa\\Data\\RepositoryInterface;', $judge);
+        self::assertStringContainsString('@var RepositoryInterface<Estante>', $judge);
+        self::assertStringContainsString('private RepositoryInterface $estantes;', $judge);
+        self::assertStringContainsString('@var AtomicRepository<Caja>', $judge);
+        self::assertStringContainsString('private AtomicRepository $cajas;', $judge);
+        self::assertStringContainsString('$this->estantes = new InMemoryRepository(Estante::class);', $judge);
+        self::assertStringContainsString('$this->cajas = new InMemoryRepository(Caja::class);', $judge);
+        self::assertStringContainsString('->run($this->estantes, $this->cajas);', $judge);
+    }
+
     /** A plugin-level judge (`<Plugin>Test`) holds typed in-memory repositories for the plugin's entities. */
     public function testTheJudgeOfAPluginHoldsTypedInMemoryRepositoriesForItsEntities(): void
     {
@@ -316,9 +431,11 @@ final class TheJudgeOfAnOperationHoldsWhatItWorksThroughTest extends TestCase
         self::assertStringContainsString("use App\\Plugins\\{$this->plugin}\\Entities\\Caja;", $judge);
         self::assertStringContainsString("use App\\Plugins\\{$this->plugin}\\Entities\\Estante;", $judge);
         self::assertStringContainsString('use Milpa\\Data\\InMemoryRepository;', $judge);
-        self::assertStringContainsString('use Milpa\\Data\\RepositoryInterface;', $judge);
-        self::assertStringContainsString('/** @var RepositoryInterface<Caja> */', $judge);
-        self::assertStringContainsString('/** @var RepositoryInterface<Estante> */', $judge);
+        self::assertStringNotContainsString('use Milpa\\Data\\RepositoryInterface;', $judge);
+        self::assertStringContainsString('/** @var InMemoryRepository<Caja> */', $judge);
+        self::assertStringContainsString('/** @var InMemoryRepository<Estante> */', $judge);
+        self::assertStringContainsString('private InMemoryRepository $cajas;', $judge);
+        self::assertStringContainsString('private InMemoryRepository $estantes;', $judge);
         self::assertStringContainsString('$this->cajas = new InMemoryRepository(Caja::class);', $judge);
         self::assertStringContainsString('$this->estantes = new InMemoryRepository(Estante::class);', $judge);
         self::assertStringContainsString('self::fail(', $judge);

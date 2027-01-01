@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.62.4](https://github.com/getmilpa/devtools/compare/v0.62.3...v0.62.4) (2027-01-01)
+
+
+### Bug Fixes
+
+* **devtools:** validate operation --needs, support cross-plugin entities, and break plugin entry behavior deadlock ([#281](https://github.com/getmilpa/devtools/issues/281)) ([339522b](https://github.com/getmilpa/devtools/commit/339522b7bea882905cb92e0b4fa2c8911be4c042))
+
 ## [0.62.3](https://github.com/getmilpa/devtools/compare/v0.62.2...v0.62.3) (2027-01-01)
 
 

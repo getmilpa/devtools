@@ -17,6 +17,28 @@ use Milpa\DevTools\Make\PlannedFile;
  */
 final class ImplementBehavior
 {
+    /** Whether `$target` is the plugin entry class (`src/Plugins/<Plugin>/<Plugin>.php`). */
+    public static function isPluginEntry(ImplementStaging $target): bool
+    {
+        return $target->relative === 'src/Plugins/' . $target->plugin . '/' . $target->plugin . '.php';
+    }
+
+    /**
+     * Captures pre-publish state: the expected untouched test scaffold and, exclusively for plugin entry
+     * classes with a non-stub behavioral test, the pre-edit PHPUnit baseline.
+     *
+     * @return array{stub: ?PlannedFile, baseline: ?PluginBehaviorBaseline}
+     */
+    public static function preflight(ImplementStaging $target, ?string $runner): array
+    {
+        $stub = self::expectedStub($target);
+
+        return [
+            'stub' => $stub,
+            'baseline' => self::capturePluginBaseline($target, $runner, $stub),
+        ];
+    }
+
     /** Snapshot the untouched `make test` placeholder before publishing a subject candidate. */
     public static function expectedStub(ImplementStaging $target): ?PlannedFile
     {
@@ -36,8 +58,13 @@ final class ImplementBehavior
     /** An unavailable judge is declared explicitly. A failed test retains its own evidence.
      * @return string|array<string,mixed>
      */
-    public static function judge(ImplementStaging $target, ?string $runner, string $content, ?PlannedFile $expectedStub = null): string|array
-    {
+    public static function judge(
+        ImplementStaging $target,
+        ?string $runner,
+        string $content,
+        ?PlannedFile $expectedStub = null,
+        ?PluginBehaviorBaseline $baseline = null,
+    ): string|array {
         $test = self::testFor($target->root, $target->plugin, $target->class);
         if ($test === null) {
             return '; behavior unjudged — no test declares what this class must do';
@@ -61,10 +88,21 @@ final class ImplementBehavior
         if ($exit === 0) {
             return ', behavior (' . $judge . ' green)';
         }
+        $verdict = implode("\n", $lines);
+        if ($baseline !== null && self::isPluginEntry($target) && \is_string($selector)) {
+            $post = PluginBehaviorBaseline::parse($exit, $verdict, $selector);
+            if ($baseline->allowsNonRegressing($post)) {
+                $total = $post->totalUnsatisfied();
+
+                return '; behavior unverified — ' . $judge . ' still has ' . $total
+                    . ' pre-existing failure(s) unchanged from pre-edit baseline; plugin wiring landed after '
+                    . 'static analysis and construction passed so dependent classes can be updated — make '
+                    . $judge . ' green with `test` before promoting';
+            }
+        }
         // A red judge can name an unfilled collaborator. Surface the specific scaffolds
         // alongside the verdict, without treating a missing count as diagnostic credit (1156).
         $scaffolds = self::scaffoldsNamedBy($target->root, $target->plugin, $target->class, (string) file_get_contents($test));
-        $verdict = implode("\n", $lines);
         return [
             'phase' => 'behavior',
             'error' => 'refused: the class\'s own test judges this behavior red — ' . $judge . " said:\n"
@@ -76,6 +114,35 @@ final class ImplementBehavior
             'result' => ['exit' => $exit, ...PhpUnitSummary::counts($verdict)],
             'context' => ['scaffolds' => $scaffolds],
         ];
+    }
+
+    /** Captures a pre-edit PHPUnit baseline exclusively for a plugin entry class with an active test. */
+    private static function capturePluginBaseline(
+        ImplementStaging $target,
+        ?string $runner,
+        ?PlannedFile $expectedStub,
+    ): ?PluginBehaviorBaseline {
+        if (!self::isPluginEntry($target)) {
+            return null;
+        }
+        $test = self::testFor($target->root, $target->plugin, $target->class);
+        if ($test === null) {
+            return null;
+        }
+        if ($expectedStub !== null && TestGenerator::warning($expectedStub, $test) !== null) {
+            return null;
+        }
+        $runner ??= self::defaultBehaviorRunner($target->root);
+        if ($runner === null) {
+            return null;
+        }
+        $selector = hash_file('sha256', $test);
+        if ($selector === false) {
+            return null;
+        }
+        exec($runner . ' ' . escapeshellarg($test) . ' 2>&1', $lines, $exit);
+
+        return PluginBehaviorBaseline::parse($exit, implode("\n", $lines), $selector);
     }
 
     /**

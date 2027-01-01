@@ -10,7 +10,7 @@ final class StaticAnalysisFindings
 {
     /**
      * Read complete rule findings (both ignorable and non-ignorable) belonging to the one analyzed
-     * subject, without global errors.
+     * subject, rejecting global errors and PHPStan engine/severe/debug diagnostics (`phpstan.*`).
      *
      * @return list<array{message: string, identifier: string, line: int|null}>|null
      */
@@ -31,14 +31,19 @@ final class StaticAnalysisFindings
         }
         $findings = [];
         foreach ($file['messages'] as $message) {
-            if (!is_array($message) || !\is_bool($message['ignorable'] ?? null)
-                || !array_key_exists('line', $message)) {
+            if (!is_array($message) || !is_bool($message['ignorable'] ?? null)
+                || !array_key_exists('line', $message)
+                || !is_string($message['identifier'] ?? null)) {
+                return null;
+            }
+            $identifier = strtolower(trim($message['identifier']));
+            if ($identifier === '' || $identifier === 'phpstan' || str_starts_with($identifier, 'phpstan.')) {
                 return null;
             }
             $findings[] = [
                 'message' => is_string($message['message'] ?? null)
                     ? str_replace(rtrim($root, '/') . '/', '', $message['message']) : null,
-                'identifier' => $message['identifier'] ?? null,
+                'identifier' => $message['identifier'],
                 'line' => $message['line'],
             ];
         }

@@ -179,9 +179,13 @@ final readonly class ImplementLandingGate
                 return null;
             }
             $json = implode("\n", $output);
-            $findings = $exit === 1 ? StaticAnalysisFindings::fromJson($json, $file, $this->target->root) : null;
+            $stderrContent = (string) stream_get_contents($stderr);
+            $incomplete = str_contains($stderrContent, 'Result is incomplete because of severe errors');
+            $findings = $exit === 1 && !$incomplete
+                ? StaticAnalysisFindings::fromJson($json, $file, $this->target->root)
+                : null;
             $lines = $findings === null
-                ? array_values(array_filter(explode("\n", $json . "\n" . stream_get_contents($stderr)), static fn (string $line): bool => trim($line) !== ''))
+                ? array_values(array_filter(explode("\n", $json . "\n" . $stderrContent), static fn (string $line): bool => trim($line) !== ''))
                 : array_map(fn (array $finding): string => $this->target->relative . ':' . ($finding['line'] ?? '?') . ': ' . $finding['message'], $findings);
             return [
                 'phase' => 'static-analysis', 'detail' => implode("\n", array_slice($lines, 0, 12)),

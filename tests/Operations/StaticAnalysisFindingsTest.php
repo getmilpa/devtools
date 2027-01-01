@@ -183,13 +183,34 @@ final class StaticAnalysisFindingsTest extends TestCase
             $bad['files']['/app/Subject.php']['messages'][0]['identifier'] = $identifier;
             yield 'message-identifier-invalid-' . $index => [json_encode($bad, JSON_THROW_ON_ERROR)];
         }
+        foreach ([
+            'phpstan.reflection',
+            'phpstan.parse',
+            'phpstan.internal',
+            'phpstan.php',
+            'phpstan.path',
+            'phpstan.classNotFound',
+            'phpstan.dumpType',
+            'phpstan',
+            'PHPStan.Reflection',
+        ] as $index => $engineIdentifier) {
+            $bad = $base;
+            $bad['files']['/app/Subject.php']['messages'][0]['ignorable'] = false;
+            $bad['files']['/app/Subject.php']['messages'][0]['identifier'] = $engineIdentifier;
+            yield 'message-identifier-engine-' . $index => [json_encode($bad, JSON_THROW_ON_ERROR)];
+        }
+        $ignorableEngine = $base;
+        $ignorableEngine['files']['/app/Subject.php']['messages'][0]['ignorable'] = true;
+        $ignorableEngine['files']['/app/Subject.php']['messages'][0]['identifier'] = 'phpstan.internal';
+        yield 'message-identifier-engine-ignorable' => [json_encode($ignorableEngine, JSON_THROW_ON_ERROR)];
         $missingIdentifier = $base;
         unset($missingIdentifier['files']['/app/Subject.php']['messages'][0]['identifier']);
         yield 'missing-identifier' => [json_encode($missingIdentifier, JSON_THROW_ON_ERROR)];
-        foreach (['message' => 9, 'line' => -1] as $field => $value) {
+        foreach (['message' => 9, 'line-negative' => -1, 'line-zero' => 0] as $label => $value) {
             $bad = $base;
+            $field = str_starts_with($label, 'line-') ? 'line' : $label;
             $bad['files']['/app/Subject.php']['messages'][0][$field] = $value;
-            yield 'message-' . $field => [json_encode($bad, JSON_THROW_ON_ERROR)];
+            yield 'message-' . $label => [json_encode($bad, JSON_THROW_ON_ERROR)];
         }
         $emptyMessage = $base;
         $emptyMessage['files']['/app/Subject.php']['messages'][0]['message'] = '   ';

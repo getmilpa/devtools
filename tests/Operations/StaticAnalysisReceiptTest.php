@@ -170,7 +170,86 @@ PHP;
         $comment = $this->call($handler, str_replace('final class Sample', "// Shift line numbers without changing findings.\nfinal class Sample", $body));
         self::assertArrayHasKey('diagnostic', $comment, $comment['error']);
         self::assertNotSame($receipt['judged_sha256'], $comment['diagnostic']['judged_sha256']);
+        self::assertNotSame(
+            array_column($receipt['result']['findings'], 'line'),
+            array_column($comment['diagnostic']['result']['findings'], 'line'),
+        );
         self::assertSame($receipt['result']['fingerprint'], $comment['diagnostic']['result']['fingerprint']);
+        self::assertSame(self::SCAFFOLD, file_get_contents($this->root . '/' . self::SUBJECT));
+    }
+
+    public function testSeverePhpStanEngineIdentifiersAndIncompleteStderrEmitNoReceipt(): void
+    {
+        foreach (['phpstan.reflection', 'phpstan.internal', 'phpstan.parse', 'phpstan.php', 'phpstan.path'] as $identifier) {
+            $output = 'echo json_encode(["totals" => ["errors" => 0, "file_errors" => 1], "files" => [$file => ["errors" => 1, "messages" => [["message" => "Severe engine failure.", "identifier" => '
+                . var_export($identifier, true)
+                . ', "line" => null, "ignorable" => false]]]], "errors" => []]); '
+                . 'fwrite(STDERR, "Severe stderr note for ' . $identifier . '.\n");';
+            $result = $this->call($this->analyzer(output: $output));
+
+            self::assertFalse($result['ok']);
+            self::assertArrayNotHasKey('diagnostic', $result);
+            self::assertStringContainsString('Severe stderr note for ' . $identifier . '.', $result['error']);
+            self::assertSame(self::SCAFFOLD, file_get_contents($this->root . '/' . self::SUBJECT));
+        }
+
+        foreach ([
+            ['identifier' => 'class.notFound', 'ignorable' => true],
+            ['identifier' => 'method.abstract', 'ignorable' => false],
+        ] as $case) {
+            $output = 'echo json_encode(["totals" => ["errors" => 0, "file_errors" => 1], "files" => [$file => ["errors" => 1, "messages" => [["message" => "Ordinary finding.", "identifier" => '
+                . var_export($case['identifier'], true)
+                . ', "line" => 4, "ignorable" => ' . ($case['ignorable'] ? 'true' : 'false')
+                . ']]]], "errors" => []]); '
+                . 'fwrite(STDERR, "Result is incomplete because of severe errors.\n");';
+            $result = $this->call($this->analyzer(output: $output));
+
+            self::assertFalse($result['ok']);
+            self::assertArrayNotHasKey('diagnostic', $result);
+            self::assertStringContainsString('Result is incomplete because of severe errors.', $result['error']);
+            self::assertSame(self::SCAFFOLD, file_get_contents($this->root . '/' . self::SUBJECT));
+        }
+    }
+
+    public function testInstalledPhpStanSevereReflectionAndDebugDiagnosticsEmitNoReceipt(): void
+    {
+        symlink(dirname(__DIR__, 2) . '/vendor', $this->root . '/vendor');
+        $handler = new ImplementHandler(new RootResolver($this->root));
+
+        $circularBody = <<<'PHP'
+<?php
+declare(strict_types=1);
+namespace Wrong;
+interface CircularContract extends Sample {}
+final class Sample implements CircularContract {
+    public function run(): void {
+        missing_helper_call();
+    }
+}
+PHP;
+        $circular = $this->call($handler, $circularBody);
+
+        self::assertFalse($circular['ok']);
+        self::assertArrayNotHasKey('diagnostic', $circular);
+        self::assertStringContainsString('Result is incomplete because of severe errors', $circular['error']);
+        self::assertStringContainsString('phpstan.reflection', $circular['error']);
+        self::assertSame(self::SCAFFOLD, file_get_contents($this->root . '/' . self::SUBJECT));
+
+        $dumpBody = <<<'PHP'
+<?php
+declare(strict_types=1);
+namespace Wrong;
+final class Sample {
+    public function run(int $value): void {
+        \PHPStan\dumpType($value);
+    }
+}
+PHP;
+        $dump = $this->call($handler, $dumpBody);
+
+        self::assertFalse($dump['ok']);
+        self::assertArrayNotHasKey('diagnostic', $dump);
+        self::assertStringContainsString('phpstan.dumpType', $dump['error']);
         self::assertSame(self::SCAFFOLD, file_get_contents($this->root . '/' . self::SUBJECT));
     }
 

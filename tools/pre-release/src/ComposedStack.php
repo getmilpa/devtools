@@ -48,9 +48,14 @@ final class ComposedStack
         if ($everywhere) {
             return [[], $stack];
         }
-        // Admin requires auth. Enabling admin first would already put the candidate in the
-        // reference snapshot, and a second auth activation gives no Composer boot evidence.
-        $added = $package === 'milpa/auth' && \in_array('milpa/admin', $stack, true) ? [$package, 'milpa/admin'] : [$package];
+        // A sibling that requires the candidate would already pull it into the reference
+        // snapshot, leaving the candidate's own activation with no Composer boot evidence.
+        $dependents = match ($package) {
+            'milpa/auth' => ['milpa/admin'],
+            'milpa/data' => ['milpa/devtools', 'milpa/sql'],
+            default => [],
+        };
+        $added = [$package, ...array_values(array_intersect($stack, $dependents))];
 
         return [array_values(array_diff($stack, $added)), $added];
     }

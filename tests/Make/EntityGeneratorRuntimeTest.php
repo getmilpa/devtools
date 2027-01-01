@@ -465,19 +465,180 @@ final class EntityGeneratorRuntimeTest extends TestCase
         $this->assertStringContainsString('use App\\Plugins\\BlogPlugin\\Enums\\ArticleStatus;', $code);
         $this->assertStringContainsString('public ArticleStatus $status,', $code);
         $this->assertStringContainsString("'status' => \$this->status->value,", $code);
-        $this->assertStringContainsString("\$rawStatus = \$row['status'] ?? '';", $code);
-        $this->assertStringContainsString("status: ArticleStatus::from(is_string(\$rawStatus) ? \$rawStatus : ''),", $code);
+        $this->assertStringContainsString("\$rawStatus = \$row['status'] ?? null;", $code);
+        $this->assertStringContainsString('ArticleStatus::tryFrom($rawStatus)', $code);
+        $this->assertStringContainsString('status: $hydratedStatus ?? ArticleStatus::cases()[0],', $code);
+        $this->assertStringNotContainsString('ArticleStatus::from(', $code);
 
         $this->assertStringContainsString('use DateTime;', $code);
         $this->assertStringContainsString('public ?DateTime $publishedAt,', $code);
         $this->assertStringContainsString("'publishedAt' => \$this->publishedAt?->format(DATE_ATOM),", $code);
         $this->assertStringContainsString("\$rawPublishedAt = \$row['publishedAt'] ?? null;", $code);
         $this->assertStringContainsString(
-            "publishedAt: is_string(\$rawPublishedAt) ? new DateTime(\$rawPublishedAt) : null,",
+            "\$hydratedPublishedAt = is_string(\$rawPublishedAt) && \$rawPublishedAt !== '' ? new DateTime(\$rawPublishedAt) : null;",
             $code,
         );
+        $this->assertStringContainsString('publishedAt: $hydratedPublishedAt,', $code);
 
         $this->assertPhpLints($code);
+    }
+
+    /**
+     * Defensive runtime `fromArray()` hydration for backed enums (string-backed, int-backed, and
+     * referenced-before-creation) and DateTime fields: `Entity::fromArray([])`, unknown enum values,
+     * wrong scalar types, empty strings, and malformed dates all fall back cleanly without throwing
+     * `ValueError`, `TypeError`, or `DateMalformedStringException`, while valid values round-trip
+     * accurately and the generated code passes PHPStan Level 8 with 0 errors.
+     */
+    #[RunInSeparateProcess]
+    public function testDefensiveEnumAndDateTimeHydrationHandlesEmptyAndInvalidRowsAndPassesPhpStanLevelEight(): void
+    {
+        $enumsDir = $this->root . '/src/Plugins/ShopPlugin/Enums';
+        mkdir($enumsDir, 0o775, true);
+        // Pre-existing int-backed enum on disk.
+        file_put_contents(
+            $enumsDir . '/OrderPriority.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\ShopPlugin\\Enums;\n\nenum OrderPriority: int\n{\n    case Low = 1;\n    case High = 2;\n}\n",
+        );
+
+        $ctx = new GenerationContext(
+            plugin: 'ShopPlugin',
+            name: 'Order',
+            options: [
+                'flavor' => 'runtime',
+                'fields' => 'code:string, amount:int, ratio:float, paid:bool, '
+                    . 'status:enum:OrderStatus(pending,shipped), ?cancelReason:enum:CancelReason(buyer,stock), '
+                    . 'priority:enum:OrderPriority, ?backupPriority:enum:OrderPriority, '
+                    . 'channel:enum:OrderChannel, ?optChannel:enum:OrderChannel, '
+                    . 'tier:enum:CustomerTier, ?optTier:enum:CustomerTier, '
+                    . 'createdAt:datetime, ?shippedAt:datetime',
+            ],
+            root: $this->root,
+        );
+
+        $result = (new EntityGenerator())->generate($ctx);
+        foreach ($result->files as $file) {
+            @mkdir(\dirname($file->path), 0o775, true);
+            file_put_contents($file->path, $file->contents);
+        }
+
+        // Referenced enums created AFTER entity generation (one string-backed, one int-backed).
+        file_put_contents(
+            $enumsDir . '/OrderChannel.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\ShopPlugin\\Enums;\n\nenum OrderChannel: string\n{\n    case Web = 'web';\n    case Pos = 'pos';\n}\n",
+        );
+        file_put_contents(
+            $enumsDir . '/CustomerTier.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\ShopPlugin\\Enums;\n\nenum CustomerTier: int\n{\n    case Basic = 10;\n    case Vip = 20;\n}\n",
+        );
+
+        $entityCode = $this->fileNamed($result->files, 'Order.php')->contents;
+        $this->assertStringNotContainsString('::from(', $entityCode);
+
+        // 1. PHPStan Level 8 passes with 0 errors across generated entity + all enums.
+        $vendor = \dirname(__DIR__, 2) . '/vendor';
+        $pluginDir = $this->root . '/src/Plugins/ShopPlugin';
+        file_put_contents(
+            $this->root . '/phpstan.neon',
+            "parameters:\n    level: 8\n    tmpDir: {$this->root}/cache\n    paths:\n        - {$pluginDir}/Entities\n        - {$pluginDir}/Enums\n",
+        );
+        exec(implode(' ', array_map(escapeshellarg(...), [
+            \PHP_BINARY, '-d', 'memory_limit=1G', $vendor . '/bin/phpstan', 'analyse',
+            '--configuration=' . $this->root . '/phpstan.neon',
+            '--autoload-file=' . $vendor . '/autoload.php',
+            '--no-progress', '--error-format=json',
+        ])) . ' 2>/dev/null', $stanOut, $stanExit);
+        $report = json_decode(implode("\n", $stanOut), true);
+        $this->assertIsArray($report);
+        $this->assertSame(0, $stanExit, implode("\n", $stanOut));
+        $this->assertSame([], $report['errors']);
+        $this->assertSame([], $report['files']);
+
+        // 2. Runtime behavior checks.
+        foreach (['OrderPriority', 'OrderStatus', 'CancelReason', 'OrderChannel', 'CustomerTier'] as $enumClass) {
+            require_once $enumsDir . '/' . $enumClass . '.php';
+        }
+        require_once $this->fileNamed($result->files, 'Order.php')->path;
+
+        /** @var class-string<EntityInterface> $orderClass */
+        $orderClass = $result->verifyTarget;
+
+        // Empty row: zero exceptions, defensive defaults for every field.
+        $empty = $orderClass::fromArray([]);
+        $this->assertNull($empty->id());
+        $this->assertSame('', $empty->code);
+        $this->assertSame(0, $empty->amount);
+        $this->assertSame(0.0, $empty->ratio);
+        $this->assertFalse($empty->paid);
+        $this->assertSame('pending', $empty->status->value);
+        $this->assertNull($empty->cancelReason);
+        $this->assertSame(1, $empty->priority->value);
+        $this->assertNull($empty->backupPriority);
+        $this->assertSame('web', $empty->channel->value);
+        $this->assertNull($empty->optChannel);
+        $this->assertSame(10, $empty->tier->value);
+        $this->assertNull($empty->optTier);
+        $this->assertInstanceOf(\DateTime::class, $empty->createdAt);
+        $this->assertNull($empty->shippedAt);
+
+        // Unknown / wrong-type / malformed values: zero ValueError, TypeError, or DateMalformedStringException.
+        $corrupt = $orderClass::fromArray([
+            'status' => 'removed_status',
+            'cancelReason' => 'nonexistent_reason',
+            'priority' => 999,
+            'backupPriority' => 'not_an_int',
+            'channel' => 42,
+            'optChannel' => 'legacy_channel',
+            'tier' => 'wrong_type',
+            'optTier' => 999,
+            'createdAt' => 'not-a-valid-date',
+            'shippedAt' => '',
+        ]);
+        $this->assertSame('pending', $corrupt->status->value);
+        $this->assertNull($corrupt->cancelReason);
+        $this->assertSame(1, $corrupt->priority->value);
+        $this->assertNull($corrupt->backupPriority);
+        $this->assertSame('web', $corrupt->channel->value);
+        $this->assertNull($corrupt->optChannel);
+        $this->assertSame(10, $corrupt->tier->value);
+        $this->assertNull($corrupt->optTier);
+        $this->assertInstanceOf(\DateTime::class, $corrupt->createdAt);
+        $this->assertNull($corrupt->shippedAt);
+
+        // Malformed nullable date string also falls back cleanly to null.
+        $badNullableDate = $orderClass::fromArray(['shippedAt' => 'totally-invalid']);
+        $this->assertNull($badNullableDate->shippedAt);
+
+        // Valid values hydrate to exact enum cases and exact DateTime instances.
+        $valid = $orderClass::fromArray([
+            'id' => 'ord-9',
+            'code' => 'ORD-9',
+            'amount' => 3,
+            'ratio' => 1.5,
+            'paid' => true,
+            'status' => 'shipped',
+            'cancelReason' => 'stock',
+            'priority' => 2,
+            'backupPriority' => '2',
+            'channel' => 'pos',
+            'optChannel' => 'web',
+            'tier' => 20,
+            'optTier' => 10,
+            'createdAt' => '2026-03-10T12:00:00+00:00',
+            'shippedAt' => '2026-03-11T15:30:00+00:00',
+        ]);
+        $this->assertSame('ord-9', $valid->id());
+        $this->assertSame('shipped', $valid->status->value);
+        $this->assertSame('stock', $valid->cancelReason?->value);
+        $this->assertSame(2, $valid->priority->value);
+        $this->assertSame(2, $valid->backupPriority?->value);
+        $this->assertSame('pos', $valid->channel->value);
+        $this->assertSame('web', $valid->optChannel?->value);
+        $this->assertSame(20, $valid->tier->value);
+        $this->assertSame(10, $valid->optTier?->value);
+        $this->assertSame('2026-03-10T12:00:00+00:00', $valid->createdAt->format(\DATE_ATOM));
+        $this->assertSame('2026-03-11T15:30:00+00:00', $valid->shippedAt?->format(\DATE_ATOM));
+        $this->assertSame($valid->toArray(), $orderClass::fromArray($valid->toArray())->toArray());
     }
 
     /**

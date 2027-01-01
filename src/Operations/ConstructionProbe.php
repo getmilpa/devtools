@@ -16,6 +16,7 @@ namespace Milpa\DevTools\Operations;
 
 use Milpa\DevTools\Make\ControllerDependencies;
 use Milpa\DevTools\Make\Generators\OperationGenerator;
+use Milpa\DevTools\Make\Support\GeneratorSupport;
 
 /**
  * Asks a booted house to build a routed controller, the way serving its route does.
@@ -41,7 +42,7 @@ final class ConstructionProbe
     public const SCRIPT = __DIR__ . '/../../resources/construction-probe.php';
 
     /** What an operation over stored rows takes: registered by nobody, handed by the entry that names its entity. */
-    private const REPOSITORY = 'Milpa\\Data\\RepositoryInterface';
+    private const REPOSITORIES = ['Milpa\\Data\\RepositoryInterface', 'Milpa\\Data\\AtomicRepository'];
 
     /** The container contracts a controller should not ask for (greenhouse decisions/0541, point 3). */
     private const CONTAINERS = ['Milpa\\Interfaces\\Di\\DIContainerInterface', 'Psr\\Container\\ContainerInterface'];
@@ -208,15 +209,19 @@ final class ConstructionProbe
         $again = "Then send this same implement plugin={$plugin} class={$class} again.";
 
         $types = array_column($unhanded, 'type');
-        $others = array_values(array_filter($types, static fn (string $type): bool => $type !== self::REPOSITORY));
+        $repoTypes = array_values(array_unique(array_filter($types, static fn (string $type): bool => \in_array($type, self::REPOSITORIES, true))));
+        $others = array_values(array_filter($types, static fn (string $type): bool => !\in_array($type, self::REPOSITORIES, true)));
         $steps = [];
         $source = (string) @file_get_contents($pluginDir . '/' . $plugin . '.php');
         $byName = array_diff_key(OperationGenerator::entitiesHandedTo($source, $class), ['' => true]);
-        if ($byName !== [] && \in_array(self::REPOSITORY, $types, true)) {
+        if ($byName !== [] && $repoTypes !== []) {
             $text .= 'Its entry hands each repository by the name of its parameter: '
                 . implode(', ', array_map(static fn (string $name, string $entity): string => "\${$name} (" . self::shortName($entity) . ')', array_keys($byName), $byName)) . ".\n";
-            $steps = self::handedByName($plugin, $byName, array_column(array_filter($unhanded, static fn (array $u): bool => $u['type'] === self::REPOSITORY), 'parameter'));
-        } elseif (\in_array(self::REPOSITORY, $types, true)) {
+            $askedParams = array_column(array_filter($unhanded, static fn (array $u): bool => \in_array($u['type'], self::REPOSITORIES, true)), 'parameter');
+            $steps = \in_array('Milpa\\Data\\AtomicRepository', $repoTypes, true) && !str_contains(GeneratorSupport::entryOf($source, $class), 'AtomicRepository')
+                ? ["Update the entry in operations() of {$plugin} to resolve 'Milpa\\\\Data\\\\AtomicRepository' alongside \\Milpa\\Data\\RepositoryInterface::class — edit plugin={$plugin} class={$plugin}."]
+                : self::handedByName($plugin, $byName, $askedParams);
+        } elseif ($repoTypes !== []) {
             $entities = OperationGenerator::entitiesIn($pluginDir);
             $text .= 'A repository has no class to be found by: it is reached by its entity, under the id `make entity` registered it with. '
                 . ($entities === [] ? "This plugin has no entity yet.\n" : "This plugin's entities: " . implode(', ', $entities) . ".\n");
@@ -228,7 +233,7 @@ final class ConstructionProbe
             }
             $steps[] = str_contains($source, $byClass)
                 ? "Make its entry say which entity — edit plugin={$plugin} class={$plugin} with one {find, replace} pair:\n   find: {$byClass}\n   replace: {$byEntity}"
-                : "Make the entry that lists it in operations() of {$plugin} resolve " . self::REPOSITORY . " to its entity's repository — the resolver `make` writes is:\n   {$byEntity}";
+                : "Make the entry that lists it in operations() of {$plugin} resolve " . implode(' / ', $repoTypes) . " to its entity's repository — the resolver `make` writes is:\n   {$byEntity}";
         }
         foreach ($others as $type) {
             $steps[] = "Register «{$type}» in boot() of {$plugin} — \$this->container->registerService(\\" . ltrim($type, '\\')

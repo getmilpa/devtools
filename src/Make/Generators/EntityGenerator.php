@@ -202,10 +202,10 @@ final class EntityGenerator implements GeneratorInterface
         $appDir = trim($appDir, '/');
 
         $entityNamespace = $appNamespace . '\\Plugins\\' . $context->plugin . '\\Entities';
-        $entityPath = $context->root . '/' . $appDir . '/Plugins/' . $context->plugin
-            . '/Entities/' . $context->name . '.php';
+        $pluginDir = $context->root . '/' . $appDir . '/Plugins/' . $context->plugin;
+        $entityPath = $pluginDir . '/Entities/' . $context->name . '.php';
 
-        $fragments = $this->runtimeFieldFragments($fields, $appNamespace, $context->plugin);
+        $fragments = $this->runtimeFieldFragments($fields, $appNamespace, $context->plugin, $pluginDir . '/Enums');
         $keyWarning = self::duplicateKeyWarning($context->name, $fields);
         $contents = $this->renderer->render($this->stubs->path('entity.runtime.php.stub'), [
             'namespace' => $entityNamespace,
@@ -256,7 +256,7 @@ final class EntityGenerator implements GeneratorInterface
      *
      * @return array{ctorLines: list<string>, ctorArrayDocs: list<string>, toArrayLines: list<string>, fromArrayPrelude: list<string>, fromArrayLines: list<string>, uses: list<string>}
      */
-    private function runtimeFieldFragments(array $fields, string $appNamespace, string $plugin): array
+    private function runtimeFieldFragments(array $fields, string $appNamespace, string $plugin, string $enumsDir): array
     {
         // `$id` is always the first constructor param, mirroring milpa/data's own `Post`-shaped
         // fixture (`Milpa\Data\Tests\Fixtures\TestEntity`) — every array is seeded with the `id`
@@ -281,10 +281,7 @@ final class EntityGenerator implements GeneratorInterface
                 $uses[] = 'use ' . $appNamespace . '\\Plugins\\' . $plugin . '\\Enums\\' . $enum . ';';
                 $ctorLines[] = '        public ' . ($field->nullable ? '?' : '') . "{$enum} \${$field->name},";
                 $toArrayLines[] = "            '{$field->name}' => \$this->{$field->name}" . ($field->nullable ? '?' : '') . '->value,';
-                $fromArrayPrelude[] = "        {$rawVar} = \$row['{$field->name}'] ?? " . ($field->nullable ? 'null;' : "'';");
-                $fromArrayLines[] = $field->nullable
-                    ? "            {$field->name}: is_string({$rawVar}) ? {$enum}::from({$rawVar}) : null,"
-                    : "            {$field->name}: {$enum}::from(is_string({$rawVar}) ? {$rawVar} : ''),";
+                [$fromArrayPrelude[], $fromArrayLines[]] = self::runtimeFromArrayEnum($field, $enum, $rawVar, $enumsDir);
                 continue;
             }
 
@@ -296,10 +293,7 @@ final class EntityGenerator implements GeneratorInterface
             if ($phpType === 'DateTime') {
                 $uses[] = 'use DateTime;';
                 $toArrayLines[] = "            '{$field->name}' => \$this->{$field->name}" . ($field->nullable ? '?' : '') . '->format(DATE_ATOM),';
-                $fromArrayPrelude[] = "        {$rawVar} = \$row['{$field->name}'] ?? " . ($field->nullable ? 'null;' : "'now';");
-                $fromArrayLines[] = $field->nullable
-                    ? "            {$field->name}: is_string({$rawVar}) ? new DateTime({$rawVar}) : null,"
-                    : "            {$field->name}: new DateTime(is_string({$rawVar}) ? {$rawVar} : 'now'),";
+                [$fromArrayPrelude[], $fromArrayLines[]] = self::runtimeFromArrayDateTime($field, $rawVar);
                 continue;
             }
 
@@ -314,6 +308,83 @@ final class EntityGenerator implements GeneratorInterface
             'fromArrayPrelude' => $fromArrayPrelude,
             'fromArrayLines' => $fromArrayLines,
             'uses' => $uses,
+        ];
+    }
+
+    /**
+     * Defensive `fromArray()` prelude + named argument for a backed enum field using `tryFrom()`.
+     *
+     * Handles string-backed, int-backed, and not-yet-created enums cleanly so `Entity::fromArray([])`
+     * and unknown/evolved enum values never throw `ValueError` or `TypeError`.
+     *
+     * @return array{0: string, 1: string}
+     */
+    private static function runtimeFromArrayEnum(FieldSpec $field, string $enum, string $rawVar, string $enumsDir): array
+    {
+        $backing = self::enumBackingType($enumsDir . '/' . $enum . '.php', $enum, $field->cases);
+        $fallback = $field->nullable ? '' : " ?? {$enum}::cases()[0]";
+        if ($backing !== null) {
+            $expr = $backing === 'string'
+                ? "is_string({$rawVar}) ? {$enum}::tryFrom({$rawVar}) : null"
+                : "is_int({$rawVar}) || (is_string({$rawVar}) && filter_var({$rawVar}, FILTER_VALIDATE_INT) !== false) ? {$enum}::tryFrom((int) {$rawVar}) : null";
+
+            return [
+                "        {$rawVar} = \$row['{$field->name}'] ?? null;",
+                '            ' . $field->name . ': ' . ($field->nullable ? $expr : "({$expr}){$fallback}") . ',',
+            ];
+        }
+
+        $hydratedVar = '$hydrated' . ucfirst($field->name);
+
+        return [
+            "        {$rawVar} = \$row['{$field->name}'] ?? null;\n"
+                . "        {$hydratedVar} = null;\n"
+                . "        if (is_int({$rawVar}) || is_string({$rawVar})) {\n"
+                . "            try {\n"
+                . "                {$hydratedVar} = {$enum}::tryFrom({$rawVar});\n"
+                . "            } catch (\\TypeError) {\n"
+                . "                {$hydratedVar} = null;\n"
+                . "            }\n"
+                . '        }',
+            "            {$field->name}: {$hydratedVar}{$fallback},",
+        ];
+    }
+
+    /**
+     * Detects `'int'` or `'string'` backing from an existing enum source file, defaulting to `'string'` for inline cases.
+     *
+     * @param list<string> $cases
+     */
+    private static function enumBackingType(string $enumPath, string $enum, array $cases): ?string
+    {
+        if (is_file($enumPath)
+            && preg_match('/\benum\s+' . preg_quote($enum, '/') . '\s*:\s*(int|string)\b/i', GeneratorSupport::withoutComments((string) file_get_contents($enumPath)), $m) === 1) {
+            return strtolower($m[1]);
+        }
+
+        return $cases !== [] ? 'string' : null;
+    }
+
+    /**
+     * Defensive `fromArray()` prelude + named argument for a `DateTime` field.
+     *
+     * Guards non-empty strings and malformed values so `Entity::fromArray([])` and corrupt rows never throw.
+     *
+     * @return array{0: string, 1: string}
+     */
+    private static function runtimeFromArrayDateTime(FieldSpec $field, string $rawVar): array
+    {
+        $hydratedVar = '$hydrated' . ucfirst($field->name);
+        $fallback = $field->nullable ? 'null' : "new DateTime('now')";
+
+        return [
+            "        {$rawVar} = \$row['{$field->name}'] ?? null;\n"
+                . "        try {\n"
+                . "            {$hydratedVar} = is_string({$rawVar}) && {$rawVar} !== '' ? new DateTime({$rawVar}) : {$fallback};\n"
+                . "        } catch (\\Throwable) {\n"
+                . "            {$hydratedVar} = {$fallback};\n"
+                . '        }',
+            "            {$field->name}: {$hydratedVar},",
         ];
     }
 

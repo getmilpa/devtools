@@ -50,6 +50,14 @@ use Milpa\DevTools\Make\Support\GeneratorSupport;
  */
 final class TestGenerator implements GeneratorInterface
 {
+    /** Supported repository parameter type names mapped to their canonical FQCN. */
+    private const REPOSITORY_TYPES = [
+        'repositoryinterface' => 'Milpa\\Data\\RepositoryInterface',
+        'milpa\\data\\repositoryinterface' => 'Milpa\\Data\\RepositoryInterface',
+        'atomicrepository' => 'Milpa\\Data\\AtomicRepository',
+        'milpa\\data\\atomicrepository' => 'Milpa\\Data\\AtomicRepository',
+    ];
+
     /** Sample literals for scalar constructor inputs in operation test stubs. */
     private const SAMPLES = ['string' => "'…'", 'int' => '1', 'float' => '1.0', 'bool' => 'true', 'array' => '[]'];
 
@@ -157,7 +165,7 @@ PHP;
      *
      * Read, never loaded: this runs in a copy of the house whose classes nothing autoloads here.
      *
-     * @return array{fqcn: string, input: list<string>, optional: list<string>, hands: list<string>, repositories: array<string, string>}|null
+     * @return array{fqcn: string, input: list<string>, optional: list<string>, hands: list<string>, repositories: array<string, string>, repositoryTypes: array<string, string>}|null
      */
     private function operation(GenerationContext $context, string $target): ?array
     {
@@ -169,7 +177,7 @@ PHP;
         }
 
         $parameter = '/(\??[A-Za-z_\\\\][A-Za-z0-9_\\\\|]*)\s+\$(\w+)(\s*=)?/';
-        $input = $optional = $hands = $repositories = [];
+        $input = $optional = $hands = $repositories = $repositoryTypes = [];
         if (preg_match('/function __construct\((.*?)\)\s*\{/s', $source, $constructor) === 1) {
             preg_match_all($parameter, $constructor[1], $fields, PREG_SET_ORDER);
             foreach ($fields as $field) {
@@ -187,8 +195,10 @@ PHP;
             preg_match_all($parameter, $run[1], $takes, PREG_SET_ORDER);
             foreach ($takes as $taken) {
                 $entity = $handed[$taken[2]] ?? ($repositories === [] ? $handed[''] ?? null : null);
-                if ($entity !== null && str_ends_with($taken[1], 'RepositoryInterface')) {
+                $repoType = self::repositoryType($taken[1]);
+                if ($entity !== null && $repoType !== null) {
                     $repositories[$taken[2]] = $entity;
+                    $repositoryTypes[$taken[2]] = $repoType;
                     $hands[] = '$this->' . $taken[2];
                     continue;
                 }
@@ -202,7 +212,14 @@ PHP;
             'optional' => $optional,
             'hands' => $hands,
             'repositories' => $repositories,
+            'repositoryTypes' => $repositoryTypes,
         ];
+    }
+
+    /** Resolves a supported repository parameter type hint to its canonical FQCN, or null. */
+    private static function repositoryType(string $type): ?string
+    {
+        return self::REPOSITORY_TYPES[strtolower(ltrim($type, '?\\'))] ?? null;
     }
 
     /** The name of a class without its namespace. */
@@ -222,7 +239,7 @@ PHP;
     /**
      * The judge of an operation: it holds what `run()` works through and shows the call the house makes.
      *
-     * @param array{fqcn: string, input: list<string>, optional: list<string>, hands: list<string>, repositories: array<string, string>} $operation
+     * @param array{fqcn: string, input: list<string>, optional: list<string>, hands: list<string>, repositories: array<string, string>, repositoryTypes: array<string, string>} $operation
      */
     private function judgeOfAnOperation(string $plugin, string $judge, string $target, array $operation): string
     {
@@ -230,10 +247,10 @@ PHP;
         $holds = '';
         $after = '$answer';
         if ($operation['repositories'] !== []) {
-            array_push($uses, 'Milpa\\Data\\InMemoryRepository', 'Milpa\\Data\\RepositoryInterface', ...array_values(array_unique($operation['repositories'])));
+            array_push($uses, 'Milpa\\Data\\InMemoryRepository', ...array_values(array_unique($operation['repositoryTypes'])), ...array_values(array_unique($operation['repositories'])));
             $after = '$answer, and on what $this->' . implode(' and $this->', array_keys($operation['repositories']))
                 . (\count($operation['repositories']) === 1 ? ' holds' : ' hold') . ' afterwards';
-            $holds = self::repositoryScaffold($target, $operation['repositories']);
+            $holds = self::repositoryScaffold($target, $operation['repositories'], $operation['repositoryTypes']);
         }
         $uses = self::imports($uses);
         $input = implode(', ', $operation['input']);
@@ -284,15 +301,17 @@ PHP;
      * Renders typed repository properties and `setUp()` for an operation test class.
      *
      * @param array<string, string> $repositories
+     * @param array<string, string> $repositoryTypes
      */
-    private static function repositoryScaffold(string $target, array $repositories): string
+    private static function repositoryScaffold(string $target, array $repositories, array $repositoryTypes): string
     {
         $says = "    /**\n     * What {$target}::run() works through, as the house hands it — in memory here: a test stores nothing.\n     *\n     * ";
         $holds = $built = '';
         foreach ($repositories as $name => $fqcn) {
             $entity = self::shortName($fqcn);
-            $holds .= ($holds === '' ? $says : '    /** ') . "@var RepositoryInterface<{$entity}>" . ($holds === '' ? "\n    " : '') . " */\n"
-                . "    private RepositoryInterface \${$name};\n\n";
+            $repoShort = self::shortName($repositoryTypes[$name]);
+            $holds .= ($holds === '' ? $says : '    /** ') . "@var {$repoShort}<{$entity}>" . ($holds === '' ? "\n    " : '') . " */\n"
+                . "    private {$repoShort} \${$name};\n\n";
             $built .= "        \$this->{$name} = new InMemoryRepository({$entity}::class);\n";
         }
 

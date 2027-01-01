@@ -84,12 +84,55 @@ final class AnOperationOverSeveralEntitiesTest extends TestCase
         $entities = "\\App\\Plugins\\{$this->plugin}\\Entities\\";
         self::assertStringContainsString(
             "            \\Milpa\\Command\\Declaration\\DeclaredOperation::from(\\App\\Plugins\\{$this->plugin}\\Operations\\Override::class, "
-            . 'fn (string $type, string $name): object => $type === \\Milpa\\Data\\RepositoryInterface::class '
+            . "fn (string \$type, string \$name): object => (\$type === \\Milpa\\Data\\RepositoryInterface::class || \$type === 'Milpa\\\\Data\\\\AtomicRepository') "
             . "? \$this->container->get(match (\$name) { 'organizations' => {$entities}Organization::class . 'Repository', 'planRules' => {$entities}PlanRule::class . 'Repository', default => \$type }) "
             . ": \$this->container->get(\$type)),\n",
             $this->pluginSource(),
             'and what is no repository is found by its class, as ever',
         );
+    }
+
+    public function testMultiEntityResolverHandlesAtomicRepositoryByParameterNameAndFailsClosedOnUnknownName(): void
+    {
+        $entry = OperationGenerator::entry(
+            "App\\Plugins\\{$this->plugin}\\Operations\\Override",
+            [
+                "App\\Plugins\\{$this->plugin}\\Entities\\Organization",
+                "App\\Plugins\\{$this->plugin}\\Entities\\PlanRule",
+            ],
+        );
+        self::assertSame(1, preg_match('/fn \(string \$type, string \$name\): object => .+(?=\),$)/', $entry, $m));
+
+        $asked = [];
+        $container = $this->createStub(DIContainerInterface::class);
+        $container->method('get')->willReturnCallback(static function (string $id) use (&$asked): object {
+            $asked[] = $id;
+
+            return new \stdClass();
+        });
+        $holder = new class ($container, $m[0]) {
+            /** @var \Closure(string, string): object */
+            public \Closure $resolver;
+
+            public function __construct(private readonly DIContainerInterface $container, string $expr)
+            {
+                /** @var \Closure(string, string): object $fn */
+                $fn = eval("return {$expr};");
+                $this->resolver = $fn;
+            }
+        };
+
+        ($holder->resolver)('Milpa\\Data\\AtomicRepository', 'organizations');
+        ($holder->resolver)('Milpa\\Data\\AtomicRepository', 'planRules');
+        ($holder->resolver)('Milpa\\Data\\AtomicRepository', 'unknown');
+        ($holder->resolver)('ArrayObject', 'arrayObject');
+
+        self::assertSame([
+            "App\\Plugins\\{$this->plugin}\\Entities\\OrganizationRepository",
+            "App\\Plugins\\{$this->plugin}\\Entities\\PlanRuleRepository",
+            'Milpa\\Data\\AtomicRepository',
+            'ArrayObject',
+        ], $asked);
     }
 
     /** THE DEFECT, END TO END: the scaffolded plugin lists it, the house calls it, and each parameter has its own. */
@@ -286,6 +329,8 @@ final class AnOperationOverSeveralEntitiesTest extends TestCase
     #[TestWith([null, 'ArrayObject,ArrayObject', '«ArrayObject» is named twice in needs'])]
     #[TestWith(['Seat', '\\Milpa\\Data\\RepositoryInterface', 'name each entity in entity=<Entity>,<Entity>'])]
     #[TestWith(['Organization,PlanRule', 'Milpa\\Data\\RepositoryInterface', 'name each entity in entity=<Entity>,<Entity>'])]
+    #[TestWith(['Seat', '\\Milpa\\Data\\AtomicRepository', 'name each entity in entity=<Entity>,<Entity>'])]
+    #[TestWith(['Organization,PlanRule', 'Milpa\\Data\\AtomicRepository', 'name each entity in entity=<Entity>,<Entity>'])]
     public function testTwoOfOneTypeInWhatItNeedsAreRefused(?string $entity, string $needs, string $said): void
     {
         $this->expectException(\InvalidArgumentException::class);

@@ -675,10 +675,75 @@ final class OperationGeneratorTest extends TestCase
         self::assertStringContainsString($expectedSibling, $guidance);
         self::assertStringContainsString("return `['ok' => false, 'error' => '...']`", $code);
         self::assertStringContainsString('`RepositoryInterface::save($entity)` returns the id it stored; the readonly entity is not changed', $code);
+        self::assertStringContainsString('`Milpa\\Data\\AtomicRepository`', $code);
+        self::assertStringContainsString('transition($id, fn)', $code);
+        self::assertStringContainsString('transitionAll(fn)', $code);
+        self::assertStringContainsString('`Milpa\\Data\\AtomicRepository`', $guidance);
         self::assertSame(1, substr_count($guidance, 'returns the id it stored'));
         self::assertStringContainsString('return ok: false with an error message (never ok: true)', $guidance);
         self::assertStringNotContainsString('herramientas:prestar(', $code, 'an operation never lists itself as its own sibling');
         $this->assertPhpLints($code);
+    }
+
+    public function testSingleEntityEntryResolvesAtomicRepositoryAndPassesPhpStanLevelEight(): void
+    {
+        $this->write((new EntityGenerator())->generate(new GenerationContext($this->plugin, 'Herramienta', ['flavor' => 'runtime', 'fields' => 'nombre:string'], $this->root)));
+        $result = $this->make('PrestarHerramienta', ['operation' => 'herramientas:prestar', 'entity' => 'Herramienta']);
+        $this->write($result);
+
+        $plugin = $this->fileNamed($result->files, $this->plugin . '.php')->contents;
+        self::assertStringContainsString(
+            "(\$type === \\Milpa\\Data\\RepositoryInterface::class || \$type === 'Milpa\\\\Data\\\\AtomicRepository')",
+            $plugin,
+        );
+
+        // Execute the generated single-entity resolver directly for both repository types and an unrelated class.
+        $entry = OperationGenerator::entry(
+            "App\\Plugins\\{$this->plugin}\\Operations\\PrestarHerramienta",
+            "App\\Plugins\\{$this->plugin}\\Entities\\Herramienta",
+        );
+        self::assertSame(1, preg_match('/fn \(string \$type\): object => .+(?=\),$)/', $entry, $m));
+        $asked = [];
+        $container = $this->createStub(DIContainerInterface::class);
+        $container->method('get')->willReturnCallback(static function (string $id) use (&$asked): object {
+            $asked[] = $id;
+
+            return new \stdClass();
+        });
+        $holder = new class ($container, $m[0]) {
+            /** @var \Closure(string): object */
+            public \Closure $resolver;
+
+            public function __construct(private readonly DIContainerInterface $container, string $expr)
+            {
+                /** @var \Closure(string): object $fn */
+                $fn = eval("return {$expr};");
+                $this->resolver = $fn;
+            }
+        };
+
+        ($holder->resolver)(RepositoryInterface::class);
+        ($holder->resolver)('Milpa\\Data\\AtomicRepository');
+        ($holder->resolver)('ArrayObject');
+        self::assertSame([
+            "App\\Plugins\\{$this->plugin}\\Entities\\HerramientaRepository",
+            "App\\Plugins\\{$this->plugin}\\Entities\\HerramientaRepository",
+            'ArrayObject',
+        ], $asked);
+
+        // Verify generated plugin + operation pass PHPStan Level 8 even on milpa/data 0.6.x (no AtomicRepository class).
+        $vendor = \dirname(__DIR__, 2) . '/vendor';
+        $pluginDir = $this->root . '/src/Plugins/' . $this->plugin;
+        file_put_contents($this->root . '/phpstan.neon', "parameters:\n    level: 8\n    tmpDir: {$this->root}/cache\n    paths:\n        - {$pluginDir}\n");
+        exec(implode(' ', array_map(escapeshellarg(...), [
+            \PHP_BINARY, '-d', 'memory_limit=1G', $vendor . '/bin/phpstan', 'analyse', '--configuration=' . $this->root . '/phpstan.neon',
+            '--autoload-file=' . $vendor . '/autoload.php', '--no-progress', '--error-format=json',
+        ])) . ' 2>/dev/null', $out, $exit);
+        $report = json_decode(implode("\n", $out), true);
+        self::assertIsArray($report);
+        self::assertSame(0, $exit, implode("\n", $out));
+        self::assertSame([], $report['errors']);
+        self::assertSame([], $report['files']);
     }
 
     /**

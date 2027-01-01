@@ -209,6 +209,7 @@ final class OperationGenerator implements GeneratorInterface
         }
         if ($entities !== []) {
             $contracts[] = '`RepositoryInterface::save($entity)` returns the id it stored; the readonly entity is not changed, so one built with `id: null` still has none.';
+            $contracts[] = 'For atomic cross-process read-modify-write transitions (idempotent state changes under concurrency), type-hint `Milpa\\Data\\AtomicRepository` instead of `RepositoryInterface` and call `transition($id, fn)` or `transitionAll(fn)`.';
         }
         $siblings = self::siblingOperationsLine($pluginDir, $className);
         $readContract = $reads
@@ -328,8 +329,10 @@ final class OperationGenerator implements GeneratorInterface
             ? 'match ($name) { ' . implode(', ', array_map(static fn (string $name, string $id): string => "'{$name}' => {$id}", array_keys($ids), $ids)) . ', default => $type }'
             : implode('', $ids);
 
+        $isRepo = "(\$type === \\Milpa\\Data\\RepositoryInterface::class || \$type === 'Milpa\\\\Data\\\\AtomicRepository')";
+
         return 'fn (string $type' . ($byName ? ', string $name' : '') . '): object => '
-            . ($ids === [] ? '' : '$type === \\Milpa\\Data\\RepositoryInterface::class ? $this->container->get(' . $id . ') : ')
+            . ($ids === [] ? '' : $isRepo . ' ? $this->container->get(' . $id . ') : ')
             . '$this->container->get($type)';
     }
 
@@ -721,12 +724,12 @@ final class OperationGenerator implements GeneratorInterface
      * @param list<string> $repositories the parameter of each repository
      *
      * @throws \InvalidArgumentException when a token is not a valid PHP class/interface FQCN, points to
-     *                                   `Milpa\Data\RepositoryInterface` or an app entity, or repeats a type
+     *                                   `Milpa\Data\RepositoryInterface`, `Milpa\Data\AtomicRepository`, or an app entity, or repeats a type
      */
     private static function collaborators(array $repositories, ?string $needs, GenerationContext $context, string $appNamespace, string $appDir): string
     {
         $seen = ['this' => true] + array_fill_keys($repositories, true);
-        $types = $repositories === [] ? [] : ['milpa\\data\\repositoryinterface' => true];
+        $types = $repositories === [] ? [] : ['milpa\\data\\repositoryinterface' => true, 'milpa\\data\\atomicrepository' => true];
         $parameters = array_map(static fn (string $name): string => "RepositoryInterface \${$name}", $repositories);
         $trimmedNeeds = trim($needs ?? '');
         if ($trimmedNeeds === '') {
@@ -762,7 +765,7 @@ final class OperationGenerator implements GeneratorInterface
                 "«{$trimmed}» is not a valid class or interface name for needs — needs expects comma-separated fully-qualified PHP class/interface names (e.g. App\\Plugins\\...\\MyService), not name:Type; entity repositories belong in entity=<Entity> or entity=<Plugin>/<Entity>",
             );
         }
-        if (strcasecmp($fqcn, 'Milpa\\Data\\RepositoryInterface') === 0) {
+        if (\in_array(strtolower($fqcn), ['milpa\\data\\repositoryinterface', 'milpa\\data\\atomicrepository'], true)) {
             throw new \InvalidArgumentException(
                 "«{$fqcn}» is never registered by class alone — name each entity in entity=<Entity>,<Entity> (or entity=<Plugin>/<Entity> for another plugin) instead",
             );

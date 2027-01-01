@@ -15,6 +15,7 @@ declare(strict_types=1);
 namespace Milpa\DevTools\Operations;
 
 use Milpa\DevTools\Make\ControllerDependencies;
+use Milpa\DevTools\Make\Generators\OperationGenerator;
 
 /**
  * Asks a booted house to build a routed controller, the way serving its route does.
@@ -99,21 +100,17 @@ final class ConstructionProbe
             return ['routes' => $routes, 'built' => true] + $asked;
         }
 
-        $result = [
+        $failures = self::failuresIn($answer['failures'] ?? []);
+
+        return [
             'routes' => $routes,
             'built' => false,
             'error' => \is_string($answer['error'] ?? null) ? $answer['error'] : 'the container gave nothing back',
             'unresolvable' => self::unresolvableIn($answer['unresolvable'] ?? []),
-        ];
-        if (\is_string($answer['controller'] ?? null) && $answer['controller'] !== '') {
-            $result['controller'] = $answer['controller'];
-        }
-        $failures = self::failuresIn($answer['failures'] ?? []);
-        if ($failures !== []) {
-            $result['failures'] = $failures;
-        }
-
-        return $result + $asked;
+        ]
+            + (\is_string($answer['controller'] ?? null) && $answer['controller'] !== '' ? ['controller' => $answer['controller']] : [])
+            + ($failures !== [] ? ['failures' => $failures] : [])
+            + $asked;
     }
 
     /**
@@ -214,19 +211,18 @@ final class ConstructionProbe
         $others = array_values(array_filter($types, static fn (string $type): bool => $type !== self::REPOSITORY));
         $steps = [];
         $source = (string) @file_get_contents($pluginDir . '/' . $plugin . '.php');
-        $byName = array_diff_key(\Milpa\DevTools\Make\Generators\OperationGenerator::entitiesHandedTo($source, $class), ['' => true]);
+        $byName = array_diff_key(OperationGenerator::entitiesHandedTo($source, $class), ['' => true]);
         if ($byName !== [] && \in_array(self::REPOSITORY, $types, true)) {
             $text .= 'Its entry hands each repository by the name of its parameter: '
-                . implode(', ', array_map(static fn (string $name, string $entity): string => "\${$name} (" . substr((string) strrchr('\\' . $entity, '\\'), 1) . ')', array_keys($byName), $byName)) . ".\n";
+                . implode(', ', array_map(static fn (string $name, string $entity): string => "\${$name} (" . self::shortName($entity) . ')', array_keys($byName), $byName)) . ".\n";
             $steps = self::handedByName($plugin, $byName, array_column(array_filter($unhanded, static fn (array $u): bool => $u['type'] === self::REPOSITORY), 'parameter'));
         } elseif (\in_array(self::REPOSITORY, $types, true)) {
-            $entities = \Milpa\DevTools\Make\Generators\OperationGenerator::entitiesIn($pluginDir);
+            $entities = OperationGenerator::entitiesIn($pluginDir);
             $text .= 'A repository has no class to be found by: it is reached by its entity, under the id `make entity` registered it with. '
                 . ($entities === [] ? "This plugin has no entity yet.\n" : "This plugin's entities: " . implode(', ', $entities) . ".\n");
-            $byClass = \Milpa\DevTools\Make\Generators\OperationGenerator::entry($fqcn);
+            $byClass = OperationGenerator::entry($fqcn);
             $namespace = substr($fqcn, 0, (int) strrpos($fqcn, '\\Operations\\'));
-            $entity = \count($entities) === 1 ? $entities[0] : '<Entity>';
-            $byEntity = \Milpa\DevTools\Make\Generators\OperationGenerator::entry($fqcn, $namespace . '\\Entities\\' . $entity);
+            $byEntity = OperationGenerator::entry($fqcn, $namespace . '\\Entities\\' . (\count($entities) === 1 ? $entities[0] : '<Entity>'));
             if ($entities === []) {
                 $steps[] = "Scaffold the entity it stores — make what=entity plugin={$plugin} name=<Entity> fields=….";
             }
@@ -264,7 +260,7 @@ final class ConstructionProbe
                 . " to the match of its entry — edit plugin={$plugin} class={$plugin}.";
         }
         foreach (array_intersect_key($byName, array_flip($asked)) as $entity) {
-            $steps[] = 'Register the repository of ' . substr((string) strrchr('\\' . $entity, '\\'), 1) . " in boot() of {$plugin}, under \\{$entity}::class . 'Repository', as `make entity` does.";
+            $steps[] = 'Register the repository of ' . self::shortName($entity) . " in boot() of {$plugin}, under \\{$entity}::class . 'Repository', as `make entity` does.";
         }
 
         return $steps;
@@ -293,19 +289,16 @@ final class ConstructionProbe
         $types = array_values(array_filter($unresolvable, static fn (array $u): bool => !\in_array($u['type'], self::CONTAINERS, true)));
 
         $text = "refused: the house cannot build «{$class}» — " . implode(' and ', $routes)
-            . " asks the container for it, and the container said: {$error}.{$missing}\n" . ControllerDependencies::RULE . "\n";
-        if ($container !== []) {
-            $text .= "Do not take the container: take what {$class} would pull from it as constructor parameters, "
+            . " asks the container for it, and the container said: {$error}.{$missing}\n" . ControllerDependencies::RULE . "\n"
+            . ($container === [] ? '' : "Do not take the container: take what {$class} would pull from it as constructor parameters, "
                 . "not the container — a controller that pulls its collaborators from the container fails at request "
-                . "time, where no trial sees it. Then make those parameters buildable as below.\n";
-        }
+                . "time, where no trial sees it. Then make those parameters buildable as below.\n");
         if ($types === [] && $container === []) {
             return $text . 'The constructor itself failed: fix what it does, or move that work out of the constructor.';
         }
 
         $lines = array_map(
-            static fn (array $u): string => "       \$this->container->registerService(\\{$u['type']}::class, /* the "
-                . substr((string) strrchr('\\' . $u['type'], '\\'), 1) . ' instance */);',
+            static fn (array $u): string => "       \$this->container->registerService(\\{$u['type']}::class, /* the " . self::shortName($u['type']) . ' instance */);',
             $types,
         );
 
@@ -359,24 +352,25 @@ final class ConstructionProbe
         }
 
         $text = "refused: «{$plugin}» broke construction of its routed controller(s) through the container:\n"
-            . implode("\n", $items) . "\n" . ControllerDependencies::RULE . "\n";
-        if ($takesContainer) {
-            $text .= 'Do not take the container: take what the controller would pull from it as constructor parameters, '
+            . implode("\n", $items) . "\n" . ControllerDependencies::RULE . "\n"
+            . ($takesContainer ? 'Do not take the container: take what the controller would pull from it as constructor parameters, '
                 . "not the container — a controller that pulls its collaborators from the container fails at request "
-                . "time, where no trial sees it.\n";
-        }
+                . "time, where no trial sees it.\n" : '');
         if ($types === []) {
             return $text . "Fix the container registrations in {$plugin}::boot() or the failing controller constructor "
                 . 'so every routed controller builds through the container.';
         }
 
-        $lines = array_map(
-            static fn (string $type): string => "  \$this->container->registerService(\\{$type}::class, /* compatible "
-                . substr((string) strrchr('\\' . $type, '\\'), 1) . ' instance */);',
-            array_values($types),
-        );
-
         return $text . "Fix the container registrations in {$plugin}::boot() so every routed controller builds:\n"
-            . implode("\n", $lines);
+            . implode("\n", array_map(
+                static fn (string $type): string => "  \$this->container->registerService(\\{$type}::class, /* compatible " . self::shortName($type) . ' instance */);',
+                array_values($types),
+            ));
+    }
+
+    /** Returns the unqualified class or interface name from a FQCN. */
+    private static function shortName(string $fqcn): string
+    {
+        return substr((string) strrchr('\\' . $fqcn, '\\'), 1);
     }
 }

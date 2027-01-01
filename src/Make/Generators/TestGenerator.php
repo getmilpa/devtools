@@ -18,7 +18,7 @@ use Milpa\DevTools\Make\GenerationContext;
 use Milpa\DevTools\Make\GenerationResult;
 use Milpa\DevTools\Make\GeneratorInterface;
 use Milpa\DevTools\Make\PlannedFile;
-use Milpa\DevTools\Support\ComposerAutoload;
+use Milpa\DevTools\Make\Support\GeneratorSupport;
 
 /**
  * Scaffold the behavioral judge of a class: `tests/Plugins/<Plugin>/<Class>Test.php`.
@@ -166,25 +166,20 @@ PHP;
         }
 
         $parameter = '/(\??[A-Za-z_\\\\][A-Za-z0-9_\\\\|]*)\s+\$(\w+)(\s*=)?/';
-        $input = [];
-        $optional = [];
+        $input = $optional = $hands = $repositories = [];
         if (preg_match('/function __construct\((.*?)\)\s*\{/s', $source, $constructor) === 1) {
             preg_match_all($parameter, $constructor[1], $fields, PREG_SET_ORDER);
             foreach ($fields as $field) {
                 if (($field[3] ?? '') !== '') {
                     $optional[] = $field[2];
-                    continue;
+                } else {
+                    $input[] = $field[2] . ': ' . self::sample($field[1]);
                 }
-                $input[] = $field[2] . ': ' . self::sample($field[1]);
             }
         }
 
         $pluginFile = $dir . '/' . $context->plugin . '.php';
         $handed = is_file($pluginFile) ? OperationGenerator::entitiesHandedTo((string) file_get_contents($pluginFile), $target) : [];
-        // The judge holds a repository only when run() takes it AND its plugin says of which entity: by the name of its
-        // parameter, or the first of them when the entry hands one by its type.
-        $hands = [];
-        $repositories = [];
         if (preg_match('/function run\((.*?)\)\s*:/s', $source, $run) === 1) {
             preg_match_all($parameter, $run[1], $takes, PREG_SET_ORDER);
             foreach ($takes as $taken) {
@@ -240,20 +235,12 @@ PHP;
             array_push($uses, 'Milpa\\Data\\InMemoryRepository', 'Milpa\\Data\\RepositoryInterface', ...array_values(array_unique($operation['repositories'])));
             $after = '$answer, and on what $this->' . implode(' and $this->', array_keys($operation['repositories']))
                 . (\count($operation['repositories']) === 1 ? ' holds' : ' hold') . ' afterwards';
-            $says = "    /**\n     * What {$target}::run() works through, as the house hands it — in memory here: a test stores nothing.\n     *\n     * ";
-            $built = '';
-            foreach ($operation['repositories'] as $name => $fqcn) {
-                $entity = self::shortName($fqcn);
-                $holds .= ($holds === '' ? $says : '    /** ') . "@var RepositoryInterface<{$entity}>" . ($holds === '' ? "\n    " : '') . " */\n"
-                    . "    private RepositoryInterface \${$name};\n\n";
-                $built .= "        \$this->{$name} = new InMemoryRepository({$entity}::class);\n";
-            }
-            $holds .= "    protected function setUp(): void\n    {\n{$built}    }\n\n";
+            $holds = self::repositoryScaffold($target, $operation['repositories']);
         }
         $uses = self::imports($uses);
         $input = implode(', ', $operation['input']);
         $hands = implode(', ', $operation['hands']);
-        $optional = $operation['optional'] === [] ? '' : "        // Left out of that call because it is optional: " . implode(', ', $operation['optional']) . ".\n";
+        $optional = $operation['optional'] === [] ? '' : '        // Left out of that call because it is optional: ' . implode(', ', $operation['optional']) . ".\n";
 
         return <<<PHP
 <?php
@@ -296,6 +283,25 @@ PHP;
     }
 
     /**
+     * Renders typed repository properties and `setUp()` for an operation test class.
+     *
+     * @param array<string, string> $repositories
+     */
+    private static function repositoryScaffold(string $target, array $repositories): string
+    {
+        $says = "    /**\n     * What {$target}::run() works through, as the house hands it — in memory here: a test stores nothing.\n     *\n     * ";
+        $holds = $built = '';
+        foreach ($repositories as $name => $fqcn) {
+            $entity = self::shortName($fqcn);
+            $holds .= ($holds === '' ? $says : '    /** ') . "@var RepositoryInterface<{$entity}>" . ($holds === '' ? "\n    " : '') . " */\n"
+                . "    private RepositoryInterface \${$name};\n\n";
+            $built .= "        \$this->{$name} = new InMemoryRepository({$entity}::class);\n";
+        }
+
+        return $holds . "    protected function setUp(): void\n    {\n{$built}    }\n\n";
+    }
+
+    /**
      * Plugin-level behavioral judge when `make what=test plugin=<P> name=<P>Test` targets the plugin
      * itself and entities already exist under `src/Plugins/<P>/Entities/`.
      *
@@ -307,35 +313,31 @@ PHP;
      */
     private function judgeOfAPlugin(GenerationContext $context, string $plugin, string $judge, string $target): ?array
     {
-        [$appNamespace, $appDir] = ComposerAutoload::primaryNamespace($context->root) ?? ['App', 'src'];
-        $appDir = trim($appDir, '/');
-        $pluginDir = $context->root . '/' . $appDir . '/Plugins/' . $plugin;
-        $entities = OperationGenerator::entitiesIn($pluginDir);
-
+        [$appNamespace, $appDir] = GeneratorSupport::primaryNamespace($context->root);
+        $pluginDir = $context->root . '/' . trim($appDir, '/') . '/Plugins/' . $plugin;
         if ($this->hasTestingPackage($context->root) && is_file($pluginDir . '/' . $plugin . '.php')) {
             return $this->judgeOfAPluginWithTestApp($appNamespace, $plugin, $judge, $target);
         }
 
+        $entities = OperationGenerator::entitiesIn($pluginDir);
         if ($entities === []) {
             return null;
         }
 
-        $uses = [
+        $uses = self::imports([
             'Milpa\\Data\\InMemoryRepository',
             'Milpa\\Data\\RepositoryInterface',
             'PHPUnit\\Framework\\TestCase',
-        ];
-        $props = [];
-        $setupLines = [];
-        foreach ($entities as $entity) {
-            $uses[] = "{$appNamespace}\\Plugins\\{$plugin}\\Entities\\{$entity}";
-            $prop = lcfirst($entity) . 's';
-            $props[] = "    /** @var RepositoryInterface<{$entity}> */\n    private RepositoryInterface \${$prop};";
-            $setupLines[] = "        \$this->{$prop} = new InMemoryRepository({$entity}::class);";
-        }
-        $usesBlock = self::imports($uses);
-        $propsBlock = implode("\n\n", $props);
-        $setupBlock = implode("\n", $setupLines);
+            ...array_map(static fn (string $e): string => "{$appNamespace}\\Plugins\\{$plugin}\\Entities\\{$e}", $entities),
+        ]);
+        $propsBlock = implode("\n\n", array_map(
+            static fn (string $e): string => "    /** @var RepositoryInterface<{$e}> */\n    private RepositoryInterface \$" . lcfirst($e) . 's;',
+            $entities,
+        ));
+        $setupBlock = implode("\n", array_map(
+            static fn (string $e): string => '        $this->' . lcfirst($e) . "s = new InMemoryRepository({$e}::class);",
+            $entities,
+        ));
         $entityList = implode(', ', $entities);
 
         $contents = <<<PHP
@@ -345,7 +347,7 @@ declare(strict_types=1);
 
 namespace App\\Tests\\Plugins\\{$plugin};
 
-{$usesBlock}
+{$uses}
 
 /**
  * The behavioral judge of {@see \\{$appNamespace}\\Plugins\\{$plugin}\\{$target}}.
@@ -389,12 +391,7 @@ PHP;
     private function judgeOfAPluginWithTestApp(string $appNamespace, string $plugin, string $judge, string $target): array
     {
         $pluginFqcn = "{$appNamespace}\\Plugins\\{$plugin}\\{$plugin}";
-        $uses = [
-            $pluginFqcn,
-            'Milpa\\Testing\\TestApp',
-            'PHPUnit\\Framework\\TestCase',
-        ];
-        $usesBlock = self::imports($uses);
+        $usesBlock = self::imports([$pluginFqcn, 'Milpa\\Testing\\TestApp', 'PHPUnit\\Framework\\TestCase']);
 
         $contents = <<<PHP
 <?php

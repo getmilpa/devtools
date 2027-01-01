@@ -29,7 +29,6 @@ use Milpa\DevTools\Make\PluginSurgeon;
 use Milpa\DevTools\Make\StubLocator;
 use Milpa\DevTools\Make\StubRenderer;
 use Milpa\DevTools\Make\Support\GeneratorSupport;
-use Milpa\DevTools\Support\ComposerAutoload;
 use Milpa\DevTools\Support\DoctrineAvailability;
 
 /**
@@ -63,10 +62,11 @@ final class EntityGenerator implements GeneratorInterface
      */
     private const REACHED_BY_AN_OPERATION = ' An operation of this plugin does not ask the container for it: its run() receives it — make what=operation hands it. RepositoryInterface::find($id) indexes strictly by $this->id — keep every operation over this entity consistent on the same identifier key.';
 
-    /**
-     * Generic scalar field names that commonly duplicate the built-in `$id` key (greenhouse evidence/1287).
-     */
+    /** Generic scalar field names that commonly duplicate the built-in `$id` key (greenhouse evidence/1287). */
     public const CANDIDATE_KEY_FIELDS = ['numero', 'number', 'num', 'codigo', 'code', 'clave', 'key', 'slug', 'sku', 'folio', 'ref', 'referencia', 'identificador', 'identifier'];
+
+    /** Non-nullable default literals for runtime scalar `fromArray()` hydration. */
+    private const SCALAR_DEFAULTS = ['int' => '0', 'float' => '0.0', 'bool' => 'false', 'array' => '[]'];
 
     private StubLocator $stubs;
 
@@ -198,17 +198,69 @@ final class EntityGenerator implements GeneratorInterface
     private function generateRuntime(GenerationContext $context): GenerationResult
     {
         $fields = $this->parser->parse($context->option('fields') ?? '', supportsRelations: false);
-        [$appNamespace, $appDir] = ComposerAutoload::primaryNamespace($context->root) ?? ['App', 'src'];
+        [$appNamespace, $appDir] = GeneratorSupport::primaryNamespace($context->root);
         $appDir = trim($appDir, '/');
 
         $entityNamespace = $appNamespace . '\\Plugins\\' . $context->plugin . '\\Entities';
         $entityPath = $context->root . '/' . $appDir . '/Plugins/' . $context->plugin
             . '/Entities/' . $context->name . '.php';
 
+        $fragments = $this->runtimeFieldFragments($fields, $appNamespace, $context->plugin);
+        $keyWarning = self::duplicateKeyWarning($context->name, $fields);
+        $contents = $this->renderer->render($this->stubs->path('entity.runtime.php.stub'), [
+            'namespace' => $entityNamespace,
+            'class' => $context->name,
+            'uses' => $fragments['uses'] === [] ? '' : implode("\n", array_unique($fragments['uses'])) . "\n",
+            'ctorDoc' => $fragments['ctorArrayDocs'] === [] ? '' : "    /**\n" . implode("\n", $fragments['ctorArrayDocs']) . "\n     */\n",
+            'ctorParams' => implode("\n", $fragments['ctorLines']),
+            'withMethods' => $this->runtimeWithMethods($fields),
+            'toArrayEntries' => implode("\n", $fragments['toArrayLines']),
+            'fromArrayPrelude' => implode("\n", $fragments['fromArrayPrelude']),
+            'fromArrayArgs' => implode("\n", $fragments['fromArrayLines']),
+            'publicWhen' => self::publicWhenDeclaration($context->option('public-when')),
+            'keyWarning' => $keyWarning === null ? '' : "\n *\n * {$keyWarning}",
+        ]);
+
+        $files = [new PlannedFile($entityPath, $contents)];
+
+        // Materialise every enum a field DECLARED its cases for, so the entity's reference resolves to
+        // a real class with known cases — no dangling reference, no guessing (greenhouse: the house
+        // must not leave a reference it can make). Only when absent: an existing enum is the author's.
+        foreach ($fields as $field) {
+            if ($field->kind === 'enum' && $field->cases !== []) {
+                $enumFile = EnumGenerator::plannedFile($context->root, $context->plugin, (string) $field->target, $field->cases);
+                if (!file_exists($enumFile->path)) {
+                    $files[] = $enumFile;
+                }
+            }
+        }
+
+        ['file' => $pluginFile, 'guidance' => $guidance] = $this->wireRepository($context, $appNamespace, $appDir, $entityNamespace);
+        if ($pluginFile !== null) {
+            $files[] = $pluginFile;
+        }
+
+        return new GenerationResult(
+            files: $files,
+            verifyKind: 'entity',
+            verifyTarget: $entityNamespace . '\\' . $context->name,
+            flavor: Flavor::Runtime,
+            guidance: $keyWarning === null ? $guidance : $guidance . ' ' . $keyWarning,
+        );
+    }
+
+    /**
+     * Collects constructor, serialization, and hydration code fragments for all runtime entity fields.
+     *
+     * @param list<FieldSpec> $fields
+     *
+     * @return array{ctorLines: list<string>, ctorArrayDocs: list<string>, toArrayLines: list<string>, fromArrayPrelude: list<string>, fromArrayLines: list<string>, uses: list<string>}
+     */
+    private function runtimeFieldFragments(array $fields, string $appNamespace, string $plugin): array
+    {
         // `$id` is always the first constructor param, mirroring milpa/data's own `Post`-shaped
         // fixture (`Milpa\Data\Tests\Fixtures\TestEntity`) — every array is seeded with the `id`
-        // line so an empty `--fields` DSL still renders a valid (if minimal) entity, with no
-        // dangling blank line to reconcile (see StubRenderer's plain str_replace semantics).
+        // line so an empty `--fields` DSL still renders a valid (if minimal) entity.
         $ctorLines = ['        public int|string|null $id,'];
         $ctorArrayDocs = [];
         $toArrayLines = ["            'id' => \$this->id,"];
@@ -224,107 +276,45 @@ final class EntityGenerator implements GeneratorInterface
             }
 
             $rawVar = '$raw' . ucfirst($field->name);
-
             if ($field->kind === 'enum') {
                 $enum = (string) $field->target;
-                $uses[] = 'use ' . $appNamespace . '\\Plugins\\' . $context->plugin . '\\Enums\\' . $enum . ';';
-                $type = ($field->nullable ? '?' : '') . $enum;
-
-                $ctorLines[] = "        public {$type} \${$field->name},";
-                $toArrayLines[] = $field->nullable
-                    ? "            '{$field->name}' => \$this->{$field->name}?->value,"
-                    : "            '{$field->name}' => \$this->{$field->name}->value,";
-                $fromArrayPrelude[] = $field->nullable
-                    ? "        {$rawVar} = \$row['{$field->name}'] ?? null;"
-                    : "        {$rawVar} = \$row['{$field->name}'] ?? '';";
+                $uses[] = 'use ' . $appNamespace . '\\Plugins\\' . $plugin . '\\Enums\\' . $enum . ';';
+                $ctorLines[] = '        public ' . ($field->nullable ? '?' : '') . "{$enum} \${$field->name},";
+                $toArrayLines[] = "            '{$field->name}' => \$this->{$field->name}" . ($field->nullable ? '?' : '') . '->value,';
+                $fromArrayPrelude[] = "        {$rawVar} = \$row['{$field->name}'] ?? " . ($field->nullable ? 'null;' : "'';");
                 $fromArrayLines[] = $field->nullable
                     ? "            {$field->name}: is_string({$rawVar}) ? {$enum}::from({$rawVar}) : null,"
                     : "            {$field->name}: {$enum}::from(is_string({$rawVar}) ? {$rawVar} : ''),";
-
                 continue;
             }
 
             $phpType = $this->phpType($field);
-            $type = ($field->nullable ? '?' : '') . $phpType;
-            $ctorLines[] = "        public {$type} \${$field->name},";
-
+            $ctorLines[] = '        public ' . ($field->nullable ? '?' : '') . "{$phpType} \${$field->name},";
             if ($phpType === 'array') {
                 $ctorArrayDocs[] = '     * @param array<mixed>' . ($field->nullable ? '|null' : '') . ' $' . $field->name;
             }
-
             if ($phpType === 'DateTime') {
                 $uses[] = 'use DateTime;';
-                $toArrayLines[] = $field->nullable
-                    ? "            '{$field->name}' => \$this->{$field->name}?->format(DATE_ATOM),"
-                    : "            '{$field->name}' => \$this->{$field->name}->format(DATE_ATOM),";
-                $fromArrayPrelude[] = $field->nullable
-                    ? "        {$rawVar} = \$row['{$field->name}'] ?? null;"
-                    : "        {$rawVar} = \$row['{$field->name}'] ?? 'now';";
+                $toArrayLines[] = "            '{$field->name}' => \$this->{$field->name}" . ($field->nullable ? '?' : '') . '->format(DATE_ATOM),';
+                $fromArrayPrelude[] = "        {$rawVar} = \$row['{$field->name}'] ?? " . ($field->nullable ? 'null;' : "'now';");
                 $fromArrayLines[] = $field->nullable
                     ? "            {$field->name}: is_string({$rawVar}) ? new DateTime({$rawVar}) : null,"
                     : "            {$field->name}: new DateTime(is_string({$rawVar}) ? {$rawVar} : 'now'),";
-
                 continue;
             }
 
             $toArrayLines[] = "            '{$field->name}' => \$this->{$field->name},";
-            [$preludeLine, $argLine] = $this->runtimeFromArrayScalar($field, $phpType, $rawVar);
-            $fromArrayPrelude[] = $preludeLine;
-            $fromArrayLines[] = $argLine;
+            [$fromArrayPrelude[], $fromArrayLines[]] = $this->runtimeFromArrayScalar($field, $phpType, $rawVar);
         }
 
-        $ctorDoc = $ctorArrayDocs === []
-            ? ''
-            : "    /**\n" . implode("\n", $ctorArrayDocs) . "\n     */\n";
-        $withMethods = $this->runtimeWithMethods($fields);
-
-        $keyWarning = self::duplicateKeyWarning($context->name, $fields);
-        $contents = $this->renderer->render($this->stubs->path('entity.runtime.php.stub'), [
-            'namespace' => $entityNamespace,
-            'class' => $context->name,
-            'uses' => $uses === [] ? '' : implode("\n", array_unique($uses)) . "\n",
-            'ctorDoc' => $ctorDoc,
-            'ctorParams' => implode("\n", $ctorLines),
-            'withMethods' => $withMethods,
-            'toArrayEntries' => implode("\n", $toArrayLines),
-            'fromArrayPrelude' => implode("\n", $fromArrayPrelude),
-            'fromArrayArgs' => implode("\n", $fromArrayLines),
-            'publicWhen' => self::publicWhenDeclaration($context->option('public-when')),
-            'keyWarning' => $keyWarning === null ? '' : "\n *\n * {$keyWarning}",
-        ]);
-
-        $files = [new PlannedFile($entityPath, $contents)];
-
-        // Materialise every enum a field DECLARED its cases for, so the entity's reference resolves to
-        // a real class with known cases — no dangling reference, no guessing (greenhouse: the house
-        // must not leave a reference it can make). Only when absent: an existing enum is the author's.
-        foreach ($fields as $field) {
-            if ($field->kind !== 'enum' || $field->cases === []) {
-                continue;
-            }
-            $enumFile = EnumGenerator::plannedFile($context->root, $context->plugin, (string) $field->target, $field->cases);
-            if (! file_exists($enumFile->path)) {
-                $files[] = $enumFile;
-            }
-        }
-
-        ['file' => $pluginFile, 'guidance' => $guidance] = $this->wireRepository(
-            $context,
-            $appNamespace,
-            $appDir,
-            $entityNamespace,
-        );
-        if ($pluginFile !== null) {
-            $files[] = $pluginFile;
-        }
-
-        return new GenerationResult(
-            files: $files,
-            verifyKind: 'entity',
-            verifyTarget: $entityNamespace . '\\' . $context->name,
-            flavor: Flavor::Runtime,
-            guidance: $keyWarning === null ? $guidance : $guidance . ' ' . $keyWarning,
-        );
+        return [
+            'ctorLines' => $ctorLines,
+            'ctorArrayDocs' => $ctorArrayDocs,
+            'toArrayLines' => $toArrayLines,
+            'fromArrayPrelude' => $fromArrayPrelude,
+            'fromArrayLines' => $fromArrayLines,
+            'uses' => $uses,
+        ];
     }
 
     /**
@@ -337,42 +327,15 @@ final class EntityGenerator implements GeneratorInterface
      */
     private function runtimeFromArrayScalar(FieldSpec $field, string $phpType, string $rawVar): array
     {
-        $name = $field->name;
-        if ($field->nullable) {
-            $prelude = "        {$rawVar} = \$row['{$name}'] ?? null;";
-            $expr = match ($phpType) {
-                'int' => "is_numeric({$rawVar}) ? (int) {$rawVar} : null",
-                'float' => "is_numeric({$rawVar}) ? (float) {$rawVar} : null",
-                'bool' => "{$rawVar} === null ? null : (bool) {$rawVar}",
-                'array' => "is_array({$rawVar}) ? {$rawVar} : null",
-                default => "is_scalar({$rawVar}) ? (string) {$rawVar} : null",
-            };
-
-            return [$prelude, "            {$name}: {$expr},"];
-        }
-
-        return match ($phpType) {
-            'int' => [
-                "        {$rawVar} = \$row['{$name}'] ?? 0;",
-                "            {$name}: is_numeric({$rawVar}) ? (int) {$rawVar} : 0,",
-            ],
-            'float' => [
-                "        {$rawVar} = \$row['{$name}'] ?? 0.0;",
-                "            {$name}: is_numeric({$rawVar}) ? (float) {$rawVar} : 0.0,",
-            ],
-            'bool' => [
-                "        {$rawVar} = \$row['{$name}'] ?? false;",
-                "            {$name}: (bool) {$rawVar},",
-            ],
-            'array' => [
-                "        {$rawVar} = \$row['{$name}'] ?? [];",
-                "            {$name}: is_array({$rawVar}) ? {$rawVar} : [],",
-            ],
-            default => [
-                "        {$rawVar} = \$row['{$name}'] ?? '';",
-                "            {$name}: is_scalar({$rawVar}) ? (string) {$rawVar} : '',",
-            ],
+        $default = $field->nullable ? 'null' : (self::SCALAR_DEFAULTS[$phpType] ?? "''");
+        $expr = match ($phpType) {
+            'int', 'float' => "is_numeric({$rawVar}) ? ({$phpType}) {$rawVar} : {$default}",
+            'bool' => $field->nullable ? "{$rawVar} === null ? null : (bool) {$rawVar}" : "(bool) {$rawVar}",
+            'array' => "is_array({$rawVar}) ? {$rawVar} : {$default}",
+            default => "is_scalar({$rawVar}) ? (string) {$rawVar} : {$default}",
         };
+
+        return ["        {$rawVar} = \$row['{$field->name}'] ?? {$default};", "            {$field->name}: {$expr},"];
     }
 
     /**
@@ -476,88 +439,94 @@ final class EntityGenerator implements GeneratorInterface
         string $entityNamespace,
     ): array {
         $table = $context->option('table') ?? strtolower($context->name) . 's';
-
         $pluginNamespace = $appNamespace . '\\Plugins\\' . $context->plugin;
         $pluginPath = $context->root . '/' . $appDir . '/Plugins/' . $context->plugin . '/' . $context->plugin . '.php';
-        $pluginFqcn = $pluginNamespace . '\\' . $context->plugin;
         $repositoryId = "{$context->name}::class . 'Repository'";
 
         if (is_file($pluginPath)) {
-            $existing = (string) file_get_contents($pluginPath);
-
-            // Idempotent by postcondition: PostconditionVerifier asks the same question, so "already wired" here
-            // and "consequence found" there can never disagree.
-            if (GeneratorSupport::registersRepository($existing, $context->name)) {
-                $guidance = "Already wired: {$pluginPath} already registers the {$context->name} "
-                    . "repository — nothing to add. Resolve it via \$container->get({$repositoryId}).";
-
-                return ['file' => null, 'guidance' => $guidance];
-            }
-
-            $snippet = $this->fullyQualifiedBootSnippet($entityNamespace . '\\' . $context->name, $table);
-
-            if ($this->markers->hasMarker($existing, Markers::SERVICES)) {
-                $merged = $this->markers->insertBefore($existing, Markers::SERVICES, $snippet, $context->flag('force'));
-                $guidance = "Auto-wired into the existing plugin at {$pluginPath} (// {" . Markers::SERVICES
-                    . "} marker found). Resolve the repository later via \$container->get({$repositoryId})." . self::REACHED_BY_AN_OPERATION;
-
-                return ['file' => new PlannedFile($pluginPath, $merged, merge: true), 'guidance' => $guidance];
-            }
-
-            $reason = $this->surgeon->diagnose($existing);
-            if ($reason === null) {
-                try {
-                    $merged = $this->surgeon->hasMethod($existing, 'boot')
-                        ? $this->surgeon->insertIntoMethod($existing, 'boot', $snippet)
-                        : $this->surgeon->appendMethod(
-                            $existing,
-                            $this->surgeon->wrapMethod('public function boot(): void', $snippet),
-                        );
-                    $guidance = "Auto-wired into the existing plugin at {$pluginPath} (no // {" . Markers::SERVICES
-                        . "} marker; the registration was inserted structurally into boot()). Resolve the "
-                        . "repository later via \$container->get({$repositoryId}).";
-
-                    return ['file' => new PlannedFile($pluginPath, $merged, merge: true), 'guidance' => $guidance];
-                } catch (\RuntimeException $e) {
-                    $reason = $e->getMessage();
-                }
-            }
-
-            // Fail closed, and NAME the file and the reason — the only remaining prose path. The
-            // snippet is fully qualified so following it needs no import-block edits.
-            $guidance = "A plugin already exists at {$pluginPath} but could not be auto-wired ({$reason}) — "
-                . "the file is left untouched. Add this to its boot() (fully qualified, no imports needed):\n\n"
-                . "{$snippet}\n\n"
-                . "The backend is one config line: set storage.driver in config/app.php to file, sqlite, "
-                . "mysql or memory (with its path/dsn); with no storage block the default above persists "
-                . "to var/{$table}.json. Resolve the repository later via \$container->get({$repositoryId})." . self::REACHED_BY_AN_OPERATION;
-
-            return ['file' => null, 'guidance' => $guidance];
+            return $this->wireExistingPlugin($context, $pluginPath, $entityNamespace, $table, $repositoryId);
         }
 
         $collidesWithPlugin = strcasecmp($context->name, $context->plugin) === 0;
         $entityRef = $collidesWithPlugin ? $context->name . 'Entity' : $context->name;
-        $entityImport = $collidesWithPlugin
-            ? "{$entityNamespace}\\{$context->name} as {$entityRef}"
-            : "{$entityNamespace}\\{$context->name}";
-
         $pluginContents = $this->renderer->render($this->stubs->path('entity-plugin.runtime.php.stub'), [
             'namespace' => $pluginNamespace,
             'class' => $context->plugin,
             'entityNamespace' => $entityNamespace,
             'entityClass' => $context->name,
-            'entityImport' => $entityImport,
+            'entityImport' => $collidesWithPlugin ? "{$entityNamespace}\\{$context->name} as {$entityRef}" : "{$entityNamespace}\\{$context->name}",
             'entityRef' => $entityRef,
             'table' => $table,
         ]);
 
-        $guidance = PluginRegistration::guidance($context->plugin) . " Its boot() builds the {$context->name} repository "
-            . "from the app's 'storage' config via RepositoryFactory — set storage.driver in "
-            . 'config/app.php to file, sqlite, mysql or memory (with its path/dsn); with no storage '
-            . "block it defaults to a JSON file at var/{$table}.json. Resolve it later via "
-            . "\$container->get({$repositoryId}).";
+        return [
+            'file' => new PlannedFile($pluginPath, $pluginContents),
+            'guidance' => PluginRegistration::guidance($context->plugin) . " Its boot() builds the {$context->name} repository "
+                . "from the app's 'storage' config via RepositoryFactory — set storage.driver in "
+                . 'config/app.php to file, sqlite, mysql or memory (with its path/dsn); with no storage '
+                . "block it defaults to a JSON file at var/{$table}.json. Resolve it later via "
+                . "\$container->get({$repositoryId}).",
+        ];
+    }
 
-        return ['file' => new PlannedFile($pluginPath, $pluginContents), 'guidance' => $guidance];
+    /**
+     * Splices repository registration into an existing plugin file (marker anchor first, structural splice second).
+     *
+     * @return array{file: ?PlannedFile, guidance: string}
+     */
+    private function wireExistingPlugin(
+        GenerationContext $context,
+        string $pluginPath,
+        string $entityNamespace,
+        string $table,
+        string $repositoryId,
+    ): array {
+        $existing = (string) file_get_contents($pluginPath);
+
+        if (GeneratorSupport::registersRepository($existing, $context->name)) {
+            return [
+                'file' => null,
+                'guidance' => "Already wired: {$pluginPath} already registers the {$context->name} "
+                    . "repository — nothing to add. Resolve it via \$container->get({$repositoryId}).",
+            ];
+        }
+
+        $snippet = $this->fullyQualifiedBootSnippet($entityNamespace . '\\' . $context->name, $table);
+        if ($this->markers->hasMarker($existing, Markers::SERVICES)) {
+            return [
+                'file' => new PlannedFile($pluginPath, $this->markers->insertBefore($existing, Markers::SERVICES, $snippet, $context->flag('force')), merge: true),
+                'guidance' => "Auto-wired into the existing plugin at {$pluginPath} (// {" . Markers::SERVICES
+                    . "} marker found). Resolve the repository later via \$container->get({$repositoryId})." . self::REACHED_BY_AN_OPERATION,
+            ];
+        }
+
+        $reason = $this->surgeon->diagnose($existing);
+        if ($reason === null) {
+            try {
+                $merged = $this->surgeon->hasMethod($existing, 'boot')
+                    ? $this->surgeon->insertIntoMethod($existing, 'boot', $snippet)
+                    : $this->surgeon->appendMethod($existing, $this->surgeon->wrapMethod('public function boot(): void', $snippet));
+
+                return [
+                    'file' => new PlannedFile($pluginPath, $merged, merge: true),
+                    'guidance' => "Auto-wired into the existing plugin at {$pluginPath} (no // {" . Markers::SERVICES
+                        . "} marker; the registration was inserted structurally into boot()). Resolve the "
+                        . "repository later via \$container->get({$repositoryId}).",
+                ];
+            } catch (\RuntimeException $e) {
+                $reason = $e->getMessage();
+            }
+        }
+
+        return [
+            'file' => null,
+            'guidance' => "A plugin already exists at {$pluginPath} but could not be auto-wired ({$reason}) — "
+                . "the file is left untouched. Add this to its boot() (fully qualified, no imports needed):\n\n"
+                . "{$snippet}\n\n"
+                . "The backend is one config line: set storage.driver in config/app.php to file, sqlite, "
+                . "mysql or memory (with its path/dsn); with no storage block the default above persists "
+                . "to var/{$table}.json. Resolve the repository later via \$container->get({$repositoryId})." . self::REACHED_BY_AN_OPERATION,
+        ];
     }
 
     /**
@@ -569,8 +538,7 @@ final class EntityGenerator implements GeneratorInterface
      */
     private function fullyQualifiedBootSnippet(string $entityFqcn, string $table): string
     {
-        return \Milpa\DevTools\Make\Support\GeneratorSupport::storageLookupSnippet($table) . "\n"
-            . "\n"
+        return GeneratorSupport::storageLookupSnippet($table) . "\n\n"
             . "\$this->container->registerService(\n"
             . "    \\{$entityFqcn}::class . 'Repository',\n"
             . "    \\Milpa\\Data\\RepositoryFactory::fromConfig(\$storage, \\{$entityFqcn}::class),\n"
@@ -580,31 +548,23 @@ final class EntityGenerator implements GeneratorInterface
     private function property(FieldSpec $field): string
     {
         $default = $field->nullable ? ' = null' : '';
-        $phpType = ($field->nullable ? '?' : '') . $this->phpType($field);
+        if ($field->kind === 'enum') {
+            return $this->renderer->render($this->stubs->path('entity-enum.stub'), [
+                'lengthArg' => isset($field->modifiers['length']) ? ', length: ' . $field->modifiers['length'] : '',
+                'nullableArg' => $field->nullable ? ', nullable: true' : '',
+                'phpType' => ($field->nullable ? '?' : '') . 'string',
+                'name' => $field->name,
+                'default' => $default,
+            ]);
+        }
 
+        $phpType = ($field->nullable ? '?' : '') . $this->phpType($field);
         if ($field->kind === 'belongsTo') {
             return $this->renderer->render($this->stubs->path('entity-manytoone.stub'), [
                 'target' => (string) $field->target,
                 'name' => $field->name,
                 'nullableBool' => $field->nullable ? 'true' : 'false',
                 'phpType' => $phpType,
-                'default' => $default,
-            ]);
-        }
-
-        if ($field->kind === 'enum') {
-            // The column/property always stores the enum's scalar backing value (string), not the
-            // enum type itself — $field->phpType holds the *enum class name* here (see FieldParser),
-            // so the property type is built explicitly rather than reusing the generic $phpType above.
-            $lengthArg = isset($field->modifiers['length']) ? ', length: ' . $field->modifiers['length'] : '';
-            $nullableArg = $field->nullable ? ', nullable: true' : '';
-            $enumPhpType = ($field->nullable ? '?' : '') . 'string';
-
-            return $this->renderer->render($this->stubs->path('entity-enum.stub'), [
-                'lengthArg' => $lengthArg,
-                'nullableArg' => $nullableArg,
-                'phpType' => $enumPhpType,
-                'name' => $field->name,
                 'default' => $default,
             ]);
         }

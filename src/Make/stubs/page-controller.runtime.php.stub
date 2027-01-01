@@ -23,10 +23,13 @@ use Psr\Http\Message\ServerRequestInterface;
  * writes the document around them. `components:catalogue` lists what else a page can be composed with. Keep styles and
  * scripts in files: a strict Content-Security-Policy refuses the inline ones.
  *
- * To read from a collaborator behind an interface (a repository, a service), first register it under its type in
- * {{plugin}}::boot(), then take it in the constructor — the container fills it:
+ * To read from a collaborator behind an interface (a service, a typed collaborator), first register it under
+ * its type in {{plugin}}::boot(), then take it in the constructor — the container fills it:
  *
  *     $this->container->registerService(SomeInterface::class, $instance);
+ *
+ * Repositories live per-entity under Entity::class . 'Repository', never under RepositoryInterface::class or
+ * AtomicRepository::class (wrap them in a typed collaborator registered via a lazy closure factory).
  */
 final class {{class}}
 {

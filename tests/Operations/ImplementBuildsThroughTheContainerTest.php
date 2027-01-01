@@ -368,7 +368,8 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
             self::assertStringNotContainsString('registerService(\\Milpa\\Data\\RepositoryInterface::class', $message, $case);
             self::assertStringNotContainsString('registerService(\\Milpa\\Data\\AtomicRepository::class', $message, $case);
             self::assertStringContainsString("Entity::class . 'Repository'", $message, $case);
-            self::assertStringContainsString('ServiceRedefinitionException', $message, $case);
+            self::assertStringContainsString('ServiceRedefinitionException or is silently ignored', $message, $case);
+            self::assertStringContainsString('create a dedicated typed collaborator/service class first', $message, $case);
             self::assertStringContainsString('lazy closure factory', $message, $case);
             self::assertStringContainsString('$this->container->get(Entity::class . \'Repository\')', $message, $case);
             self::assertStringContainsString('make crud', $message, $case);
@@ -376,6 +377,7 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
 
         foreach (['single' => $singleRepo, 'two' => $twoRepos, 'atomic' => $atomic] as $case => $message) {
             self::assertStringNotContainsString('SomeInterface::class', $message, $case);
+            self::assertStringContainsString('1. Create your dedicated typed collaborator class', $message, $case);
         }
 
         self::assertStringContainsString('Do not take the container:', $mixed);
@@ -385,18 +387,32 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
             substr_count($mixed, '$this->container->registerService(\\App\\Plugins\\Blog\\Services\\PostsInterface::class,'),
             'repeated custom interface types must be deduplicated in registerService guidance',
         );
+        self::assertStringContainsString('1. Create your dedicated typed collaborator class for the repository lookup(s)', $mixed);
+        self::assertStringContainsString('register that typed collaborator with the lazy closure factory above AND register the non-repository interface(s)', $mixed);
         self::assertStringContainsString('fills $primary, $secondary.', $mixed);
         self::assertStringNotContainsString('fills $organizations', $mixed);
 
-        $sharedBoth = ConstructionProbe::refusalFor('Panel', 'Panel', [
+        $sharedUnknown = ConstructionProbe::refusalFor('Panel', 'Panel', [
             'routes' => ['GET /panel'],
             'shared_repositories' => ['\\Milpa\\Data\\RepositoryInterface', '\\Milpa\\Data\\AtomicRepository'],
         ]);
-        self::assertStringContainsString('Milpa\\Data\\RepositoryInterface, Milpa\\Data\\AtomicRepository', $sharedBoth);
-        self::assertStringNotContainsString('\\\\Milpa\\', $sharedBoth);
-        self::assertStringContainsString('Remove the direct Milpa\\Data\\RepositoryInterface / Milpa\\Data\\AtomicRepository registration from Panel::boot():', $sharedBoth);
-        self::assertStringNotContainsString('registerService(\\Milpa\\Data\\RepositoryInterface::class', $sharedBoth);
-        self::assertStringNotContainsString('registerService(\\Milpa\\Data\\AtomicRepository::class', $sharedBoth);
+        self::assertStringContainsString('Milpa\\Data\\RepositoryInterface, Milpa\\Data\\AtomicRepository', $sharedUnknown);
+        self::assertStringNotContainsString('\\\\Milpa\\', $sharedUnknown);
+        self::assertStringContainsString('from the plugin or config/boot.php that registered it', $sharedUnknown);
+        self::assertStringNotContainsString('from Panel::boot()', $sharedUnknown);
+        self::assertStringNotContainsString('registerService(\\Milpa\\Data\\RepositoryInterface::class', $sharedUnknown);
+        self::assertStringNotContainsString('registerService(\\Milpa\\Data\\AtomicRepository::class', $sharedUnknown);
+
+        $sharedWithOrigin = ConstructionProbe::sharedRepositoryRefusal(
+            'Panel',
+            'PanelController',
+            ['GET /panel'],
+            ['Milpa\\Data\\RepositoryInterface'],
+            ['Milpa\\Data\\RepositoryInterface' => 'Catalog.php:24'],
+        );
+        self::assertStringContainsString('Registered at: Milpa\\Data\\RepositoryInterface (Catalog.php:24).', $sharedWithOrigin);
+        self::assertStringContainsString('at Catalog.php:24:', $sharedWithOrigin);
+        self::assertStringNotContainsString('Panel::boot()', $sharedWithOrigin);
     }
 
     /**
@@ -445,6 +461,7 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
             self::assertFalse($shared['ok'], "{$case} must be refused fail-closed");
             self::assertSame('container', $shared['diagnostic']['phase'] ?? null, $case);
             self::assertSame($expectedShared, $shared['diagnostic']['result']['shared_repositories'] ?? null, $case);
+            self::assertMatchesRegularExpression('/^Blog\.php:\d+$/', (string) ($shared['diagnostic']['result']['shared_repository_origins'][$expectedShared[0]] ?? ''), $case);
             self::assertStringContainsString($expectedShared[0], (string) $shared['error'], $case);
             self::assertStringContainsString("Entity::class . 'Repository'", (string) $shared['error'], $case);
             self::assertStringContainsString('lazy closure factory', (string) $shared['error'], $case);
@@ -705,6 +722,289 @@ final class ImplementBuildsThroughTheContainerTest extends TestCase
             json_decode(implode("\n", $out), true),
             'each typed repository field must receive its own entity rows with zero cross-contamination',
         );
+    }
+
+    /**
+     * Escaping a house that ALREADY has a shared `RepositoryInterface::class` registration on disk alongside
+     * a routed controller taking two `RepositoryInterface` parameters succeeds in ONE plugin edit by replacing
+     * the shared binding with an explicit lazy factory for the controller, then unblocking controller edits.
+     */
+    public function testExistingHouseWithSharedRepositoryRegistrationEscapesDeadlockInOnePluginEdit(): void
+    {
+        $this->writeEntity('Blog', 'Organization');
+        $this->writeEntity('Blog', 'Athlete');
+        file_put_contents($this->root . '/src/Plugins/Blog/Services/PanelData.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Blog\Services;
+
+            use App\Plugins\Blog\Entities\Athlete;
+            use App\Plugins\Blog\Entities\Organization;
+            use Milpa\Data\RepositoryInterface;
+
+            final readonly class PanelData
+            {
+                /**
+                 * @param RepositoryInterface<Organization> $organizations
+                 * @param RepositoryInterface<Athlete>      $athletes
+                 */
+                public function __construct(
+                    public RepositoryInterface $organizations,
+                    public RepositoryInterface $athletes,
+                ) {
+                }
+            }
+
+            PHP);
+        $sharedLine = '$this->container->registerService(\\Milpa\\Data\\RepositoryInterface::class, $this->container->get(\\App\\Plugins\\Blog\\Entities\\Organization::class . \'Repository\'));';
+        $this->plugin(<<<PHP
+            \$this->container->registerService(\\App\\Plugins\\Blog\\Entities\\Organization::class . 'Repository', new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Organization::class));
+                    \$this->container->registerService(\\App\\Plugins\\Blog\\Entities\\Athlete::class . 'Repository', new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Athlete::class));
+                    {$sharedLine}
+            PHP);
+        file_put_contents($this->controllerFile(), $this->controller(
+            "use Milpa\\Data\\RepositoryInterface;\n",
+            'private readonly RepositoryInterface $organizations, private readonly RepositoryInterface $athletes',
+        ));
+
+        $handler = new ImplementHandler(new RootResolver($this->root));
+
+        // 1. Naive move A: keeping shared binding while adding PanelData -> refused with explicit single-edit escape.
+        $panelDataLine = '$this->container->registerService(\\App\\Plugins\\Blog\\Services\\PanelData::class, fn (): \\App\\Plugins\\Blog\\Services\\PanelData => new \\App\\Plugins\\Blog\\Services\\PanelData($this->container->get(\\App\\Plugins\\Blog\\Entities\\Organization::class . \'Repository\'), $this->container->get(\\App\\Plugins\\Blog\\Entities\\Athlete::class . \'Repository\')));';
+        $naiveA = $handler->edit([
+            'plugin' => 'Blog',
+            'class' => 'Blog',
+            'edits' => [['find' => $sharedLine, 'replace' => $sharedLine . "\n        " . $panelDataLine]],
+        ]);
+        self::assertFalse($naiveA['ok']);
+        self::assertStringContainsString('To escape an existing shared registration without a deadlock', (string) $naiveA['error']);
+        self::assertStringContainsString('replace it in ONE edit', (string) $naiveA['error']);
+
+        // 2. Naive move B: editing controller to take PanelData while shared binding still exists -> refused.
+        $panelDataController = $this->controller(
+            "use App\\Plugins\\Blog\\Services\\PanelData;\n",
+            'private readonly PanelData $data',
+        );
+        self::assertFalse($handler->handle(['plugin' => 'Blog', 'class' => 'BlogController', 'content' => $panelDataController])['ok']);
+
+        // 3. Naive move C: removing shared binding and adding PanelData while controller still expects RepositoryInterface -> refused.
+        self::assertFalse($handler->edit([
+            'plugin' => 'Blog',
+            'class' => 'Blog',
+            'edits' => [['find' => $sharedLine, 'replace' => $panelDataLine]],
+        ])['ok']);
+
+        // 4. Documented single-edit escape: replace shared binding with explicit lazy controller factory (+ PanelData).
+        $controllerFactory = '$this->container->registerService(BlogController::class, fn (): BlogController => new BlogController($this->container->get(\\App\\Plugins\\Blog\\Entities\\Organization::class . \'Repository\'), $this->container->get(\\App\\Plugins\\Blog\\Entities\\Athlete::class . \'Repository\')));';
+        $escaped = $handler->edit([
+            'plugin' => 'Blog',
+            'class' => 'Blog',
+            'edits' => [['find' => $sharedLine, 'replace' => $controllerFactory . "\n        " . $panelDataLine]],
+        ]);
+        self::assertTrue($escaped['ok'], (string) ($escaped['error'] ?? ''));
+
+        // 5. Once escaped, editing the controller lands cleanly and the controller builds through the container.
+        $controllerEdit = $handler->edit([
+            'plugin' => 'Blog',
+            'class' => 'BlogController',
+            'edits' => [['find' => "return new Response(200, [], 'blog');", 'replace' => "return new Response(200, [], 'escaped');"]],
+        ]);
+        self::assertTrue($controllerEdit['ok'], (string) ($controllerEdit['error'] ?? ''));
+        self::assertSame(
+            ['routes' => ['GET /blog'], 'built' => true],
+            (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Blog\\Controllers\\BlogController'),
+        );
+
+        // 6. Nit 5 (controller two-defect surface): shared repository + unregistered custom interface surfaces both defects.
+        $this->plugin(<<<PHP
+            \$this->container->registerService(\\App\\Plugins\\Blog\\Entities\\Organization::class . 'Repository', new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Organization::class));
+                    {$sharedLine}
+            PHP);
+        $twoDefects = $this->implement($this->controller(
+            "use App\\Plugins\\Blog\\Services\\PostsInterface;\nuse Milpa\\Data\\RepositoryInterface;\n",
+            'private readonly RepositoryInterface $organizations, private readonly PostsInterface $posts',
+        ));
+        self::assertFalse($twoDefects['ok']);
+        self::assertSame(['Milpa\\Data\\RepositoryInterface'], $twoDefects['diagnostic']['result']['shared_repositories'] ?? null);
+        self::assertSame(
+            [['parameter' => '$posts', 'type' => 'App\\Plugins\\Blog\\Services\\PostsInterface']],
+            $twoDefects['diagnostic']['result']['unresolvable'] ?? null,
+        );
+        self::assertStringContainsString('Additional unresolvable dependency on «BlogController»:', (string) $twoDefects['error']);
+        self::assertStringContainsString('$posts (App\\Plugins\\Blog\\Services\\PostsInterface)', (string) $twoDefects['error']);
+    }
+
+    /**
+     * Blocker 2: shared repository refusals report the true registration origin (another plugin, `config/boot.php`,
+     * or neutral fallback for raw Symfony container writes) and never falsely blame an innocent plugin.
+     */
+    public function testSharedRepositoryRefusalNamesTrueRegistrationOriginWithoutFalseBlame(): void
+    {
+        mkdir($this->root . '/src/Plugins/Catalog/Entities', 0o775, true);
+        $this->writeEntity('Catalog', 'Item');
+        file_put_contents($this->root . '/src/Plugins/Catalog/Catalog.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Catalog;
+
+            use App\Plugins\Catalog\Entities\Item;
+            use Milpa\Attributes\PluginMetadata;
+            use Milpa\Data\InMemoryRepository;
+            use Milpa\Data\RepositoryInterface;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Milpa\Interfaces\Plugin\PluginInterface;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'Catalog', type: 'Service')]
+            final class Catalog implements PluginInterface
+            {
+                public function __construct(private readonly DIContainerInterface $container) {}
+
+                public function boot(): void
+                {
+                    $this->container->registerService(RepositoryInterface::class, new InMemoryRepository(Item::class));
+                }
+
+                public function install(): void {}
+                public function uninstall(): void {}
+                public function enable(): void {}
+                public function disable(): void {}
+            }
+
+            PHP);
+        file_put_contents($this->root . '/config/boot.php', "<?php\n\nreturn ['container' => new \\Milpa\\Container\\DIContainer(), "
+            . "'plugins' => [\\App\\Plugins\\Catalog\\Catalog::class, \\App\\Plugins\\Blog\\Blog::class]];\n");
+
+        // 1. Cross-plugin blame: Catalog registered RepositoryInterface; implementing clean BlogController names Catalog.php:<line>, never Blog::boot().
+        $crossController = $this->implement($this->scaffold());
+        self::assertFalse($crossController['ok']);
+        self::assertMatchesRegularExpression('/^Catalog\.php:\d+$/', (string) ($crossController['diagnostic']['result']['shared_repository_origins']['Milpa\\Data\\RepositoryInterface'] ?? ''));
+        self::assertMatchesRegularExpression('/Registered at: Milpa\\\\Data\\\\RepositoryInterface \(Catalog\.php:\d+\)\./', (string) $crossController['error']);
+        self::assertMatchesRegularExpression('/at Catalog\.php:\d+:/', (string) $crossController['error']);
+        self::assertStringNotContainsString('Blog::boot()', (string) $crossController['error']);
+
+        // Editing clean Blog plugin also names Catalog.php:<line>, never Blog::boot().
+        $crossPlugin = (new ImplementHandler(new RootResolver($this->root)))->edit([
+            'plugin' => 'Blog',
+            'class' => 'Blog',
+            'edits' => [['find' => "public function disable(): void\n    {\n    }", 'replace' => "public function disable(): void\n    {\n        // clean edit\n    }"]],
+        ]);
+        self::assertFalse($crossPlugin['ok']);
+        self::assertMatchesRegularExpression('/at Catalog\.php:\d+:/', (string) $crossPlugin['error']);
+        self::assertStringNotContainsString('Blog::boot()', (string) $crossPlugin['error']);
+
+        // 2. config/boot.php origin: names boot.php:<line>, never Blog::boot().
+        file_put_contents($this->root . '/config/boot.php', <<<'PHP'
+            <?php
+
+            $container = new \Milpa\Container\DIContainer();
+            $container->registerService(\Milpa\Data\RepositoryInterface::class, new \Milpa\Data\InMemoryRepository(\App\Plugins\Catalog\Entities\Item::class));
+
+            return ['container' => $container, 'plugins' => [\App\Plugins\Blog\Blog::class]];
+            PHP);
+        $fromBoot = $this->implement($this->scaffold());
+        self::assertFalse($fromBoot['ok']);
+        self::assertSame('boot.php:4', $fromBoot['diagnostic']['result']['shared_repository_origins']['Milpa\\Data\\RepositoryInterface'] ?? null);
+        self::assertStringContainsString('Registered at: Milpa\\Data\\RepositoryInterface (boot.php:4).', (string) $fromBoot['error']);
+        self::assertStringContainsString('at boot.php:4:', (string) $fromBoot['error']);
+        self::assertStringNotContainsString('Blog::boot()', (string) $fromBoot['error']);
+
+        // 3. Unknown origin via raw underlying container set(): neutral fallback, never blames Blog::boot().
+        file_put_contents($this->root . '/config/boot.php', <<<'PHP'
+            <?php
+
+            $container = new \Milpa\Container\DIContainer();
+            $container->getContainer()->set(\Milpa\Data\RepositoryInterface::class, new \Milpa\Data\InMemoryRepository(\App\Plugins\Catalog\Entities\Item::class));
+
+            return ['container' => $container, 'plugins' => [\App\Plugins\Blog\Blog::class]];
+            PHP);
+        $unknownOrigin = $this->implement($this->scaffold());
+        self::assertFalse($unknownOrigin['ok']);
+        self::assertArrayNotHasKey('shared_repository_origins', $unknownOrigin['diagnostic']['result'] ?? []);
+        self::assertStringContainsString('from the plugin or config/boot.php that registered it', (string) $unknownOrigin['error']);
+        self::assertStringNotContainsString('Blog::boot()', (string) $unknownOrigin['error']);
+    }
+
+    /** Nit 1: an unrouted plain helper/collaborator class lands cleanly even when a shared repository exists in the container. */
+    public function testUnroutedCollaboratorClassLandsCleanlyEvenWhenSharedRepositoryExists(): void
+    {
+        $this->writeEntity('Blog', 'Organization');
+        $this->plugin('$this->container->registerService(\\Milpa\\Data\\RepositoryInterface::class, new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Organization::class));');
+        file_put_contents($this->root . '/src/Plugins/Blog/Services/PanelData.php', "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\Blog\\Services;\n\nfinal class PanelData {}\n");
+
+        $r = $this->implement(<<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Blog\Services;
+
+            use App\Plugins\Blog\Entities\Organization;
+            use Milpa\Data\RepositoryInterface;
+
+            final readonly class PanelData
+            {
+                /** @param RepositoryInterface<Organization> $organizations */
+                public function __construct(public RepositoryInterface $organizations) {}
+            }
+            PHP, 'PanelData');
+
+        self::assertTrue($r['ok'], (string) ($r['error'] ?? ''));
+        self::assertSame(['routes' => []], (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Blog\\Services\\PanelData'));
+    }
+
+    /** Nit 2: a controller taking both a `RepositoryInterface` and a custom interface lands in one pass when following the ordered steps. */
+    public function testMixedControllerWithRepositoryAndCustomInterfaceLandsFollowingOrderedSteps(): void
+    {
+        $this->writeEntity('Blog', 'Organization');
+        $mixedController = $this->controller(
+            "use App\\Plugins\\Blog\\Services\\PostsInterface;\nuse Milpa\\Data\\RepositoryInterface;\n",
+            'private readonly RepositoryInterface $organizations, private readonly PostsInterface $posts',
+        );
+
+        $refused = $this->implement($mixedController);
+        self::assertFalse($refused['ok']);
+        $error = (string) $refused['error'];
+        self::assertStringContainsString('1. Create your dedicated typed collaborator class for the repository lookup(s)', $error);
+        self::assertStringContainsString('register that typed collaborator with the lazy closure factory above AND register the non-repository interface(s)', $error);
+        self::assertStringContainsString('$this->container->registerService(\\App\\Plugins\\Blog\\Services\\PostsInterface::class,', $error);
+        self::assertStringNotContainsString('registerService(\\Milpa\\Data\\RepositoryInterface::class', $error);
+
+        // Step 1: create typed collaborator class first.
+        file_put_contents($this->root . '/src/Plugins/Blog/Services/OrgStore.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Blog\Services;
+
+            use App\Plugins\Blog\Entities\Organization;
+            use Milpa\Data\RepositoryInterface;
+
+            final readonly class OrgStore
+            {
+                /** @param RepositoryInterface<Organization> $organizations */
+                public function __construct(public RepositoryInterface $organizations) {}
+            }
+            PHP);
+
+        // Step 2: register BOTH OrgStore lazy factory AND PostsInterface in Blog::boot().
+        $this->plugin(<<<'PHP'
+            $this->container->registerService(\App\Plugins\Blog\Entities\Organization::class . 'Repository', new \Milpa\Data\InMemoryRepository(\App\Plugins\Blog\Entities\Organization::class));
+                    $this->container->registerService(\App\Plugins\Blog\Services\OrgStore::class, fn (): \App\Plugins\Blog\Services\OrgStore => new \App\Plugins\Blog\Services\OrgStore($this->container->get(\App\Plugins\Blog\Entities\Organization::class . 'Repository')));
+                    $this->container->registerService(\App\Plugins\Blog\Services\PostsInterface::class, new \App\Plugins\Blog\Services\Posts());
+            PHP);
+
+        // Step 3: update controller constructor to take OrgStore + PostsInterface and implement again.
+        $landed = $this->implement($this->controller(
+            "use App\\Plugins\\Blog\\Services\\OrgStore;\nuse App\\Plugins\\Blog\\Services\\PostsInterface;\n",
+            'private readonly OrgStore $organizations, private readonly PostsInterface $posts',
+        ));
+        self::assertTrue($landed['ok'], (string) ($landed['error'] ?? ''));
+        self::assertStringContainsString('construction (GET /blog builds it through the container)', (string) $landed['verified']);
     }
 
     /** Writes a minimal `EntityInterface` class under `src/Plugins/<plugin>/Entities/<name>.php`. */

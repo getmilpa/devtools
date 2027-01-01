@@ -57,7 +57,10 @@ final class ConstructionProbe
      * `unjudged` carries the reason nothing was built (no autoloader, a boot that failed, a child that
      * answered nothing); otherwise `routes` lists the routes that name the class — empty when none does —
      * and, when some does, `built` says whether the container gave it back, with `error` and
-     * `unresolvable` (parameter → type) when it did not.
+     * `unresolvable` (parameter → type) when it did not. `built: false` may also be returned with
+     * `routes: []` when `shared_repositories` is non-empty (a routeless booted plugin or declared
+     * operation in a house whose container binds `RepositoryInterface` or `AtomicRepository` directly);
+     * `shared_repository_origins` maps each bound interface to its `File.php:line` origin when known.
      *
      * `operation` is there when the class is an operation the booted house offers (greenhouse evidence/1154): its
      * name, whether the entry that lists it handed `run()` everything it works through, and — when it did not —
@@ -66,7 +69,7 @@ final class ConstructionProbe
      * `declaration` is there, alone, when the contract of a declared operation cannot be derived — of this class, or
      * of one that keeps the house down while this class is not itself a sound operation: the contract's own sentence.
      *
-     * @return array{unjudged?: string, declaration?: string, routes?: list<string>, built?: bool, controller?: string, error?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}}
+     * @return array{unjudged?: string, declaration?: string, routes?: list<string>, built?: bool, controller?: string, error?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}}
      */
     public function probe(string $root, string $class): array
     {
@@ -93,16 +96,15 @@ final class ConstructionProbe
         $routes = self::stringsIn($answer['routes'] ?? []);
         $shared = self::stringsIn($answer['shared_repositories'] ?? []);
         if ($shared !== []) {
-            return ['routes' => $routes, 'built' => false, 'error' => self::errorIn($answer['error'] ?? null), 'unresolvable' => [], 'shared_repositories' => $shared] + $asked;
+            return self::failureIn($answer, $routes, $asked, $shared);
         }
         if ($routes === []) {
             return ['routes' => []] + $asked;
         }
-        if (($answer['built'] ?? false) === true) {
-            return ['routes' => $routes, 'built' => true] + $asked;
-        }
 
-        return self::failureIn($answer, $routes, $asked);
+        return ($answer['built'] ?? false) === true
+            ? ['routes' => $routes, 'built' => true] + $asked
+            : self::failureIn($answer, $routes, $asked);
     }
 
     /**
@@ -116,17 +118,36 @@ final class ConstructionProbe
     }
 
     /**
+     * Strictly read a `string => string` origin map from the decoded child payload.
+     *
+     * @return array<string, string>
+     */
+    private static function originsIn(mixed $raw): array
+    {
+        $origins = [];
+        foreach (\is_array($raw) ? $raw : [] as $key => $value) {
+            if (\is_string($key) && $key !== '' && \is_string($value) && $value !== '') {
+                $origins[ltrim($key, '\\')] = $value;
+            }
+        }
+
+        return $origins;
+    }
+
+    /**
      * Strictly read a container failure payload from the child JSON.
      *
      * @param array<mixed>                                                                                                                        $answer
      * @param list<string>                                                                                                                        $routes
      * @param array{}|array{operation: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}} $asked
+     * @param list<string>                                                                                                                        $shared
      *
-     * @return array{routes: list<string>, built: bool, controller?: string, error: string, unresolvable: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}}
+     * @return array{routes: list<string>, built: bool, controller?: string, error: string, unresolvable: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}}
      */
-    private static function failureIn(array $answer, array $routes, array $asked): array
+    private static function failureIn(array $answer, array $routes, array $asked, array $shared = []): array
     {
         $failures = self::failuresIn($answer['failures'] ?? []);
+        $origins = $shared === [] ? [] : self::originsIn($answer['shared_repository_origins'] ?? null);
 
         return [
             'routes' => $routes,
@@ -136,6 +157,8 @@ final class ConstructionProbe
         ]
             + (\is_string($answer['controller'] ?? null) && $answer['controller'] !== '' ? ['controller' => $answer['controller']] : [])
             + ($failures !== [] ? ['failures' => $failures] : [])
+            + ($shared !== [] ? ['shared_repositories' => $shared] : [])
+            + ($origins !== [] ? ['shared_repository_origins' => $origins] : [])
             + $asked;
     }
 
@@ -234,7 +257,7 @@ final class ConstructionProbe
      * Format the container refusal for a failed {@see self::probe()} result: shared-repository
      * registration first, then per-controller plugin failures, or the single-controller refusal.
      *
-     * @param array{routes?: list<string>, error?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>} $built
+     * @param array{routes?: list<string>, error?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}} $built
      */
     public static function refusalFor(string $plugin, string $class, array $built): string
     {
@@ -242,14 +265,25 @@ final class ConstructionProbe
     }
 
     /**
-     * The refusal when a plugin registers `RepositoryInterface::class` or `AtomicRepository::class` directly in the container.
+     * The refusal when the container registers `RepositoryInterface::class` or `AtomicRepository::class` directly.
      *
-     * @param list<string> $routes
-     * @param list<string> $sharedRepositories
+     * @param list<string>                                                                                                                     $routes
+     * @param list<string>                                                                                                                     $sharedRepositories
+     * @param array<string, string>                                                                                                            $origins
+     * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}> $failures
+     * @param list<array{parameter: string, type: string}>                                                                                     $unresolvable
      */
-    public static function sharedRepositoryRefusal(string $plugin, string $class, array $routes, array $sharedRepositories): string
-    {
-        return ContainerRefusal::sharedRepositoryRefusal($plugin, $class, $routes, $sharedRepositories);
+    public static function sharedRepositoryRefusal(
+        string $plugin,
+        string $class,
+        array $routes,
+        array $sharedRepositories,
+        array $origins = [],
+        bool $isOperation = false,
+        array $failures = [],
+        array $unresolvable = [],
+    ): string {
+        return ContainerRefusal::sharedRepositoryRefusal($plugin, $class, $routes, $sharedRepositories, $origins, $isOperation, $failures, $unresolvable);
     }
 
     /**

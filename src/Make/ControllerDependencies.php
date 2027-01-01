@@ -27,8 +27,8 @@ final class ControllerDependencies
 {
     /** Why a controller with an interface-typed collaborator does not build on its own. */
     public const RULE = 'The container builds a controller on its own only when every constructor parameter is a '
-        . 'concrete class it can build, has a default, or accepts null; an interface (a repository, the container '
-        . 'itself) resolves only if something registered it.';
+        . 'concrete class it can build, has a default, or accepts null; an interface (such as a service contract or '
+        . "the container itself) resolves only if something registered it — repositories live per-entity under Entity::class . 'Repository', never under RepositoryInterface::class or AtomicRepository::class.";
 
     /**
      * The guidance `make controller` gives: where a controller with dependencies is registered.
@@ -38,9 +38,9 @@ final class ControllerDependencies
      */
     public static function guidance(string $plugin, string $controller): string
     {
-        return "If {$controller} needs a collaborator behind an interface (a repository, a service), first register it "
+        return "If {$controller} needs a collaborator behind an interface (a service, a typed collaborator), first register it "
             . "under its type in {$plugin}::boot(): `\$this->container->registerService(SomeInterface::class, \$instance);` — "
-            . "then implement {$controller} with that constructor parameter, and the container fills it. Take what it "
+            . "then implement {$controller} with that constructor parameter, and the container fills it. Repositories live per-entity under `Entity::class . 'Repository'` (never under `RepositoryInterface::class` or `AtomicRepository::class`): wrap repository lookups in a typed collaborator registered via a lazy closure factory in {$plugin}::boot(). Take what it "
             . 'needs, not the container. ' . self::RULE . ' `implement` refuses a routed controller the house cannot build.';
     }
 

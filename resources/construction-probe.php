@@ -248,27 +248,65 @@ foreach ($kernel->router()->routes() as $route) {
 
 $container = $kernel->container();
 // A repository belongs to one entity under Entity::class . 'Repository', never to the shared interface.
-$sharedRepositories = [];
+// Record matched keys here and probe registration origins only right before exit so container inspection
+// never mutates state observed by controller construction.
+$sharedRepositoryKeys = [];
 foreach (['Milpa\\Data\\RepositoryInterface', 'Milpa\\Data\\AtomicRepository'] as $repoInterface) {
-    try {
-        if ($container->has($repoInterface) || $container->has('\\' . $repoInterface)) {
-            $sharedRepositories[] = $repoInterface;
+    foreach ([$repoInterface, '\\' . $repoInterface] as $candidateKey) {
+        try {
+            if ($container->has($candidateKey)) {
+                $sharedRepositoryKeys[$repoInterface][] = $candidateKey;
+            }
+        } catch (\Throwable) {
+            // Container inspection errors surface through controller construction below.
         }
-    } catch (\Throwable) {
-        // Container inspection errors surface through controller construction below.
     }
 }
-/** @param list<string> $targetRoutes
+$sharedRepositories = array_keys($sharedRepositoryKeys);
+/** @return array<string, string> */
+$sharedRepositoryOrigins = static function () use ($container, $sharedRepositoryKeys): array {
+    $origins = [];
+    foreach ($sharedRepositoryKeys as $repoInterface => $keys) {
+        foreach ($keys as $key) {
+            try {
+                // Only called immediately before process exit; an anonymous sentinel guarantees a redefinition mismatch.
+                $container->registerService($key, new class {});
+            } catch (\Milpa\Exceptions\ServiceRedefinitionException $e) {
+                if (preg_match('/^The service "[^"]+" is already registered with .+? \(from ([^)]+)\), and /', $e->getMessage(), $match) === 1
+                    && $match[1] !== '' && $match[1] !== '?') {
+                    $origins[$repoInterface] = basename($match[1]);
+                    break;
+                }
+            } catch (\Throwable) {
+                // Custom container implementation without ServiceRedefinitionException origin metadata.
+            }
+        }
+    }
+
+    return $origins;
+};
+/**
+ * @param list<string>                                                                                                           $targetRoutes
+ * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}> $extraFailures
+ * @param list<array{parameter: string, type: string}>                                                                           $extraUnresolvable
+ *
  * @return array<string, mixed>
  */
-$sharedRepositoryFailure = static fn (array $targetRoutes): array => [
-    'booted' => true,
-    'routes' => $targetRoutes,
-    'built' => false,
-    'error' => 'shared repository interface registered in container',
-    'unresolvable' => [],
-    'shared_repositories' => $sharedRepositories,
-] + $asked;
+$sharedRepositoryFailure = static function (array $targetRoutes, array $extraFailures = [], array $extraUnresolvable = []) use ($asked, $sharedRepositories, $sharedRepositoryOrigins): array {
+    $origins = $sharedRepositoryOrigins();
+
+    return [
+        'booted' => true,
+        'routes' => $targetRoutes,
+        'built' => false,
+        'error' => 'shared repository interface registered in container',
+        'unresolvable' => $extraUnresolvable,
+        'shared_repositories' => $sharedRepositories,
+    ]
+        + ($origins !== [] ? ['shared_repository_origins' => $origins] : [])
+        + ($extraFailures !== [] ? ['controller' => $extraFailures[0]['controller'], 'failures' => $extraFailures] : [])
+        + $asked;
+};
 
 // What the container could not fill, named from the constructor: a parameter whose class-typed hint
 // nothing registered, registered incompatibly, or failed to build, with no default and no null fallback.
@@ -387,11 +425,10 @@ $probePlugin = static function (string $target) use ($asked, $operation, $shared
             : ['booted' => true, 'routes' => []] + $asked;
     }
     $allRoutes = $byController === [] ? [] : array_merge(...array_values($byController));
-    if ($sharedRepositories !== []) {
-        return $sharedRepositoryFailure($allRoutes);
-    }
     if ($byController === []) {
-        return ['booted' => true, 'routes' => []] + $asked;
+        return $sharedRepositories !== []
+            ? $sharedRepositoryFailure([])
+            : ['booted' => true, 'routes' => []] + $asked;
     }
 
     $failedRoutes = [];
@@ -418,6 +455,9 @@ $probePlugin = static function (string $target) use ($asked, $operation, $shared
             'unresolvable' => $attempt['unresolvable'],
         ];
     }
+    if ($sharedRepositories !== []) {
+        return $sharedRepositoryFailure($allRoutes, $failures, $failedUnresolvable);
+    }
     if ($failures === []) {
         return ['booted' => true, 'routes' => $allRoutes, 'built' => true] + $asked;
     }
@@ -436,11 +476,11 @@ $probePlugin = static function (string $target) use ($asked, $operation, $shared
 if ($routes === []) {
     $say($probePlugin($normalizedClass));
 }
-if ($sharedRepositories !== []) {
-    $say($sharedRepositoryFailure($routes));
-}
 
 $attempt = $tryBuild($normalizedClass);
+if ($sharedRepositories !== []) {
+    $say($sharedRepositoryFailure($routes, [], $attempt['ok'] ? [] : $attempt['unresolvable']));
+}
 if ($attempt['ok']) {
     $say(['booted' => true, 'routes' => $routes, 'built' => true] + $asked);
 }

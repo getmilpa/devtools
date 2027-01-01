@@ -885,6 +885,159 @@ final class ConstructionProbePluginRoutesTest extends TestCase
         self::assertFalse($workerEdit['ok'], 'routeless plugin registering RepositoryInterface must fail closed');
         self::assertSame('container', $workerEdit['diagnostic']['phase'] ?? null);
         self::assertSame(['Milpa\\Data\\RepositoryInterface'], $workerEdit['diagnostic']['result']['shared_repositories'] ?? null);
+        self::assertMatchesRegularExpression('/^Worker\.php:\d+$/', (string) ($workerEdit['diagnostic']['result']['shared_repository_origins']['Milpa\\Data\\RepositoryInterface'] ?? ''));
         self::assertSame($beforeWorker, (string) file_get_contents($workerFile));
+    }
+
+    /** Nit 1: unregistered plugins, vetoed plugins, and non-plugin classes are not refused when another booted plugin registers a shared repository. */
+    public function testUnbootedVetoedAndNonPluginClassesAreNotRefusedWhenAnotherPluginRegistersSharedRepository(): void
+    {
+        mkdir($this->root . '/src/Plugins/Blog/Entities', 0o775, true);
+        file_put_contents($this->root . '/src/Plugins/Blog/Entities/Post.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Blog\Entities;
+
+            use Milpa\Data\EntityInterface;
+
+            final readonly class Post implements EntityInterface
+            {
+                public function __construct(public int|string|null $id, public string $title) {}
+                public function id(): int|string|null { return $this->id; }
+                public function toArray(): array { return ['id' => $this->id, 'title' => $this->title]; }
+                public static function fromArray(array $row): static { return new self($row['id'] ?? null, (string) ($row['title'] ?? '')); }
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Blog/UnregisteredBlog.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Blog;
+
+            use Milpa\Attributes\PluginMetadata;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Milpa\Interfaces\Plugin\PluginInterface;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'UnregisteredBlog', type: 'Web')]
+            final class UnregisteredBlog implements PluginInterface
+            {
+                public function __construct(private readonly DIContainerInterface $container) {}
+                public function boot(): void {}
+                public function install(): void {}
+                public function uninstall(): void {}
+                public function enable(): void {}
+                public function disable(): void {}
+            }
+
+            PHP);
+
+        $this->writeBlogPlugin(
+            self::REGISTER_POSTS . "\n        \$this->container->registerService(\\Milpa\\Data\\RepositoryInterface::class, new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Post::class));",
+        );
+
+        $probe = new ConstructionProbe();
+        self::assertSame(['routes' => []], $probe->probe($this->root, 'App\\Plugins\\Blog\\UnregisteredBlog'));
+        self::assertSame(['routes' => []], $probe->probe($this->root, 'App\\Plugins\\Blog\\Services\\Feed'));
+
+        // Veto Blog while Worker registers RepositoryInterface::class: vetoed Blog must still return routes: [].
+        file_put_contents($this->root . '/src/Plugins/Worker/VetoAndPoison.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Worker;
+
+            use App\Plugins\Blog\Entities\Post;
+            use Milpa\Attributes\PluginMetadata;
+            use Milpa\Data\InMemoryRepository;
+            use Milpa\Data\RepositoryInterface;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Milpa\Interfaces\Event\EventSubscriberInterface;
+            use Milpa\Interfaces\Plugin\PluginInterface;
+            use Milpa\Runtime\Event\RuntimeEvents;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'VetoAndPoison', type: 'System')]
+            final class VetoAndPoison implements PluginInterface, EventSubscriberInterface
+            {
+                public function __construct(private readonly DIContainerInterface $container) {}
+                public function boot(): void
+                {
+                    $this->container->registerService(RepositoryInterface::class, new InMemoryRepository(Post::class));
+                }
+                public function install(): void {}
+                public function uninstall(): void {}
+                public function enable(): void {}
+                public function disable(): void {}
+
+                /** @return array<string, string> */
+                public static function getSubscribedEvents(): array
+                {
+                    return [RuntimeEvents::PLUGIN_BOOTING => 'onBooting'];
+                }
+
+                /** @param array<string, mixed> $payload */
+                public function onBooting(string $event, array $payload): void
+                {
+                    $subject = $payload[RuntimeEvents::SUBJECT_KEY] ?? null;
+                    $slot = $payload[RuntimeEvents::SLOT_KEY] ?? null;
+                    if (is_object($subject) && property_exists($subject, 'pluginName') && $subject->pluginName === 'Blog'
+                        && $slot instanceof \Milpa\Events\InterceptionSlot) {
+                        $slot->stop();
+                    }
+                }
+            }
+
+            PHP);
+        file_put_contents($this->root . '/config/boot.php', "<?php\n\nreturn ['container' => new \\Milpa\\Container\\DIContainer(), "
+            . "'plugins' => [\\App\\Plugins\\Worker\\VetoAndPoison::class, \\App\\Plugins\\Blog\\Blog::class]];\n");
+
+        self::assertSame(['routes' => []], $probe->probe($this->root, 'App\\Plugins\\Blog\\Blog'));
+    }
+
+    /** Nit 5: a plugin with BOTH a shared repository registration AND a broken routed controller surfaces both defects. */
+    public function testPluginWithSharedRepositoryAndBrokenControllerSurfacesBothDefects(): void
+    {
+        mkdir($this->root . '/src/Plugins/Blog/Entities', 0o775, true);
+        file_put_contents($this->root . '/src/Plugins/Blog/Entities/Post.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Blog\Entities;
+
+            use Milpa\Data\EntityInterface;
+
+            final readonly class Post implements EntityInterface
+            {
+                public function __construct(public int|string|null $id, public string $title) {}
+                public function id(): int|string|null { return $this->id; }
+                public function toArray(): array { return ['id' => $this->id, 'title' => $this->title]; }
+                public static function fromArray(array $row): static { return new self($row['id'] ?? null, (string) ($row['title'] ?? '')); }
+            }
+
+            PHP);
+        $commentRoute = "new Route(path: '/blog/comments', methods: HttpMethod::GET, name: 'blog_comments', handler: new HandlerReference(\\App\\Plugins\\Blog\\Controllers\\CommentController::class, 'index')),";
+        $this->writeBlogPlugin(self::REGISTER_POSTS . "\n        " . self::REGISTER_COMMENTS, $commentRoute);
+
+        $edited = (new EditHandler(new RootResolver($this->root)))->handle([
+            'plugin' => 'Blog',
+            'class' => 'Blog',
+            'edits' => [[
+                'find' => self::REGISTER_COMMENTS,
+                'replace' => '$this->container->registerService(\\Milpa\\Data\\RepositoryInterface::class, new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Blog\\Entities\\Post::class));',
+            ]],
+        ]);
+
+        self::assertFalse($edited['ok']);
+        self::assertSame(['Milpa\\Data\\RepositoryInterface'], $edited['diagnostic']['result']['shared_repositories'] ?? null);
+        self::assertMatchesRegularExpression('/^Blog\.php:\d+$/', (string) ($edited['diagnostic']['result']['shared_repository_origins']['Milpa\\Data\\RepositoryInterface'] ?? ''));
+        self::assertCount(1, $edited['diagnostic']['result']['failures'] ?? []);
+        self::assertStringContainsString('Additional controller construction failure(s) observed:', (string) $edited['error']);
+        self::assertStringContainsString('CommentController (GET /blog/comments)', (string) $edited['error']);
+        self::assertStringContainsString('CommentsInterface', (string) $edited['error']);
     }
 }

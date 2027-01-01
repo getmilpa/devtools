@@ -14,10 +14,11 @@ declare(strict_types=1);
 
 /*
  * Boots the house at argv[1] the way its front controller does and asks its container for the class in
- * argv[2] — but only when a route of that house names the class as its controller, because that is the
- * only way the house ever builds it (`ContainerHandlerResolver` → `$container->get()`). Of a class that declares
- * itself an operation it derives the contract, listed by a plugin or not. One JSON object on STDOUT is the whole
- * answer; whatever the house prints while booting is held and discarded.
+ * argv[2] — when a route of that house names the class as its controller, or when the class is a plugin
+ * owning routed controllers, because `ContainerHandlerResolver` → `$container->get()` is how the house
+ * builds them. Of a class that declares itself an operation it derives the contract, listed by a plugin
+ * or not. One JSON object on STDOUT is the whole answer; whatever the house prints while booting is held
+ * and discarded.
  *
  * Run as a child of {@see \Milpa\DevTools\Operations\ConstructionProbe}: a boot that fatals must kill this
  * process, never the operation that asked (greenhouse decisions/0541).
@@ -217,25 +218,25 @@ foreach ($kernel->commands() as $command) {
 $asked = $operation === null ? [] : ['operation' => $operation];
 
 $phase = 'construction';
+$formatRoute = static fn (\Milpa\Http\Routing\Route $route): string => implode('|', array_map(static fn (\Milpa\Http\HttpMethod $m): string => $m->value, $route->methods)) . ' ' . $route->path;
+$normalizedClass = ltrim($class, '\\');
 $routes = [];
 foreach ($kernel->router()->routes() as $route) {
-    if ($route->handler !== null && ltrim($route->handler->controller, '\\') === ltrim($class, '\\')) {
-        $routes[] = implode('|', array_map(static fn (\Milpa\Http\HttpMethod $m): string => $m->value, $route->methods)) . ' ' . $route->path;
+    if ($route->handler !== null && ltrim($route->handler->controller, '\\') === $normalizedClass) {
+        $routes[] = $formatRoute($route);
     }
-}
-if ($routes === []) {
-    $say(['booted' => true, 'routes' => []] + $asked);
 }
 
 $container = $kernel->container();
-try {
-    $built = $container->get($class);
-    $say(['booted' => true, 'routes' => $routes, 'built' => \is_object($built)] + $asked);
-} catch (\Throwable) {
-    // What the container could not fill, named from the constructor: a parameter whose class-typed hint
-    // nothing registered and PHP cannot `new`, with no default and no null to fall back on.
+// What the container could not fill, named from the constructor: a parameter whose class-typed hint
+// nothing registered, registered incompatibly, or failed to build, with no default and no null fallback.
+$unresolvableFor = static function (string $target) use ($container): array {
     $unresolvable = [];
-    $constructor = class_exists($class) ? (new \ReflectionClass($class))->getConstructor() : null;
+    try {
+        $constructor = class_exists($target) ? (new \ReflectionClass($target))->getConstructor() : null;
+    } catch (\Throwable) {
+        return [];
+    }
     foreach ($constructor?->getParameters() ?? [] as $parameter) {
         $type = $parameter->getType();
         if (!$type instanceof \ReflectionNamedType || $type->isBuiltin()
@@ -243,16 +244,158 @@ try {
             continue;
         }
         $name = $type->getName();
-        $buildable = class_exists($name) && (new \ReflectionClass($name))->isInstantiable();
-        if (!$container->has($name) && !$buildable) {
-            $unresolvable[] = ['parameter' => '$' . $parameter->getName(), 'type' => $name];
+        try {
+            $buildable = class_exists($name) && (new \ReflectionClass($name))->isInstantiable();
+            if (($container->has($name) || $buildable) && $container->get($name) instanceof $name) {
+                continue;
+            }
+        } catch (\Throwable) {
+            // Fall through: the parameter type failed to autoload, reflect, or build.
+        }
+        $unresolvable[] = ['parameter' => '$' . $parameter->getName(), 'type' => $name];
+    }
+
+    return $unresolvable;
+};
+$tryBuild = static function (string $target) use ($container, $unresolvableFor): array {
+    try {
+        $built = $container->get($target);
+        if (\is_object($built) && ((!class_exists($target) && !interface_exists($target)) || $built instanceof $target)) {
+            return ['ok' => true, 'unresolvable' => []];
+        }
+    } catch (\Throwable) {
+        // Public-reason hygiene: never expose raw exception text.
+    }
+
+    return ['ok' => false, 'unresolvable' => $unresolvableFor($target)];
+};
+/** @return array<string, true>|null null when $target is not an actually-booted plugin */
+$bootedPluginControllers = static function (string $target) use ($kernel): ?array {
+    $bootedNames = array_flip($kernel->bootedPluginNames());
+    $booted = false;
+    $registered = [];
+    foreach ($kernel->plugins() as $plugin) {
+        if (ltrim($plugin::class, '\\') !== $target) {
+            continue;
+        }
+        $meta = class_exists(\Milpa\Attributes\PluginMetadata::class)
+            ? (new \ReflectionClass($plugin))->getAttributes(\Milpa\Attributes\PluginMetadata::class)
+            : [];
+        if ($meta !== [] && !isset($bootedNames[$meta[0]->newInstance()->name])) {
+            continue;
+        }
+        $booted = true;
+        if (interface_exists(\Milpa\Runtime\Http\RouteProviderInterface::class)
+            && $plugin instanceof \Milpa\Runtime\Http\RouteProviderInterface) {
+            try {
+                foreach ($plugin->routes() as $pluginRoute) {
+                    if ($pluginRoute->handler !== null) {
+                        $registered[ltrim($pluginRoute->handler->controller, '\\')] = true;
+                    }
+                }
+            } catch (\Throwable) {
+                // Non-idempotent routes() on a second call must not abort to unjudged; keep partial/prefix scan.
+            }
         }
     }
-    $say([
+
+    return $booted ? $registered : null;
+};
+/** @return array<string, list<string>> */
+$pluginRoutesByController = static function (string $target) use ($kernel, $formatRoute, $bootedPluginControllers): array {
+    try {
+        $isPlugin = $target !== ''
+            && class_exists($target)
+            && !(new \ReflectionClass($target))->isAbstract()
+            && ((interface_exists(\Milpa\Interfaces\Plugin\PluginInterface::class)
+                    && is_subclass_of($target, \Milpa\Interfaces\Plugin\PluginInterface::class))
+                || (interface_exists(\Milpa\Runtime\Http\RouteProviderInterface::class)
+                    && is_subclass_of($target, \Milpa\Runtime\Http\RouteProviderInterface::class)));
+    } catch (\Throwable) {
+        $isPlugin = false;
+    }
+    if (!$isPlugin) {
+        return [];
+    }
+    $registered = $bootedPluginControllers($target);
+    if ($registered === null) {
+        return [];
+    }
+    $slash = strrpos($target, '\\');
+    $prefix = $slash === false ? '' : substr($target, 0, $slash + 1);
+    $byController = [];
+    foreach ($kernel->router()->routes() as $route) {
+        if ($route->handler === null) {
+            continue;
+        }
+        $controller = ltrim($route->handler->controller, '\\');
+        if (($prefix !== '' && str_starts_with($controller, $prefix)) || isset($registered[$controller])) {
+            $byController[$controller][] = $formatRoute($route);
+        }
+    }
+
+    return $byController;
+};
+/** @return array<string, mixed> */
+$probePlugin = static function (string $target) use ($asked, $tryBuild, $pluginRoutesByController): array {
+    $byController = $pluginRoutesByController($target);
+    if ($byController === []) {
+        return ['booted' => true, 'routes' => []] + $asked;
+    }
+
+    $allRoutes = [];
+    $failedRoutes = [];
+    $failedUnresolvable = [];
+    $seenUnresolvable = [];
+    $failures = [];
+    foreach ($byController as $controller => $controllerRoutes) {
+        array_push($allRoutes, ...$controllerRoutes);
+        $attempt = $tryBuild($controller);
+        if ($attempt['ok']) {
+            continue;
+        }
+        array_push($failedRoutes, ...$controllerRoutes);
+        foreach ($attempt['unresolvable'] as $entry) {
+            $key = $entry['parameter'] . "\0" . $entry['type'];
+            if (!isset($seenUnresolvable[$key])) {
+                $seenUnresolvable[$key] = true;
+                $failedUnresolvable[] = $entry;
+            }
+        }
+        $failures[] = [
+            'controller' => $controller,
+            'routes' => $controllerRoutes,
+            'error' => 'controller construction failed',
+            'unresolvable' => $attempt['unresolvable'],
+        ];
+    }
+    if ($failures === []) {
+        return ['booted' => true, 'routes' => $allRoutes, 'built' => true] + $asked;
+    }
+
+    return [
         'booted' => true,
-        'routes' => $routes,
+        'routes' => $failedRoutes,
         'built' => false,
+        'controller' => $failures[0]['controller'],
         'error' => 'controller construction failed',
-        'unresolvable' => $unresolvable,
-    ] + $asked);
+        'unresolvable' => $failedUnresolvable,
+        'failures' => $failures,
+    ] + $asked;
+};
+
+if ($routes === []) {
+    $say($probePlugin($normalizedClass));
 }
+
+$attempt = $tryBuild($normalizedClass);
+if ($attempt['ok']) {
+    $say(['booted' => true, 'routes' => $routes, 'built' => true] + $asked);
+}
+$say([
+    'booted' => true,
+    'routes' => $routes,
+    'built' => false,
+    'error' => 'controller construction failed',
+    'unresolvable' => $attempt['unresolvable'],
+] + $asked);

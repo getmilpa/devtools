@@ -67,7 +67,7 @@ final class ConstructionProbe
      * `declaration` is there, alone, when the contract of a declared operation cannot be derived — of this class, or
      * of one that keeps the house down while this class is not itself a sound operation: the contract's own sentence.
      *
-     * @return array{unjudged?: string, declaration?: string, routes?: list<string>, built?: bool, error?: string, unresolvable?: list<array{parameter: string, type: string}>, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}}
+     * @return array{unjudged?: string, declaration?: string, routes?: list<string>, built?: bool, controller?: string, error?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}}
      */
     public function probe(string $root, string $class): array
     {
@@ -99,19 +99,61 @@ final class ConstructionProbe
             return ['routes' => $routes, 'built' => true] + $asked;
         }
 
+        $result = [
+            'routes' => $routes,
+            'built' => false,
+            'error' => \is_string($answer['error'] ?? null) ? $answer['error'] : 'the container gave nothing back',
+            'unresolvable' => self::unresolvableIn($answer['unresolvable'] ?? []),
+        ];
+        if (\is_string($answer['controller'] ?? null) && $answer['controller'] !== '') {
+            $result['controller'] = $answer['controller'];
+        }
+        $failures = self::failuresIn($answer['failures'] ?? []);
+        if ($failures !== []) {
+            $result['failures'] = $failures;
+        }
+
+        return $result + $asked;
+    }
+
+    /**
+     * Strictly read unresolvable constructor parameter entries from the child JSON.
+     *
+     * @return list<array{parameter: string, type: string}>
+     */
+    private static function unresolvableIn(mixed $raw): array
+    {
         $unresolvable = [];
-        foreach ((array) ($answer['unresolvable'] ?? []) as $entry) {
+        foreach ((array) $raw as $entry) {
             if (\is_array($entry) && \is_string($entry['parameter'] ?? null) && \is_string($entry['type'] ?? null)) {
                 $unresolvable[] = ['parameter' => $entry['parameter'], 'type' => $entry['type']];
             }
         }
 
-        return [
-            'routes' => $routes,
-            'built' => false,
-            'error' => \is_string($answer['error'] ?? null) ? $answer['error'] : 'the container gave nothing back',
-            'unresolvable' => $unresolvable,
-        ] + $asked;
+        return $unresolvable;
+    }
+
+    /**
+     * Strictly read per-controller construction failures reported for a plugin class.
+     *
+     * @return list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>
+     */
+    private static function failuresIn(mixed $raw): array
+    {
+        $failures = [];
+        foreach ((array) $raw as $entry) {
+            if (!\is_array($entry) || !\is_string($entry['controller'] ?? null) || $entry['controller'] === '') {
+                continue;
+            }
+            $failures[] = [
+                'controller' => $entry['controller'],
+                'routes' => array_values(array_filter((array) ($entry['routes'] ?? []), 'is_string')),
+                'error' => \is_string($entry['error'] ?? null) ? $entry['error'] : 'the container gave nothing back',
+                'unresolvable' => self::unresolvableIn($entry['unresolvable'] ?? []),
+            ];
+        }
+
+        return $failures;
     }
 
     /**
@@ -274,5 +316,67 @@ final class ConstructionProbe
             . ($types === [] ? 'those parameters' : implode(', ', array_map(static fn (array $u): string => $u['parameter'], $types))) . ".\n"
             . "(Registering the built controller instead — new {$class}(...) in boot() — only lands once {$class} "
             . 'already has that constructor.)';
+    }
+
+    /**
+     * Format the container refusal for a failed {@see self::probe()} result: per-controller when
+     * a plugin edit broke its routed controllers, or the single-controller refusal otherwise.
+     *
+     * @param array{routes?: list<string>, error?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>} $built
+     */
+    public static function refusalFor(string $plugin, string $class, array $built): string
+    {
+        if (($built['failures'] ?? []) !== []) {
+            return self::pluginRefusal($plugin, $built['failures']);
+        }
+
+        return self::refusal($plugin, $class, $built['routes'] ?? [], $built['error'] ?? '', $built['unresolvable'] ?? []);
+    }
+
+    /**
+     * The refusal when editing a plugin leaves one or more of its routed controllers unbuildable.
+     *
+     * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}> $failures
+     */
+    public static function pluginRefusal(string $plugin, array $failures): string
+    {
+        $items = [];
+        $types = [];
+        $takesContainer = false;
+        foreach ($failures as $failure) {
+            $missing = $failure['unresolvable'] === [] ? '' : ' It could not fill '
+                . implode(', ', array_map(static fn (array $u): string => $u['parameter'] . ' (' . ltrim($u['type'], '\\') . ')', $failure['unresolvable'])) . '.';
+            $items[] = '  - ' . $failure['controller'] . ' (' . implode(' and ', $failure['routes']) . '): '
+                . $failure['error'] . '.' . $missing;
+            foreach ($failure['unresolvable'] as $entry) {
+                $normalized = ltrim($entry['type'], '\\');
+                if (\in_array($normalized, self::CONTAINERS, true)) {
+                    $takesContainer = true;
+                } else {
+                    $types[$normalized] = $normalized;
+                }
+            }
+        }
+
+        $text = "refused: «{$plugin}» broke construction of its routed controller(s) through the container:\n"
+            . implode("\n", $items) . "\n" . ControllerDependencies::RULE . "\n";
+        if ($takesContainer) {
+            $text .= 'Do not take the container: take what the controller would pull from it as constructor parameters, '
+                . "not the container — a controller that pulls its collaborators from the container fails at request "
+                . "time, where no trial sees it.\n";
+        }
+        if ($types === []) {
+            return $text . "Fix the container registrations in {$plugin}::boot() or the failing controller constructor "
+                . 'so every routed controller builds through the container.';
+        }
+
+        $lines = array_map(
+            static fn (string $type): string => "  \$this->container->registerService(\\{$type}::class, /* compatible "
+                . substr((string) strrchr('\\' . $type, '\\'), 1) . ' instance */);',
+            array_values($types),
+        );
+
+        return $text . "Fix the container registrations in {$plugin}::boot() so every routed controller builds:\n"
+            . implode("\n", $lines);
     }
 }

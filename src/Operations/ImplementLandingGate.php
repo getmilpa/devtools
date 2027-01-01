@@ -235,18 +235,15 @@ final readonly class ImplementLandingGate
         ];
     }
 
-    /** @param array<string,mixed> $built
+    /** @param array{routes?: list<string>, error?: string, unresolvable?: list<array{parameter: string, type: string}>, controller?: string, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>} $built
      * @return array<string,mixed>
      */
     private function containerFailure(array $built): array
     {
-        $routes = $built['routes'] ?? [];
-        $error = $built['error'] ?? '';
-        $unresolvable = $built['unresolvable'] ?? [];
         return [
             'phase' => 'container',
-            'error' => ConstructionProbe::refusal($this->target->plugin, $this->target->class, $routes, $error, $unresolvable),
-            'result' => compact('routes', 'error', 'unresolvable'),
+            'error' => ConstructionProbe::refusalFor($this->target->plugin, $this->target->class, $built),
+            'result' => array_intersect_key($built, ['routes' => true, 'error' => true, 'unresolvable' => true, 'controller' => true, 'failures' => true]),
         ];
     }
 

@@ -599,56 +599,17 @@ final class EntityGenerator implements GeneratorInterface
     {
         $studly = ucfirst($field->name);
         $var = '$this->' . $field->name;
+        $isEnum = $field->kind === 'enum';
+        $type = ($field->nullable ? '?' : '') . ($isEnum ? (string) $field->target : $this->phpType($field));
+        $get = !$isEnum ? $var : ($field->nullable ? "{$var} === null ? null : {$field->target}::from({$var})" : "{$field->target}::from({$var})");
+        $setValue = $isEnum ? ($field->nullable ? '$value?->value' : '$value->value') : '$value';
 
-        if ($field->kind === 'enum') {
-            $enum = (string) $field->target;
-            $getterType = ($field->nullable ? '?' : '') . $enum;
-            $get = $field->nullable
-                ? "{$var} === null ? null : {$enum}::from({$var})"
-                : "{$enum}::from({$var})";
-            $setValue = $field->nullable ? '$value?->value' : '$value->value';
+        $arrayType = !$isEnum && $this->phpType($field) === 'array' ? 'array<string, mixed>' . ($field->nullable ? '|null' : '') : null;
+        $getDoc = $arrayType !== null ? "    /** @return {$arrayType} */\n" : '';
+        $setDoc = $arrayType !== null ? "    /** @param {$arrayType} \$value */\n" : '';
 
-            return "    public function get{$studly}(): {$getterType}\n"
-                . "    {\n"
-                . "        return {$get};\n"
-                . "    }\n"
-                . "\n"
-                . "    public function set{$studly}({$getterType} \$value): self\n"
-                . "    {\n"
-                . "        {$var} = {$setValue};\n"
-                . "\n"
-                . "        return \$this;\n"
-                . "    }\n"
-                . "\n";
-        }
-
-        $type = ($field->nullable ? '?' : '') . $this->phpType($field);
-
-        // Array-typed accessors need the same `@return`/`@param` docblocks as the property's `@var`
-        // (F3): PHPStan L6 flags `missingType.iterableValue` on the getter/setter independently of
-        // the property, since the native `array`/`?array` type alone carries no value-type info.
-        $getDoc = '';
-        $setDoc = '';
-        if ($this->phpType($field) === 'array') {
-            $arrayType = 'array<string, mixed>' . ($field->nullable ? '|null' : '');
-            $getDoc = "    /** @return {$arrayType} */\n";
-            $setDoc = "    /** @param {$arrayType} \$value */\n";
-        }
-
-        return $getDoc
-            . "    public function get{$studly}(): {$type}\n"
-            . "    {\n"
-            . "        return {$var};\n"
-            . "    }\n"
-            . "\n"
-            . $setDoc
-            . "    public function set{$studly}({$type} \$value): self\n"
-            . "    {\n"
-            . "        {$var} = \$value;\n"
-            . "\n"
-            . "        return \$this;\n"
-            . "    }\n"
-            . "\n";
+        return "{$getDoc}    public function get{$studly}(): {$type}\n    {\n        return {$get};\n    }\n\n"
+            . "{$setDoc}    public function set{$studly}({$type} \$value): self\n    {\n        {$var} = {$setValue};\n\n        return \$this;\n    }\n\n";
     }
 
     /** Strips FieldParser's leading `\` (used for `\DateTime`) so it matches the bare `use DateTime;` import. */
@@ -658,19 +619,13 @@ final class EntityGenerator implements GeneratorInterface
     }
 
     /**
-     * Scalar `array` properties (DSL `json`) need an explicit `@var` docblock — plain `private array`
-     * has no value-type info, which trips PHPStan level 6's `missingType.iterableValue`. Every other
-     * scalar type is unambiguous from its native PHP type, so no docblock is emitted for those.
+     * Scalar `array` properties (DSL `json`) need an explicit `@var` docblock to satisfy PHPStan.
      */
     private function varDoc(FieldSpec $field): string
     {
-        if ($this->phpType($field) !== 'array') {
-            return '';
-        }
-
-        $nullSuffix = $field->nullable ? '|null' : '';
-
-        return "    /** @var array<string, mixed>{$nullSuffix} */\n";
+        return $this->phpType($field) === 'array'
+            ? '    /** @var array<string, mixed>' . ($field->nullable ? '|null' : '') . " */\n"
+            : '';
     }
 
     private function useLine(FieldSpec $field, string $plugin): ?string

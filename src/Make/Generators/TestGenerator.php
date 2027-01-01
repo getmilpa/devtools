@@ -50,6 +50,9 @@ use Milpa\DevTools\Make\Support\GeneratorSupport;
  */
 final class TestGenerator implements GeneratorInterface
 {
+    /** Sample literals for scalar constructor inputs in operation test stubs. */
+    private const SAMPLES = ['string' => "'…'", 'int' => '1', 'float' => '1.0', 'bool' => 'true', 'array' => '[]'];
+
     /** The `<what>` token this generator answers to: `'test'`. */
     public function name(): string
     {
@@ -211,14 +214,9 @@ PHP;
     /** A value of an input's type that the call can be made with — the judge's author replaces it. */
     private static function sample(string $type): string
     {
-        return match (ltrim($type, '?')) {
-            'string' => "'…'",
-            'int' => '1',
-            'float' => '1.0',
-            'bool' => 'true',
-            'array' => '[]',
-            default => 'null /* ' . ltrim($type, '?') . ' */',
-        };
+        $bare = ltrim($type, '?');
+
+        return self::SAMPLES[$bare] ?? 'null /* ' . $bare . ' */';
     }
 
     /**

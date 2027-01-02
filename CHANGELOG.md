@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.63.0](https://github.com/getmilpa/devtools/compare/v0.62.6...v0.63.0) (2027-01-02)
+
+
+### Features
+
+* **implement:** add mode=discard to remove staged drafts safely ([#289](https://github.com/getmilpa/devtools/issues/289)) ([ae3c528](https://github.com/getmilpa/devtools/commit/ae3c528e3e92a26e030b9d5963657b8bcfdb46d6))
+
 ## [0.62.6](https://github.com/getmilpa/devtools/compare/v0.62.5...v0.62.6) (2027-01-02)
 
 

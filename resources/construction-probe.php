@@ -14,12 +14,13 @@ declare(strict_types=1);
 
 /*
  * Boots the house at argv[1] the way its front controller does and asks its container for the class in
- * argv[2] — when a route of that house names the class as its controller, when the class is a booted
- * plugin owning routed controllers or explicitly registered services, or when the class itself is
- * explicitly registered in the container — because `ContainerHandlerResolver` and callers resolve them
- * through `$container->get()`. Of a class that declares itself an operation it derives the contract,
- * listed by a plugin or not. One JSON object on STDOUT is the whole answer; whatever the house prints
- * while booting is held and discarded.
+ * argv[2] — when a route of that house names the class as its controller, or when the class is a booted
+ * plugin owning routed controllers — because `ContainerHandlerResolver` → `$container->get()` is how the
+ * house builds them. For bare class-string service registrations on Symfony `ContainerBuilder`
+ * (`registerService($id, Service::class)`), it verifies instantiability and zero-argument constructibility
+ * via pure `ReflectionClass` without executing service constructors or lazy factories. Of a class that
+ * declares itself an operation it derives the contract, listed by a plugin or not. One JSON object on
+ * STDOUT is the whole answer; whatever the house prints while booting is held and discarded.
  *
  * Run as a child of {@see \Milpa\DevTools\Operations\ConstructionProbe}: a boot that fatals must kill this
  * process, never the operation that asked (greenhouse decisions/0541).
@@ -222,100 +223,31 @@ $sharedRepositoryOrigins = static function () use ($container, $sharedRepository
 
     return $origins;
 };
-/** @return list<string>|null null when a custom container exposes no service-id listing */
-$explicitlyRegisteredIds = static function () use ($container): ?array {
-    $ids = [];
-    $known = false;
-    $add = static function (iterable $raw) use (&$ids): void {
-        foreach ($raw as $id) {
-            if (\is_string($id) && $id !== '') {
-                $ids[$id] = true;
+// Bare class-string definitions registered on Symfony `ContainerBuilder` (`registerService($id, Foo::class)`).
+// Instances (`set()`) and lazy factories (`DIContainer::$factories`) are excluded, so inspection never invokes
+// service constructors or factories.
+/** @var array<string, string> $allBareDefs exact service id => normalized target class name */
+$allBareDefs = [];
+try {
+    $rawContainer = $container->getContainer();
+    if ($rawContainer instanceof \Symfony\Component\DependencyInjection\ContainerBuilder) {
+        foreach ($rawContainer->getDefinitions() as $id => $def) {
+            $serviceId = (string) $id;
+            $normId = ltrim($serviceId, '\\');
+            if ($serviceId === '' || $serviceId === 'service_container' || \in_array($normId, $repositories, true)
+                || $def->isSynthetic() || $def->isAutowired() || $def->getArguments() !== [] || $def->getFactory() !== null) {
+                continue;
             }
-        }
-    };
-    if (method_exists($container, 'getRegisteredServiceIds')) {
-        try {
-            $known = true;
-            $add((array) $container->getRegisteredServiceIds());
-        } catch (\Throwable) {
-            // Fall through to underlying container inspection.
-        }
-    }
-    if ($container instanceof \Milpa\Container\DIContainer) {
-        foreach (['registered', 'factories'] as $prop) {
-            try {
-                $map = (new \ReflectionProperty(\Milpa\Container\DIContainer::class, $prop))->getValue($container);
-                if (\is_array($map)) {
-                    $known = true;
-                    $add(array_keys($map));
-                }
-            } catch (\Throwable) {
-                // Read-only fallback when DIContainer internals differ.
+            $rawClass = $def->getClass();
+            $targetClass = ltrim(\is_string($rawClass) && $rawClass !== '' ? $rawClass : $serviceId, '\\');
+            if ($targetClass !== '') {
+                $allBareDefs[$serviceId] = $targetClass;
             }
         }
     }
-    try {
-        $inner = $container->getContainer();
-        if (method_exists($inner, 'getServiceIds')) {
-            $known = true;
-            foreach ((array) $inner->getServiceIds() as $id) {
-                if (\is_string($id) && $id !== '' && $id !== 'service_container' && $inner->has($id)) {
-                    $ids[$id] = true;
-                }
-            }
-        }
-    } catch (\Throwable) {
-        // Custom container without listable underlying store.
-    }
-
-    return $known ? array_keys($ids) : null;
-};
-$hasExplicitFallback = static function (string $key) use ($container): bool {
-    try {
-        $inner = $container->getContainer();
-
-        return $inner !== $container ? $inner->has($key) : $container->has($key);
-    } catch (\Throwable) {
-        return false;
-    }
-};
-/**
- * Explicitly registered service IDs matching `$target` directly or via a bare class-string definition.
- *
- * @return list<string>
- */
-$serviceKeysForClass = static function (string $target) use ($container, $repositories, $explicitlyRegisteredIds, $hasExplicitFallback): array {
-    if ($target === '' || \in_array($target, $repositories, true)) {
-        return [];
-    }
-    $matched = [];
-    $allIds = $explicitlyRegisteredIds();
-    foreach ($allIds ?? [$target, '\\' . $target] as $id) {
-        if (ltrim($id, '\\') === $target && ($allIds !== null || $hasExplicitFallback($id))) {
-            $matched[$id] = true;
-        }
-    }
-    try {
-        $inner = $container->getContainer();
-        if ($inner instanceof \Symfony\Component\DependencyInjection\ContainerBuilder) {
-            foreach ($inner->getDefinitions() as $defId => $definition) {
-                $normId = ltrim((string) $defId, '\\');
-                $defClass = $definition->getClass();
-                if (!\in_array($normId, $repositories, true)
-                    && $definition->getArguments() === []
-                    && $definition->getFactory() === null
-                    && \is_string($defClass)
-                    && ltrim($defClass, '\\') === $target) {
-                    $matched[(string) $defId] = true;
-                }
-            }
-        }
-    } catch (\Throwable) {
-        // Custom container without Symfony ContainerBuilder definitions.
-    }
-
-    return array_keys($matched);
-};
+} catch (\Throwable) {
+    // Custom container without Symfony ContainerBuilder definitions.
+}
 $asked = [];
 /**
  * @param list<string>                                                                                                                     $targetRoutes
@@ -369,21 +301,22 @@ $buildFailurePayload = static function (array $allRoutes, array $failedRoutes, a
 };
 
 // Arm shutdown fallback before `$isOperation()` autoloads `$class`, so a compile-time fatal (such as an
-// incompatible interface signature) in a registered service or shared-repo controller fails closed.
+// incompatible interface signature) in a bare-registered service or shared-repo controller fails closed.
 $knownPlugins = [];
 foreach ($kernel->plugins() as $plugin) {
     $knownPlugins[ltrim($plugin::class, '\\')] = true;
 }
-$preServiceKeys = $routes === [] && !isset($knownPlugins[$normalizedClass]) ? $serviceKeysForClass($normalizedClass) : [];
-if ($preServiceKeys !== []) {
-    $firstService = ltrim($preServiceKeys[0], '\\');
-    $fallback = static fn (): array => $buildFailurePayload(
-        [],
-        [],
-        [],
-        [['service' => $firstService, 'error' => 'registered service construction failed', 'unresolvable' => []]],
-        [],
-    );
+$targetBareDefs = [];
+if ($routes === [] && $normalizedClass !== '' && !\in_array($normalizedClass, $repositories, true) && !isset($knownPlugins[$normalizedClass])) {
+    foreach ($allBareDefs as $serviceId => $targetClass) {
+        if (ltrim($serviceId, '\\') === $normalizedClass || $targetClass === $normalizedClass) {
+            $targetBareDefs[$serviceId] = $targetClass;
+        }
+    }
+}
+if ($targetBareDefs !== []) {
+    $firstService = ltrim((string) array_key_first($targetBareDefs), '\\');
+    $fallback = static fn (): array => $buildFailurePayload([], [], [], [['service' => $firstService, 'error' => 'registered service construction failed', 'unresolvable' => []]], []);
 } elseif ($routes !== [] && $sharedRepositories !== []) {
     $fallback = static fn (): array => $sharedRepositoryFailure($routes);
 }
@@ -512,49 +445,7 @@ $unresolvableFor = static function (string $target) use ($container): array {
 
     return $unresolvable;
 };
-$registeredDefinitionTarget = static function (string $serviceKey) use ($container): ?string {
-    try {
-        $inner = $container->getContainer();
-        if ($inner instanceof \Symfony\Component\DependencyInjection\ContainerBuilder && $inner->hasDefinition($serviceKey)) {
-            $definition = $inner->getDefinition($serviceKey);
-            if ($definition->getArguments() === [] && $definition->getFactory() === null) {
-                $defClass = $definition->getClass();
-
-                return \is_string($defClass) && $defClass !== '' ? ltrim($defClass, '\\') : ltrim($serviceKey, '\\');
-            }
-        }
-    } catch (\Throwable) {
-        // Custom container without Symfony ContainerBuilder definitions.
-    }
-
-    return null;
-};
-/** @return list<array{parameter: string, type: string}> */
-$requiredParamsFor = static function (string $target): array {
-    try {
-        $constructor = class_exists($target) ? (new \ReflectionClass($target))->getConstructor() : null;
-    } catch (\Throwable) {
-        return [];
-    }
-    $required = $constructor?->getNumberOfRequiredParameters() ?? 0;
-    if ($constructor === null || $required === 0) {
-        return [];
-    }
-    $params = [];
-    foreach (array_slice($constructor->getParameters(), 0, $required) as $parameter) {
-        $type = $parameter->getType();
-        if ($type instanceof \ReflectionNamedType) {
-            $name = ltrim($type->getName(), '\\');
-            $typeName = ($type->allowsNull() && $name !== 'mixed' && $name !== 'null' ? '?' : '') . $name;
-        } else {
-            $typeName = $type !== null ? (string) $type : 'mixed';
-        }
-        $params[] = ['parameter' => '$' . $parameter->getName(), 'type' => $typeName];
-    }
-
-    return $params;
-};
-$tryBuild = static function (string $target, bool $inspectBareDefinition = false) use ($container, $unresolvableFor, $registeredDefinitionTarget, $requiredParamsFor): array {
+$tryBuild = static function (string $target) use ($container, $unresolvableFor): array {
     $expectedType = ltrim($target, '\\');
     try {
         $built = $container->get($target);
@@ -564,56 +455,46 @@ $tryBuild = static function (string $target, bool $inspectBareDefinition = false
     } catch (\Throwable) {
         // Public-reason hygiene: never expose raw exception text.
     }
-    if ($inspectBareDefinition && ($bareTarget = $registeredDefinitionTarget($target)) !== null) {
-        $required = $requiredParamsFor($bareTarget);
-
-        return ['ok' => false, 'unresolvable' => $required !== [] ? $required : $unresolvableFor($bareTarget)];
-    }
 
     return ['ok' => false, 'unresolvable' => $unresolvableFor($expectedType)];
 };
-/**
- * Service IDs explicitly registered under a plugin's namespace prefix, excluding the plugin class itself,
- * already-probed routed controllers, and shared repository interface keys.
- *
- * @param array<string, list<string>> $byController
- *
- * @return list<string>
- */
-$pluginRegisteredServices = static function (string $target, array $byController) use ($repositories, $explicitlyRegisteredIds, $hasExplicitFallback): array {
-    $slash = strrpos($target, '\\');
-    $prefix = $slash === false ? '' : substr($target, 0, $slash + 1);
-    if ($prefix === '') {
-        return [];
-    }
-    $allIds = $explicitlyRegisteredIds() ?? array_values(array_filter(
-        array_merge(get_declared_classes(), get_declared_interfaces()),
-        static fn (string $c): bool => str_starts_with(ltrim($c, '\\'), $prefix) && $hasExplicitFallback($c),
-    ));
-    $services = [];
-    foreach ($allIds as $serviceId) {
-        $normId = ltrim($serviceId, '\\');
-        if (str_starts_with($normId, $prefix)
-            && $normId !== $target
-            && !isset($byController[$normId])
-            && !\in_array($normId, $repositories, true)) {
-            $services[$serviceId] = true;
-        }
-    }
-
-    return array_keys($services);
-};
-$isPluginClass = static function (string $target): bool {
+/** Pure reflection check of a bare class-string `ContainerBuilder` definition (zero execution). */
+$inspectBareService = static function (string $serviceId, string $targetClass): array {
     try {
-        return $target !== ''
-            && class_exists($target)
-            && !(new \ReflectionClass($target))->isAbstract()
-            && ((interface_exists(\Milpa\Interfaces\Plugin\PluginInterface::class)
-                    && is_subclass_of($target, \Milpa\Interfaces\Plugin\PluginInterface::class))
-                || (interface_exists(\Milpa\Runtime\Http\RouteProviderInterface::class)
-                    && is_subclass_of($target, \Milpa\Runtime\Http\RouteProviderInterface::class)));
+        if (!class_exists($targetClass)) {
+            return ['ok' => false, 'unresolvable' => []];
+        }
+        $ref = new \ReflectionClass($targetClass);
+        $ctor = $ref->getConstructor();
+        if ($ref->isAbstract() || $ref->isInterface() || !$ref->isInstantiable() || ($ctor !== null && !$ctor->isPublic())) {
+            return ['ok' => false, 'unresolvable' => []];
+        }
+        $expectedType = ltrim($serviceId, '\\');
+        if ($expectedType !== $targetClass
+            && (class_exists($expectedType) || interface_exists($expectedType))
+            && !is_a($targetClass, $expectedType, true)) {
+            return ['ok' => false, 'unresolvable' => []];
+        }
+        $required = $ctor?->getNumberOfRequiredParameters() ?? 0;
+        if ($ctor === null || $required === 0) {
+            return ['ok' => true, 'unresolvable' => []];
+        }
+        $params = [];
+        foreach (array_slice($ctor->getParameters(), 0, $required) as $parameter) {
+            $type = $parameter->getType();
+            if ($type instanceof \ReflectionNamedType) {
+                $name = ltrim($type->getName(), '\\');
+                $typeName = ($type->allowsNull() && $name !== 'mixed' && $name !== 'null' ? '?' : '') . $name;
+            } else {
+                $typeName = $type !== null ? (string) $type : 'mixed';
+            }
+            $params[] = ['parameter' => '$' . $parameter->getName(), 'type' => $typeName];
+        }
+
+        return ['ok' => false, 'unresolvable' => $params];
     } catch (\Throwable) {
-        return false;
+        // Public-reason hygiene: ParseError or autoload throwable fails closed without leaking exception text.
+        return ['ok' => false, 'unresolvable' => []];
     }
 };
 /** @return array<string, list<string>>|null null when $target is not an actually-booted plugin */
@@ -663,11 +544,6 @@ $pluginRoutesByController = static function (string $target) use ($kernel, $form
 
     return $byController;
 };
-/**
- * @param list<array{parameter: string, type: string}> $targetList
- * @param array<string, true>                          $seen
- * @param list<array{parameter: string, type: string}> $incoming
- */
 $mergeUnresolvable = static function (array &$targetList, array &$seen, array $incoming): void {
     foreach ($incoming as $entry) {
         $key = $entry['parameter'] . "\0" . $entry['type'];
@@ -677,22 +553,12 @@ $mergeUnresolvable = static function (array &$targetList, array &$seen, array $i
         }
     }
 };
-/**
- * Probes registered service IDs under a fail-closed shutdown fallback so exit/OOM/fatal errors cannot bypass the guard.
- *
- * @param list<string>                                                                                                                     $serviceKeys
- * @param list<string>                                                                                                                     $allRoutes
- * @param list<string>                                                                                                                     $failedRoutes
- * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}> $failures
- * @param list<array{parameter: string, type: string}>                                                                                     $failedUnresolvable
- * @param array<string, true>                                                                                                              $seenUnresolvable
- *
- * @return list<array{service: string, error: string, unresolvable: list<array{parameter: string, type: string}>}>
- */
-$probeServices = static function (array $serviceKeys, array $allRoutes, array $failedRoutes, array $failures, array &$failedUnresolvable, array &$seenUnresolvable) use ($tryBuild, $mergeUnresolvable, $buildFailurePayload, &$fallback): array {
+// Inspects bare class-string service definitions under a fail-closed shutdown fallback so autoload compile fatals
+// cannot bypass controller, shared-repository, or service guards.
+$probeServices = static function (array $serviceDefs, array $allRoutes, array $failedRoutes, array $failures, array &$failedUnresolvable, array &$seenUnresolvable) use ($inspectBareService, $mergeUnresolvable, $buildFailurePayload, &$fallback): array {
     $serviceFailures = [];
-    foreach ($serviceKeys as $serviceKey) {
-        $normService = ltrim($serviceKey, '\\');
+    foreach ($serviceDefs as $serviceId => $targetClass) {
+        $normService = ltrim($serviceId, '\\');
         $fallback = static fn (): array => $buildFailurePayload(
             $allRoutes,
             $failedRoutes,
@@ -700,7 +566,7 @@ $probeServices = static function (array $serviceKeys, array $allRoutes, array $f
             [...$serviceFailures, ['service' => $normService, 'error' => 'registered service construction failed', 'unresolvable' => []]],
             $failedUnresolvable,
         );
-        $attempt = $tryBuild($serviceKey, true);
+        $attempt = $inspectBareService($serviceId, $targetClass);
         if ($attempt['ok']) {
             continue;
         }
@@ -715,31 +581,42 @@ $probeServices = static function (array $serviceKeys, array $allRoutes, array $f
 
     return $serviceFailures;
 };
-/** @return array<string, mixed> */
-$probeNonRouted = static function (string $target) use (
-    $asked,
-    $operation,
-    $sharedRepositories,
-    $sharedRepositoryFailure,
-    $tryBuild,
-    $isPluginClass,
-    $pluginRoutesByController,
-    $pluginRegisteredServices,
-    $serviceKeysForClass,
-    $mergeUnresolvable,
-    $buildFailurePayload,
-    $probeServices,
-    &$fallback,
-): array {
+
+if ($routes === []) {
     $failedRoutes = $failedUnresolvable = $seenUnresolvable = $failures = [];
-    if ($isPluginClass($target)) {
-        $byController = $pluginRoutesByController($target);
+    try {
+        $isPlugin = $normalizedClass !== ''
+            && class_exists($normalizedClass)
+            && !(new \ReflectionClass($normalizedClass))->isAbstract()
+            && ((interface_exists(\Milpa\Interfaces\Plugin\PluginInterface::class)
+                    && is_subclass_of($normalizedClass, \Milpa\Interfaces\Plugin\PluginInterface::class))
+                || (interface_exists(\Milpa\Runtime\Http\RouteProviderInterface::class)
+                    && is_subclass_of($normalizedClass, \Milpa\Runtime\Http\RouteProviderInterface::class)));
+    } catch (\Throwable) {
+        $isPlugin = false;
+    }
+
+    if ($isPlugin) {
+        $byController = $pluginRoutesByController($normalizedClass);
         if ($byController === null) {
-            return ['booted' => true, 'routes' => []] + $asked;
+            $say(['booted' => true, 'routes' => []] + $asked);
         }
-        $pluginServices = $pluginRegisteredServices($target, $byController);
+        $slash = strrpos($normalizedClass, '\\');
+        $prefix = $slash === false ? '' : substr($normalizedClass, 0, $slash + 1);
+        $pluginServices = [];
+        if ($prefix !== '') {
+            foreach ($allBareDefs as $serviceId => $targetClass) {
+                $normId = ltrim($serviceId, '\\');
+                if ((str_starts_with($normId, $prefix) || str_starts_with($targetClass, $prefix))
+                    && $normId !== $normalizedClass
+                    && $targetClass !== $normalizedClass
+                    && !isset($byController[$normId])) {
+                    $pluginServices[$serviceId] = $targetClass;
+                }
+            }
+        }
         if ($byController === [] && $pluginServices === []) {
-            return $sharedRepositories !== [] ? $sharedRepositoryFailure([]) : ['booted' => true, 'routes' => []] + $asked;
+            $say($sharedRepositories !== [] ? $sharedRepositoryFailure([]) : ['booted' => true, 'routes' => []] + $asked);
         }
         $allRoutes = $byController === [] ? [] : array_merge(...array_values($byController));
         if ($sharedRepositories !== []) {
@@ -762,30 +639,23 @@ $probeNonRouted = static function (string $target) use (
         }
         $serviceFailures = $probeServices($pluginServices, $allRoutes, $failedRoutes, $failures, $failedUnresolvable, $seenUnresolvable);
         if ($sharedRepositories !== [] || $failures !== [] || $serviceFailures !== []) {
-            return $buildFailurePayload($allRoutes, $failedRoutes, $failures, $serviceFailures, $failedUnresolvable);
+            $say($buildFailurePayload($allRoutes, $failedRoutes, $failures, $serviceFailures, $failedUnresolvable));
         }
-
-        return ['booted' => true, 'routes' => $allRoutes, 'built' => true] + $asked;
+        $say(['booted' => true, 'routes' => $allRoutes, 'built' => true] + $asked);
     }
 
-    $serviceKeys = $serviceKeysForClass($target);
-    if ($serviceKeys === []) {
-        return $operation !== null && $sharedRepositories !== []
+    if ($targetBareDefs === []) {
+        $say($operation !== null && $sharedRepositories !== []
             ? $sharedRepositoryFailure([])
-            : ['booted' => true, 'routes' => []] + $asked;
+            : ['booted' => true, 'routes' => []] + $asked);
     }
-    $serviceFailures = $probeServices($serviceKeys, [], [], [], $failedUnresolvable, $seenUnresolvable);
+    $serviceFailures = $probeServices($targetBareDefs, [], [], [], $failedUnresolvable, $seenUnresolvable);
     if ($serviceFailures !== []) {
-        return $buildFailurePayload([], [], [], $serviceFailures, $failedUnresolvable);
+        $say($buildFailurePayload([], [], [], $serviceFailures, $failedUnresolvable));
     }
-
-    return $operation !== null && $sharedRepositories !== []
+    $say($operation !== null && $sharedRepositories !== []
         ? $sharedRepositoryFailure([])
-        : ['booted' => true, 'routes' => [], 'built' => true, 'service' => $target] + $asked;
-};
-
-if ($routes === []) {
-    $say($probeNonRouted($normalizedClass));
+        : ['booted' => true, 'routes' => [], 'built' => true, 'service' => $normalizedClass] + $asked);
 }
 
 if ($sharedRepositories !== []) {

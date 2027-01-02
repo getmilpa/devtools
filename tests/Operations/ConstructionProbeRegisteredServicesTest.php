@@ -21,13 +21,14 @@ use Milpa\DevTools\Support\RootResolver;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Explicitly registered plugin services are probed through the booted container on both plugin edits
- * and service edits, refusing broken bare class-string registrations, throwing factories, and fatal
- * service constructors fail-closed with zero false positives (getmilpa/framework#307).
+ * Bare class-string service registrations on `ContainerBuilder` (`registerService($id, Service::class)`)
+ * are verified via pure `ReflectionClass` on both plugin edits and service edits — catching required
+ * constructor arguments, missing/non-instantiable/incompatible classes, and autoload compile fatals
+ * fail-closed with zero constructor or lazy-factory execution (getmilpa/framework#307).
  *
- * @guards that broken explicitly registered services cannot land silently on routeless or routed plugins
+ * @guards that broken bare class-string service registrations cannot land silently on routeless or routed plugins
  *
- * @refuses to allow bare class-string registrations with required constructor arguments, throwing factories, or fatal/OOM/exit service constructors
+ * @refuses to allow bare class-string registrations with required constructor arguments or non-instantiable target classes, and never executes service constructors or lazy factories during probe
  *
  * @subject-in milpa/devtools
  */
@@ -44,6 +45,7 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
             'src/Plugins/Academias/Entities',
             'src/Plugins/Academias/Services',
             'src/Plugins/Academias/Controllers',
+            'src/Plugins/Academias/Operations',
             'src/Plugins/Other',
         ] as $dir) {
             mkdir($this->root . '/' . $dir, 0o775, true);
@@ -98,11 +100,11 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
         $pluginError = (string) $pluginEdit['error'];
         self::assertStringContainsString('App\\Plugins\\Academias\\Services\\TenantContextResolver', $pluginError);
         self::assertStringContainsString('$container (Milpa\\Interfaces\\Di\\DIContainerInterface)', $pluginError);
-        self::assertStringContainsString('$container->registerService() accepts an already-built instance OR a lazy factory closure', $pluginError);
+        self::assertStringContainsString('$container->registerService() accepts an already-built instance (new TenantContextResolver(...)) OR a lazy factory closure', $pluginError);
         self::assertStringContainsString('fn (\\Milpa\\Interfaces\\Di\\DIContainerInterface $c): TenantContextResolver => new TenantContextResolver(...)', $pluginError);
         self::assertSame($beforePlugin, (string) file_get_contents($this->pluginFile()), 'refused plugin edit must roll back byte-for-byte');
 
-        // 2. When that broken bare class-string registration is on disk, implementing/editing TenantContextResolver itself -> refused!
+        // 2. When that broken bare class-string registration is on disk, editing TenantContextResolver itself -> refused!
         $this->writeAcademiasPlugin('$this->container->registerService(\\App\\Plugins\\Academias\\Services\\TenantContextResolver::class, \\App\\Plugins\\Academias\\Services\\TenantContextResolver::class);');
         $serviceFile = $this->root . '/src/Plugins/Academias/Services/TenantContextResolver.php';
         $beforeService = (string) file_get_contents($serviceFile);
@@ -131,10 +133,10 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
     }
 
     /**
-     * Bare class-string registrations with custom collaborators (even already-registered ones), mandatory
-     * scalars, interface-keyed bindings, or leading-backslash keys are all refused on plugin and service probes.
+     * Bare class-string registrations with custom collaborators, mandatory scalars, interface-keyed bindings,
+     * leading-backslash keys, and missing/abstract/private-constructor/incompatible classes all fail closed.
      */
-    public function testBareClassStringWithCustomCollaboratorScalarInterfaceKeyAndLeadingBackslashIsRefused(): void
+    public function testBareClassStringWithCustomCollaboratorScalarNonInstantiableAndInterfaceKeyIsRefused(): void
     {
         file_put_contents($this->root . '/src/Plugins/Academias/Services/ClockPort.php', <<<'PHP'
             <?php
@@ -240,33 +242,51 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
             }
 
             PHP);
+        file_put_contents($this->root . '/src/Plugins/Academias/Services/AbstractResolver.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Academias\Services;
+
+            abstract class AbstractResolver {}
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Academias/Services/PrivateCtorService.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Academias\Services;
+
+            final class PrivateCtorService
+            {
+                private function __construct() {}
+            }
+
+            PHP);
 
         $probe = new ConstructionProbe();
 
-        // 1. Custom collaborator (even when ClockPort IS registered!): bare class string still throws ArgumentCountError.
+        // 1. Custom collaborator (even when ClockPort IS registered!): bare class string would throw ArgumentCountError.
         $this->writeAcademiasPlugin(
             '$this->container->registerService(\\App\\Plugins\\Academias\\Services\\ClockPort::class, new \\App\\Plugins\\Academias\\Services\\SystemClockPort());'
             . "\n        \$this->container->registerService(\\App\\Plugins\\Academias\\Services\\AuditService::class, \\App\\Plugins\\Academias\\Services\\AuditService::class);",
         );
-        $auditPlugin = $probe->probe($this->root, 'App\\Plugins\\Academias\\Academias');
-        self::assertFalse($auditPlugin['built'] ?? null);
-        self::assertSame('App\\Plugins\\Academias\\Services\\AuditService', $auditPlugin['service'] ?? null);
-        self::assertSame([['parameter' => '$clock', 'type' => 'App\\Plugins\\Academias\\Services\\ClockPort']], $auditPlugin['unresolvable'] ?? null);
-
-        $auditService = $probe->probe($this->root, 'App\\Plugins\\Academias\\Services\\AuditService');
-        self::assertFalse($auditService['built'] ?? null);
-        self::assertSame('App\\Plugins\\Academias\\Services\\AuditService', $auditService['service'] ?? null);
-        self::assertSame([['parameter' => '$clock', 'type' => 'App\\Plugins\\Academias\\Services\\ClockPort']], $auditService['unresolvable'] ?? null);
+        foreach (['App\\Plugins\\Academias\\Academias', 'App\\Plugins\\Academias\\Services\\AuditService'] as $target) {
+            $audit = $probe->probe($this->root, $target);
+            self::assertFalse($audit['built'] ?? null, $target);
+            self::assertSame('App\\Plugins\\Academias\\Services\\AuditService', $audit['service'] ?? null, $target);
+            self::assertSame([['parameter' => '$clock', 'type' => 'App\\Plugins\\Academias\\Services\\ClockPort']], $audit['unresolvable'] ?? null, $target);
+        }
 
         // 2. Mandatory scalar without default.
         $this->writeAcademiasPlugin('$this->container->registerService(\\App\\Plugins\\Academias\\Services\\HeaderParser::class, \\App\\Plugins\\Academias\\Services\\HeaderParser::class);');
-        $scalarPlugin = $probe->probe($this->root, 'App\\Plugins\\Academias\\Academias');
-        self::assertFalse($scalarPlugin['built'] ?? null);
-        self::assertSame([['parameter' => '$headerName', 'type' => 'string']], $scalarPlugin['unresolvable'] ?? null);
-
-        $scalarService = $probe->probe($this->root, 'App\\Plugins\\Academias\\Services\\HeaderParser');
-        self::assertFalse($scalarService['built'] ?? null);
-        self::assertSame([['parameter' => '$headerName', 'type' => 'string']], $scalarService['unresolvable'] ?? null);
+        foreach (['App\\Plugins\\Academias\\Academias', 'App\\Plugins\\Academias\\Services\\HeaderParser'] as $target) {
+            $scalar = $probe->probe($this->root, $target);
+            self::assertFalse($scalar['built'] ?? null, $target);
+            self::assertSame([['parameter' => '$headerName', 'type' => 'string']], $scalar['unresolvable'] ?? null, $target);
+        }
 
         // 3. Interface-keyed bare class string (`ResolverPort::class => PortBackedResolver::class`) caught on plugin, interface, AND concrete class.
         $this->writeAcademiasPlugin('$this->container->registerService(\\App\\Plugins\\Academias\\Services\\ResolverPort::class, \\App\\Plugins\\Academias\\Services\\PortBackedResolver::class);');
@@ -281,124 +301,91 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
             self::assertSame([['parameter' => '$container', 'type' => 'Milpa\\Interfaces\\Di\\DIContainerInterface']], $res['unresolvable'] ?? null, $target);
         }
 
-        // 4. Leading-backslash registration key caught on both plugin and service.
-        $this->writeAcademiasPlugin('$this->container->registerService(\'\\\\App\\\\Plugins\\\\Academias\\\\Services\\\\TenantContextResolver\', \\App\\Plugins\\Academias\\Services\\TenantContextResolver::class);');
-        $leadPlugin = $probe->probe($this->root, 'App\\Plugins\\Academias\\Academias');
-        self::assertFalse($leadPlugin['built'] ?? null);
-        self::assertSame('App\\Plugins\\Academias\\Services\\TenantContextResolver', $leadPlugin['service'] ?? null);
-
-        $leadService = $probe->probe($this->root, 'App\\Plugins\\Academias\\Services\\TenantContextResolver');
-        self::assertFalse($leadService['built'] ?? null);
-        self::assertSame('App\\Plugins\\Academias\\Services\\TenantContextResolver', $leadService['service'] ?? null);
-    }
-
-    /** A throwing lazy factory closure fails closed on both plugin and service without leaking raw exception text. */
-    public function testThrowingFactoryClosureFailsClosedWithPublicReasonHygiene(): void
-    {
-        $this->writeAcademiasPlugin(
-            '$this->container->registerService(\\App\\Plugins\\Academias\\Services\\TenantContextResolver::class, static function (): \\App\\Plugins\\Academias\\Services\\TenantContextResolver { throw new \\RuntimeException(\'secret_tenant_dsn_canary\'); });',
-        );
-
-        $probe = new ConstructionProbe();
+        // 4. Non-existent class, abstract class, interface-as-class, private constructor, and incompatible class under interface key.
         foreach ([
-            'plugin' => ['App\\Plugins\\Academias\\Academias', 'Academias'],
-            'service' => ['App\\Plugins\\Academias\\Services\\TenantContextResolver', 'TenantContextResolver'],
-        ] as $case => [$fqcn, $short]) {
-            $probed = $probe->probe($this->root, $fqcn);
-            self::assertFalse($probed['built'] ?? null, $case);
-            self::assertSame('App\\Plugins\\Academias\\Services\\TenantContextResolver', $probed['service'] ?? null, $case);
-            self::assertSame('registered service construction failed', $probed['error'] ?? null, $case);
-            self::assertStringNotContainsString('secret_tenant_dsn_canary', (string) json_encode($probed), $case);
+            'non-existent class' => [
+                '$this->container->registerService(\'App\\\\Plugins\\\\Academias\\\\Services\\\\GhostService\', \'App\\\\Plugins\\\\Academias\\\\Services\\\\GhostService\');',
+                'App\\Plugins\\Academias\\Services\\GhostService',
+            ],
+            'abstract class' => [
+                '$this->container->registerService(\\App\\Plugins\\Academias\\Services\\AbstractResolver::class, \\App\\Plugins\\Academias\\Services\\AbstractResolver::class);',
+                'App\\Plugins\\Academias\\Services\\AbstractResolver',
+            ],
+            'interface as class' => [
+                '$this->container->registerService(\\App\\Plugins\\Academias\\Services\\ResolverPort::class, \\App\\Plugins\\Academias\\Services\\ResolverPort::class);',
+                'App\\Plugins\\Academias\\Services\\ResolverPort',
+            ],
+            'private constructor' => [
+                '$this->container->registerService(\\App\\Plugins\\Academias\\Services\\PrivateCtorService::class, \\App\\Plugins\\Academias\\Services\\PrivateCtorService::class);',
+                'App\\Plugins\\Academias\\Services\\PrivateCtorService',
+            ],
+            'incompatible target class for interface' => [
+                '$this->container->registerService(\\App\\Plugins\\Academias\\Services\\ResolverPort::class, \\App\\Plugins\\Academias\\Services\\ZeroArgService::class);',
+                'App\\Plugins\\Academias\\Services\\ResolverPort',
+            ],
+        ] as $label => [$bootLine, $expectedService]) {
+            $this->writeAcademiasPlugin($bootLine);
+            $res = $probe->probe($this->root, 'App\\Plugins\\Academias\\Academias');
+            self::assertFalse($res['built'] ?? null, "{$label} must fail closed");
+            self::assertSame($expectedService, $res['service'] ?? null, $label);
+            self::assertSame([], $res['unresolvable'] ?? null, $label);
+        }
 
-            $refusal = ConstructionProbe::refusalFor('Academias', $short, $probed);
-            self::assertStringNotContainsString('secret_tenant_dsn_canary', $refusal, $case);
-            self::assertStringContainsString('App\\Plugins\\Academias\\Services\\TenantContextResolver', $refusal, $case);
+        // 5. Leading-backslash registration key caught on both plugin and service.
+        $this->writeAcademiasPlugin('$this->container->registerService(\'\\\\App\\\\Plugins\\\\Academias\\\\Services\\\\TenantContextResolver\', \\App\\Plugins\\Academias\\Services\\TenantContextResolver::class);');
+        foreach (['App\\Plugins\\Academias\\Academias', 'App\\Plugins\\Academias\\Services\\TenantContextResolver'] as $target) {
+            $lead = $probe->probe($this->root, $target);
+            self::assertFalse($lead['built'] ?? null, $target);
+            self::assertSame('App\\Plugins\\Academias\\Services\\TenantContextResolver', $lead['service'] ?? null, $target);
         }
     }
 
     /**
-     * Fatal errors, `exit(1)`, and OOM inside a registered service constructor or lazy factory MUST NOT
-     * bypass the probe as `unjudged`: the shutdown fallback catches them fail-closed (and preserves
-     * `shared_repositories` when also present).
+     * Compile-time autoload fatal (incompatible interface signature) and `ParseError` in a bare-registered
+     * service fail closed via shutdown fallback without degrading to `unjudged`, and preserve
+     * `shared_repositories` when also present.
      */
-    public function testFatalExitAndOomInsideRegisteredServiceFailClosedAndPreserveSharedRepository(): void
+    public function testAutoloadCompileFatalAndParseErrorInBareServiceFailClosedAndPreserveSharedRepository(): void
     {
         $probe = new ConstructionProbe();
         $fatalPath = $this->root . '/src/Plugins/Academias/Services/FatalService.php';
-        $cases = [
-            'constructor exit(1)' => <<<'PHP'
-                <?php
+        $incompatibleCode = <<<'PHP'
+            <?php
 
-                declare(strict_types=1);
+            declare(strict_types=1);
 
-                namespace App\Plugins\Academias\Services;
+            namespace App\Plugins\Academias\Services;
 
-                final class FatalService
+            final class FatalService implements \Countable
+            {
+                public function count(int $extra): string
                 {
-                    public function __construct()
-                    {
-                        exit(1);
-                    }
+                    return (string) $extra;
                 }
-
-                PHP,
-            'constructor OOM' => <<<'PHP'
-                <?php
-
-                declare(strict_types=1);
-
-                namespace App\Plugins\Academias\Services;
-
-                final class FatalService
-                {
-                    public function __construct()
-                    {
-                        ini_set('memory_limit', '16M');
-                        $exhaust = str_repeat('x', 32 * 1024 * 1024);
-                        unset($exhaust);
-                    }
-                }
-
-                PHP,
-            'incompatible interface fatal' => <<<'PHP'
-                <?php
-
-                declare(strict_types=1);
-
-                namespace App\Plugins\Academias\Services;
-
-                final class FatalService implements \Countable
-                {
-                    public function count(int $extra): string
-                    {
-                        return (string) $extra;
-                    }
-                }
-
-                PHP,
-        ];
-
-        $this->writeAcademiasPlugin('$this->container->registerService(\\App\\Plugins\\Academias\\Services\\FatalService::class, \\App\\Plugins\\Academias\\Services\\FatalService::class);');
-        foreach ($cases as $label => $code) {
-            file_put_contents($fatalPath, $code);
-            foreach (['App\\Plugins\\Academias\\Academias', 'App\\Plugins\\Academias\\Services\\FatalService'] as $target) {
-                $probed = $probe->probe($this->root, $target);
-                self::assertArrayNotHasKey('unjudged', $probed, "{$label} on {$target} must not degrade to unjudged");
-                self::assertFalse($probed['built'] ?? null, "{$label} on {$target} must return built: false");
-                self::assertSame('App\\Plugins\\Academias\\Services\\FatalService', $probed['service'] ?? null, "{$label} on {$target}");
-                self::assertCount(1, $probed['service_failures'] ?? [], "{$label} on {$target}");
             }
+
+            PHP;
+
+        // 1. Incompatible interface signature (E_COMPILE_ERROR during autoload) -> shutdown fallback catches fail-closed.
+        file_put_contents($fatalPath, $incompatibleCode);
+        $this->writeAcademiasPlugin('$this->container->registerService(\\App\\Plugins\\Academias\\Services\\FatalService::class, \\App\\Plugins\\Academias\\Services\\FatalService::class);');
+        foreach (['App\\Plugins\\Academias\\Academias', 'App\\Plugins\\Academias\\Services\\FatalService'] as $target) {
+            $probed = $probe->probe($this->root, $target);
+            self::assertArrayNotHasKey('unjudged', $probed, "compile fatal on {$target} must not degrade to unjudged");
+            self::assertFalse($probed['built'] ?? null, "compile fatal on {$target} must return built: false");
+            self::assertSame('App\\Plugins\\Academias\\Services\\FatalService', $probed['service'] ?? null, $target);
+            self::assertCount(1, $probed['service_failures'] ?? [], $target);
         }
 
-        // Throwing/exiting inside a lazy factory closure ALSO fails closed via shutdown fallback.
-        $this->writeAcademiasPlugin('$this->container->registerService(\\App\\Plugins\\Academias\\Services\\ZeroArgService::class, static function (): \\App\\Plugins\\Academias\\Services\\ZeroArgService { exit(1); });');
-        $factoryExit = $probe->probe($this->root, 'App\\Plugins\\Academias\\Academias');
-        self::assertArrayNotHasKey('unjudged', $factoryExit);
-        self::assertFalse($factoryExit['built'] ?? null);
-        self::assertSame('App\\Plugins\\Academias\\Services\\ZeroArgService', $factoryExit['service'] ?? null);
+        // 2. ParseError in bare-registered service -> fails closed without leaking syntax detail.
+        file_put_contents($fatalPath, "<?php\nnamespace App\\Plugins\\Academias\\Services;\nfinal class FatalService { public function (\n");
+        $parsed = $probe->probe($this->root, 'App\\Plugins\\Academias\\Academias');
+        self::assertArrayNotHasKey('unjudged', $parsed);
+        self::assertFalse($parsed['built'] ?? null);
+        self::assertSame('App\\Plugins\\Academias\\Services\\FatalService', $parsed['service'] ?? null);
 
-        // Fatal service + shared repository registration preserves BOTH shared_repositories and service_failures.
-        file_put_contents($fatalPath, $cases['constructor exit(1)']);
+        // 3. Autoload compile fatal + shared repository registration preserves BOTH shared_repositories and service_failures.
+        file_put_contents($fatalPath, $incompatibleCode);
         $this->writeAcademiasPlugin(
             '$this->container->registerService(\\Milpa\\Data\\RepositoryInterface::class, new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Academias\\Entities\\Academy::class));'
             . "\n        \$this->container->registerService(\\App\\Plugins\\Academias\\Services\\FatalService::class, \\App\\Plugins\\Academias\\Services\\FatalService::class);",
@@ -420,8 +407,251 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
     }
 
     /**
+     * Regression B1: updating the constructor of a service wired via a lazy factory closure (`fn () => new PanelData(...)`)
+     * lands without a container deadlock (matching v0.63.0 + ConstructorWiring advisory).
+     */
+    public function testLazyFactoryServiceConstructorChangeLandsWithoutDeadlock(): void
+    {
+        file_put_contents($this->root . '/src/Plugins/Academias/Services/PanelData.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Academias\Services;
+
+            final class PanelData
+            {
+                public function __construct(public readonly string $primary)
+                {
+                }
+            }
+
+            PHP);
+        $this->writeAcademiasPlugin(
+            '$this->container->registerService(\\App\\Plugins\\Academias\\Services\\PanelData::class, fn (): \\App\\Plugins\\Academias\\Services\\PanelData => new \\App\\Plugins\\Academias\\Services\\PanelData(\'a\'));',
+        );
+
+        // Adding a mandatory 2nd parameter while boot()'s lazy factory still passes 1 argument MUST land (not deadlock!).
+        $landed = (new ImplementHandler(new RootResolver($this->root)))->handle([
+            'plugin' => 'Academias',
+            'class' => 'PanelData',
+            'content' => <<<'PHP'
+                <?php
+
+                declare(strict_types=1);
+
+                namespace App\Plugins\Academias\Services;
+
+                final class PanelData
+                {
+                    public function __construct(
+                        public readonly string $primary,
+                        public readonly string $secondary,
+                    ) {
+                    }
+                }
+
+                PHP,
+        ]);
+
+        self::assertTrue($landed['ok'], (string) ($landed['error'] ?? ''));
+        self::assertSame(['routes' => []], (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Academias\\Services\\PanelData'));
+    }
+
+    /**
+     * Regression B2: a plugin with a broken routed controller OR a shared `RepositoryInterface` binding PLUS
+     * a lazy-factory service that writes to STDOUT / calls `exit(1)` / throws (or a bare 0-arg service whose
+     * constructor would write to STDOUT / `exit(1)`) STILL refuses the broken controller / shared repository!
+     */
+    public function testSideEffectingOrExitingServicesNeverEraseControllerOrSharedRepositoryRefusals(): void
+    {
+        file_put_contents($this->root . '/src/Plugins/Academias/Services/MissingPort.php', "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Plugins\\Academias\\Services;\n\ninterface MissingPort {}\n");
+        file_put_contents($this->root . '/src/Plugins/Academias/Services/LoudBareService.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Academias\Services;
+
+            final class LoudBareService
+            {
+                public function __construct()
+                {
+                    fwrite(\STDOUT, 'CORRUPTED_STDOUT');
+                    exit(1);
+                }
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Academias/Controllers/AcademyController.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Academias\Controllers;
+
+            use App\Plugins\Academias\Services\MissingPort;
+            use Nyholm\Psr7\Response;
+            use Psr\Http\Message\ResponseInterface;
+            use Psr\Http\Message\ServerRequestInterface;
+
+            final class AcademyController
+            {
+                public function __construct(private readonly MissingPort $port) {}
+
+                public function index(ServerRequestInterface $request): ResponseInterface
+                {
+                    return new Response(200);
+                }
+            }
+
+            PHP);
+
+        $writeRouted = function (string $boot): void {
+            file_put_contents($this->pluginFile(), <<<PHP
+                <?php
+
+                declare(strict_types=1);
+
+                namespace App\\Plugins\\Academias;
+
+                use App\\Plugins\\Academias\\Controllers\\AcademyController;
+                use Milpa\\Attributes\\PluginMetadata;
+                use Milpa\\Http\\HttpMethod;
+                use Milpa\\Http\\Routing\\HandlerReference;
+                use Milpa\\Http\\Routing\\Route;
+                use Milpa\\Interfaces\\Di\\DIContainerInterface;
+                use Milpa\\Interfaces\\Plugin\\PluginInterface;
+                use Milpa\\Runtime\\Http\\RouteProviderInterface;
+
+                #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'Academias', type: 'Web')]
+                final class Academias implements PluginInterface, RouteProviderInterface
+                {
+                    public function __construct(private readonly DIContainerInterface \$container) {}
+                    public function boot(): void
+                    {
+                        {$boot}
+                    }
+                    public function install(): void {}
+                    public function uninstall(): void {}
+                    public function enable(): void {}
+                    public function disable(): void {}
+
+                    /** @return list<Route> */
+                    public function routes(): array
+                    {
+                        return [new Route(path: '/academies', methods: HttpMethod::GET, name: 'academies_index', handler: new HandlerReference(AcademyController::class, 'index'))];
+                    }
+                }
+
+                PHP);
+        };
+
+        $probe = new ConstructionProbe();
+
+        // 1. Broken routed controller + lazy factory writing STDOUT & exiting + bare 0-arg service writing STDOUT & exiting.
+        $writeRouted(<<<'PHP'
+            $this->container->registerService(\App\Plugins\Academias\Services\TenantContextResolver::class, static function (): \App\Plugins\Academias\Services\TenantContextResolver {
+                        fwrite(\STDOUT, 'LAZY_CORRUPT');
+                        exit(1);
+                    });
+                    $this->container->registerService(\App\Plugins\Academias\Services\LoudBareService::class, \App\Plugins\Academias\Services\LoudBareService::class);
+            PHP);
+        $ctrl = $probe->probe($this->root, 'App\\Plugins\\Academias\\Academias');
+        self::assertArrayNotHasKey('unjudged', $ctrl);
+        self::assertFalse($ctrl['built'] ?? null);
+        self::assertSame('App\\Plugins\\Academias\\Controllers\\AcademyController', $ctrl['controller'] ?? null);
+        self::assertSame(['GET /academies'], $ctrl['routes'] ?? null);
+
+        // 2. Shared RepositoryInterface + same loud/exiting lazy factory and bare 0-arg service.
+        $writeRouted(<<<'PHP'
+            $this->container->registerService(\Milpa\Data\RepositoryInterface::class, new \Milpa\Data\InMemoryRepository(\App\Plugins\Academias\Entities\Academy::class));
+                    $this->container->registerService(\App\Plugins\Academias\Services\TenantContextResolver::class, static function (): \App\Plugins\Academias\Services\TenantContextResolver {
+                        fwrite(\STDOUT, 'LAZY_CORRUPT');
+                        exit(1);
+                    });
+                    $this->container->registerService(\App\Plugins\Academias\Services\LoudBareService::class, \App\Plugins\Academias\Services\LoudBareService::class);
+            PHP);
+        $shared = $probe->probe($this->root, 'App\\Plugins\\Academias\\Academias');
+        self::assertArrayNotHasKey('unjudged', $shared);
+        self::assertFalse($shared['built'] ?? null);
+        self::assertSame(['Milpa\\Data\\RepositoryInterface'], $shared['shared_repositories'] ?? null);
+    }
+
+    /**
+     * Regressions B3 & Nit 5: a healthy lazy factory reading a missing env var (`PAYMENTS_KEY`) or
+     * a service constructor with filesystem side effects is NEVER executed during probe!
+     */
+    public function testEnvDependentLazyFactoriesAndSideEffectingConstructorsAreNeverExecutedDuringProbe(): void
+    {
+        $markerLazy = $this->root . '/lazy-marker.txt';
+        $markerBare = $this->root . '/bare-marker.txt';
+
+        file_put_contents($this->root . '/src/Plugins/Academias/Services/PaymentsClient.php', <<<PHP
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\\Plugins\\Academias\\Services;
+
+            final class PaymentsClient
+            {
+                public function __construct(public readonly string \$apiKey)
+                {
+                    file_put_contents({$this->export($markerLazy)}, 'executed');
+                }
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Academias/Services/SideEffectZeroArg.php', <<<PHP
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\\Plugins\\Academias\\Services;
+
+            final class SideEffectZeroArg
+            {
+                public function __construct()
+                {
+                    file_put_contents({$this->export($markerBare)}, 'executed');
+                }
+            }
+
+            PHP);
+        $this->writeAcademiasPlugin(<<<'PHP'
+            $this->container->registerService(\App\Plugins\Academias\Services\PaymentsClient::class, static function (): \App\Plugins\Academias\Services\PaymentsClient {
+                        $key = getenv('MILPA_TEST_ABSENT_PAYMENTS_KEY');
+                        if (!\is_string($key) || $key === '') {
+                            throw new \RuntimeException('MILPA_TEST_ABSENT_PAYMENTS_KEY not configured');
+                        }
+
+                        return new \App\Plugins\Academias\Services\PaymentsClient($key);
+                    });
+                    $this->container->registerService(\App\Plugins\Academias\Services\SideEffectZeroArg::class, \App\Plugins\Academias\Services\SideEffectZeroArg::class);
+            PHP);
+
+        $edit = (new EditHandler(new RootResolver($this->root)))->handle([
+            'plugin' => 'Academias',
+            'class' => 'Academias',
+            'edits' => [[
+                'find' => 'public function disable(): void {}',
+                'replace' => "public function disable(): void\n    {\n        // no side effects\n    }",
+            ]],
+        ]);
+
+        self::assertTrue($edit['ok'], (string) ($edit['error'] ?? ''));
+        self::assertFileDoesNotExist($markerLazy, 'lazy factory must never be executed during construction probe');
+        self::assertFileDoesNotExist($markerBare, 'bare class-string service constructor must never be executed during construction probe');
+
+        // Also probe PaymentsClient directly (lazy factory only -> returns routes: [] without throwing or writing marker).
+        self::assertSame(['routes' => []], (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Academias\\Services\\PaymentsClient'));
+        self::assertFileDoesNotExist($markerLazy);
+    }
+
+    /**
      * Positive controls: valid already-built instances, valid lazy factory closures (0-arg and container-arg),
-     * valid zero-arg class strings, valid per-entity repositories, unrouted unregistered classes, and
+     * valid 0-arg bare class strings, valid per-entity repositories, unrouted unregistered classes, and
      * unbooted/vetoed plugins MUST all pass cleanly with zero false positives.
      */
     public function testValidRegistrationsUnregisteredServicesAndUnbootedOrVetoedPluginsPassCleanly(): void
@@ -451,22 +681,31 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
 
         $probe = new ConstructionProbe();
 
-        // 1. Routeless plugin with valid entity repo + 0-arg bare class + lazy factory closure -> built: true.
+        // 1. Routeless plugin with valid entity repo + valid 0-arg bare class + lazy factory closure -> built: true.
         self::assertSame(
             ['routes' => [], 'built' => true],
             $probe->probe($this->root, 'App\\Plugins\\Academias\\Academias'),
         );
 
-        // 2. Directly editing the validly registered service lands cleanly and reports registered service construction.
-        $serviceLand = (new EditHandler(new RootResolver($this->root)))->handle([
+        // 2. Directly editing the valid 0-arg bare-registered service lands cleanly and reports verified construction.
+        $bareLand = (new EditHandler(new RootResolver($this->root)))->handle([
+            'plugin' => 'Academias',
+            'class' => 'ZeroArgService',
+            'edits' => [['find' => 'return true;', 'replace' => 'return 1 === 1;']],
+        ]);
+        self::assertTrue($bareLand['ok'], (string) ($bareLand['error'] ?? ''));
+        self::assertStringContainsString('construction (registered service builds through the container)', (string) $bareLand['verified']);
+
+        // 3. Directly editing the lazy-factory-registered service lands cleanly (not executed -> routes: []).
+        $lazyLand = (new EditHandler(new RootResolver($this->root)))->handle([
             'plugin' => 'Academias',
             'class' => 'TenantContextResolver',
             'edits' => [['find' => "return 'default';", 'replace' => "return 'tenant-a';"]],
         ]);
-        self::assertTrue($serviceLand['ok'], (string) ($serviceLand['error'] ?? ''));
-        self::assertStringContainsString('construction (registered service builds through the container)', (string) $serviceLand['verified']);
+        self::assertTrue($lazyLand['ok'], (string) ($lazyLand['error'] ?? ''));
+        self::assertSame(['routes' => []], $probe->probe($this->root, 'App\\Plugins\\Academias\\Services\\TenantContextResolver'));
 
-        // 3. Directly editing the routeless plugin with valid services lands cleanly.
+        // 4. Directly editing the routeless plugin with valid bare + instance + lazy services lands cleanly.
         $pluginLand = (new EditHandler(new RootResolver($this->root)))->handle([
             'plugin' => 'Academias',
             'class' => 'Academias',
@@ -478,18 +717,14 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
         self::assertTrue($pluginLand['ok'], (string) ($pluginLand['error'] ?? ''));
         self::assertStringContainsString('construction (registered services build through the container)', (string) $pluginLand['verified']);
 
-        // 4. Valid already-built instance and 0-arg lazy factory closure both pass too.
+        // 5. Plugin with ONLY instance + lazy factory (zero bare definitions) returns routes: [] honestly (never claims unexecuted factory built).
         $this->writeAcademiasPlugin(<<<'PHP'
             $this->container->registerService(\App\Plugins\Academias\Services\ZeroArgService::class, new \App\Plugins\Academias\Services\ZeroArgService());
                     $this->container->registerService(\App\Plugins\Academias\Services\TenantContextResolver::class, fn (): \App\Plugins\Academias\Services\TenantContextResolver => new \App\Plugins\Academias\Services\TenantContextResolver($this->container));
             PHP);
-        self::assertSame(['routes' => [], 'built' => true], $probe->probe($this->root, 'App\\Plugins\\Academias\\Academias'));
-        self::assertSame(
-            ['routes' => [], 'built' => true, 'service' => 'App\\Plugins\\Academias\\Services\\TenantContextResolver'],
-            $probe->probe($this->root, 'App\\Plugins\\Academias\\Services\\TenantContextResolver'),
-        );
+        self::assertSame(['routes' => []], $probe->probe($this->root, 'App\\Plugins\\Academias\\Academias'));
 
-        // 5. Unrouted, unregistered class with throwing 0-arg constructor MUST NOT be probed or blocked!
+        // 6. Unrouted, unregistered class with throwing 0-arg constructor MUST NOT be probed or blocked.
         self::assertSame(['routes' => []], $probe->probe($this->root, 'App\\Plugins\\Academias\\Services\\UnregisteredBoom'));
         $unregLand = (new ImplementHandler(new RootResolver($this->root)))->handle([
             'plugin' => 'Academias',
@@ -514,7 +749,7 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
         self::assertTrue($unregLand['ok'], (string) ($unregLand['error'] ?? ''));
         self::assertStringNotContainsString('construction', (string) $unregLand['verified']);
 
-        // 6. Unregistered & vetoed plugins remain unblocked even while another plugin in the SAME namespace has a broken service!
+        // 7. Unregistered & vetoed plugins remain unblocked even while another plugin in the SAME namespace has a broken bare service.
         file_put_contents($this->root . '/src/Plugins/Academias/UnregisteredAcademias.php', <<<'PHP'
             <?php
 
@@ -592,10 +827,13 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
         self::assertSame(['routes' => []], $probe->probe($this->root, 'App\\Plugins\\Academias\\Academias'));
     }
 
-    /** Custom `DIContainerInterface` without `DIContainer` internals falls back cleanly without crashing. */
-    public function testCustomContainerWithoutListingMethodFallsBackCleanly(): void
+    /**
+     * Regression Nit 1: a custom `DIContainerInterface` returning `$this` from `getContainer()` with
+     * autowiring `has()` MUST NOT false-positive on unregistered classes (even throwing or unresolvable ones).
+     */
+    public function testCustomAutowiringContainerReturningSelfDoesNotFalsePositiveOnUnregisteredClasses(): void
     {
-        file_put_contents($this->root . '/src/Plugins/Other/MinimalContainer.php', <<<'PHP'
+        file_put_contents($this->root . '/src/Plugins/Other/AutowiringSelfContainer.php', <<<'PHP'
             <?php
 
             declare(strict_types=1);
@@ -606,7 +844,7 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
             use Milpa\Interfaces\Di\DIContainerInterface;
             use Psr\Container\ContainerInterface;
 
-            final class MinimalContainer implements DIContainerInterface
+            final class AutowiringSelfContainer implements DIContainerInterface
             {
                 /** @var array<string, string|object> */
                 private array $entries = [];
@@ -614,32 +852,191 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
                 public function getContainer(): ContainerInterface { return $this; }
                 public function registerService(string $id, string|object $classOrInstance): void { $this->entries[$id] = $classOrInstance; }
                 public function compileContainer(): void {}
-                public function has(string $id): bool { return array_key_exists($id, $this->entries); }
+                public function has(string $id): bool { return array_key_exists($id, $this->entries) || class_exists($id); }
                 public function get(string $id): mixed
                 {
-                    if (!array_key_exists($id, $this->entries)) {
-                        throw ServiceNotFoundException::forId($id);
-                    }
-                    $entry = $this->entries[$id];
+                    if (array_key_exists($id, $this->entries)) {
+                        $entry = $this->entries[$id];
 
-                    return \is_string($entry) ? new $entry() : $entry;
+                        return \is_string($entry) ? new $entry() : $entry;
+                    }
+                    if (class_exists($id)) {
+                        return new $id();
+                    }
+                    throw ServiceNotFoundException::forId($id);
                 }
                 public function resolve(string $className, bool $singleton = true): mixed { return new $className(); }
                 public function tryGet(string $id): mixed { return $this->has($id) ? $this->get($id) : null; }
             }
 
             PHP);
-        file_put_contents($this->root . '/config/boot.php', "<?php\n\nreturn ['container' => new \\App\\Plugins\\Other\\MinimalContainer(), "
+        file_put_contents($this->root . '/config/boot.php', "<?php\n\nreturn ['container' => new \\App\\Plugins\\Other\\AutowiringSelfContainer(), "
             . "'plugins' => [\\App\\Plugins\\Academias\\Academias::class]];\n");
-        $this->writeAcademiasPlugin('$this->container->registerService(\\App\\Plugins\\Academias\\Services\\TenantContextResolver::class, \\App\\Plugins\\Academias\\Services\\TenantContextResolver::class);');
+        $this->writeAcademiasPlugin('');
 
         $probe = new ConstructionProbe();
-        $broken = $probe->probe($this->root, 'App\\Plugins\\Academias\\Services\\TenantContextResolver');
-        self::assertFalse($broken['built'] ?? null);
-        self::assertSame('App\\Plugins\\Academias\\Services\\TenantContextResolver', $broken['service'] ?? null);
-        self::assertSame([['parameter' => '$container', 'type' => 'Milpa\\Interfaces\\Di\\DIContainerInterface']], $broken['unresolvable'] ?? null);
+        // Unregistered TenantContextResolver has mandatory DIContainerInterface arg and AutowiringSelfContainer::has() returns true -> MUST NOT false-positive!
+        self::assertSame(['routes' => []], $probe->probe($this->root, 'App\\Plugins\\Academias\\Services\\TenantContextResolver'));
+        self::assertSame(['routes' => []], $probe->probe($this->root, 'App\\Plugins\\Academias\\Academias'));
+    }
 
-        self::assertSame(['routes' => []], $probe->probe($this->root, 'App\\Plugins\\Academias\\Services\\ZeroArgService'));
+    /**
+     * Regression Nit 6 mutant kills: verifies plugin-self exclusion, routed-controller exclusion,
+     * shared-repository key exclusion, and clearing the pre-`$isOperation()` shutdown fallback.
+     */
+    public function testExclusionGuardsAndFallbackResetHoldStrictly(): void
+    {
+        $probe = new ConstructionProbe();
+
+        // Mutant 1 kill (`$normId !== $target && $targetClass !== $target`): plugin registering itself as a bare class string is excluded from its own service scan.
+        $this->writeAcademiasPlugin('$this->container->registerService(self::class, self::class);');
+        self::assertSame(
+            ['routes' => []],
+            $probe->probe($this->root, 'App\\Plugins\\Academias\\Academias'),
+            'plugin class itself must be excluded from bare-service scan',
+        );
+
+        // Mutant 2 kill (`!isset($byController[$normId])`): routed controller registered as bare class string is reported ONLY as a controller failure, never duplicated into service_failures.
+        file_put_contents($this->root . '/src/Plugins/Academias/Controllers/AcademyController.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Academias\Controllers;
+
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Nyholm\Psr7\Response;
+            use Psr\Http\Message\ResponseInterface;
+            use Psr\Http\Message\ServerRequestInterface;
+
+            final class AcademyController
+            {
+                public function __construct(private readonly DIContainerInterface $container) {}
+
+                public function index(ServerRequestInterface $request): ResponseInterface
+                {
+                    return new Response(200);
+                }
+            }
+
+            PHP);
+        file_put_contents($this->pluginFile(), <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Academias;
+
+            use App\Plugins\Academias\Controllers\AcademyController;
+            use Milpa\Attributes\PluginMetadata;
+            use Milpa\Http\HttpMethod;
+            use Milpa\Http\Routing\HandlerReference;
+            use Milpa\Http\Routing\Route;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Milpa\Interfaces\Plugin\PluginInterface;
+            use Milpa\Runtime\Http\RouteProviderInterface;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'Academias', type: 'Web')]
+            final class Academias implements PluginInterface, RouteProviderInterface
+            {
+                public function __construct(private readonly DIContainerInterface $container) {}
+                public function boot(): void
+                {
+                    $this->container->registerService(AcademyController::class, AcademyController::class);
+                }
+                public function install(): void {}
+                public function uninstall(): void {}
+                public function enable(): void {}
+                public function disable(): void {}
+
+                /** @return list<Route> */
+                public function routes(): array
+                {
+                    return [new Route(path: '/academies', methods: HttpMethod::GET, name: 'academies_index', handler: new HandlerReference(AcademyController::class, 'index'))];
+                }
+            }
+
+            PHP);
+        $routedDup = $probe->probe($this->root, 'App\\Plugins\\Academias\\Academias');
+        self::assertFalse($routedDup['built'] ?? null);
+        self::assertCount(1, $routedDup['failures'] ?? []);
+        self::assertArrayNotHasKey('service_failures', $routedDup, 'already-probed routed controller must not also emit service_failures');
+        self::assertArrayNotHasKey('service', $routedDup, 'already-probed routed controller must not set service key');
+
+        // Mutant 3 kill (`\in_array($normId, $repositories, true)`): bare class string under RepositoryInterface::class whose target is in plugin namespace is handled ONLY as shared_repositories, never duplicated into service_failures.
+        $this->writeAcademiasPlugin('$this->container->registerService(\\Milpa\\Data\\RepositoryInterface::class, \\App\\Plugins\\Academias\\Services\\TenantContextResolver::class);');
+        $repoBare = $probe->probe($this->root, 'App\\Plugins\\Academias\\Academias');
+        self::assertFalse($repoBare['built'] ?? null);
+        self::assertSame(['Milpa\\Data\\RepositoryInterface'], $repoBare['shared_repositories'] ?? null);
+        self::assertArrayNotHasKey('service_failures', $repoBare, 'shared repository keys must be excluded from bare-service definitions');
+        self::assertArrayNotHasKey('service', $repoBare);
+
+        // Mutant 4 kill (`$fallback = null` after `$isOperation()`): a valid 0-arg Operation registered as a bare class string whose collaborator resolver exits must return unjudged, NOT a stale service_failures fallback!
+        file_put_contents($this->root . '/src/Plugins/Academias/Operations/PingOp.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Academias\Operations;
+
+            use App\Plugins\Academias\Services\ZeroArgService;
+            use Milpa\Command\Declaration\Operation;
+            use Milpa\Command\Declaration\Reads;
+
+            #[Operation(name: 'academias:ping', description: 'Ping')]
+            #[Reads]
+            final class PingOp
+            {
+                /** @return array{ok: bool} */
+                public function run(ZeroArgService $service): array
+                {
+                    return ['ok' => $service->ok()];
+                }
+            }
+
+            PHP);
+        file_put_contents($this->pluginFile(), <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Academias;
+
+            use App\Plugins\Academias\Operations\PingOp;
+            use Milpa\Attributes\PluginMetadata;
+            use Milpa\Command\CommandProvider;
+            use Milpa\Command\Declaration\DeclaredOperation;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Milpa\Interfaces\Plugin\PluginInterface;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'Academias', type: 'Service')]
+            final class Academias implements PluginInterface, CommandProvider
+            {
+                public function __construct(private readonly DIContainerInterface $container) {}
+                public function boot(): void
+                {
+                    $this->container->registerService(PingOp::class, PingOp::class);
+                }
+                public function install(): void {}
+                public function uninstall(): void {}
+                public function enable(): void {}
+                public function disable(): void {}
+
+                /** @return list<\Milpa\Command\Operation> */
+                public function operations(): array
+                {
+                    return [DeclaredOperation::from(PingOp::class, static function (string $type): object { exit(1); })];
+                }
+            }
+
+            PHP);
+        $staleFallback = $probe->probe($this->root, 'App\\Plugins\\Academias\\Operations\\PingOp');
+        self::assertSame(
+            'the house gave no answer when booted (exit 1)',
+            $staleFallback['unjudged'] ?? null,
+            'pre-$isOperation() fallback must be cleared before collaborator inspection',
+        );
+        self::assertArrayNotHasKey('service_failures', $staleFallback);
     }
 
     /** `ConstructionProbe::serviceRefusal()` formats actionable guidance and never suggests registering shared repositories. */
@@ -653,7 +1050,7 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
         self::assertStringContainsString('refused: «Academias» registered service(s) in the container that cannot be built:', $pluginMsg);
         self::assertStringContainsString('App\\Plugins\\Academias\\Services\\TenantContextResolver', $pluginMsg);
         self::assertStringContainsString('$container (Milpa\\Interfaces\\Di\\DIContainerInterface)', $pluginMsg);
-        self::assertStringContainsString('$container->registerService() accepts an already-built instance OR a lazy factory closure', $pluginMsg);
+        self::assertStringContainsString('$container->registerService() accepts an already-built instance (new TenantContextResolver(...)) OR a lazy factory closure', $pluginMsg);
         self::assertStringContainsString('fn (\\Milpa\\Interfaces\\Di\\DIContainerInterface $c): TenantContextResolver => new TenantContextResolver(...)', $pluginMsg);
 
         $repoMsg = ConstructionProbe::serviceRefusal('Academias', 'TenantData', [[
@@ -667,7 +1064,7 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
         self::assertStringNotContainsString('registerService(\\Milpa\\Data\\AtomicRepository::class', $repoMsg);
     }
 
-    /** A routed plugin whose routed controller builds cleanly STILL fails closed when it registers a broken service. */
+    /** A routed plugin whose routed controller builds cleanly STILL fails closed when it registers a broken bare service. */
     public function testRoutedPluginWithHealthyControllerStillRefusesBrokenRegisteredService(): void
     {
         file_put_contents($this->root . '/src/Plugins/Academias/Controllers/AcademyController.php', <<<'PHP'
@@ -746,6 +1143,11 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
     private function pluginFile(): string
     {
         return $this->root . '/src/Plugins/Academias/Academias.php';
+    }
+
+    private function export(string $value): string
+    {
+        return var_export($value, true);
     }
 
     private function writeAcademiasPlugin(string $boot): void

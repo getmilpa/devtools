@@ -317,7 +317,7 @@ final class ContainerRefusal
         $name = $short !== '' ? $short : 'Service';
         $ctor = $impl !== '' ? $impl : $name;
 
-        return "\$container->registerService() accepts an already-built instance OR a lazy factory closure — not a bare class string when the constructor requires arguments:\n"
+        return "\$container->registerService() accepts an already-built instance (new {$ctor}(...)) OR a lazy factory closure — not a bare class string when the constructor requires arguments or the class cannot be instantiated directly:\n"
             . "  \$this->container->registerService({$name}::class, fn (\\Milpa\\Interfaces\\Di\\DIContainerInterface \$c): {$name} => new {$ctor}(...));\n";
     }
 

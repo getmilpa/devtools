@@ -26,11 +26,15 @@ namespace Milpa\DevTools\Operations;
  * for the class a route names — so this runs that act in a child process ({@see self::SCRIPT}), on the
  * root it is given, and reports what the container said.
  *
- * Only a class some route names is built: the house builds nothing else by name, and a judge that
- * constructs what nothing constructs invents the use. A house that does not boot is left UNJUDGED and
- * says so — the boot witness refuses a broken boot at the promotion (0512/0515); a second judge of the
- * same fact would be a second authority. One reason is not left to it: a declaration no contract can be
- * derived from is known from the class alone, and is said here in the words of `milpa/command`.
+ * Only routed controllers are instantiated via `$container->get()`: the house builds nothing else by
+ * route name, and invoking arbitrary service constructors or lazy factories during a probe would cause
+ * side effects, deadlocks, or false failures when runtime env/network resources are absent. For bare
+ * class-string service registrations on Symfony `ContainerBuilder` (`registerService($id, Service::class)`),
+ * the probe verifies instantiability and zero-argument constructibility via pure `ReflectionClass` with
+ * zero execution (getmilpa/framework#307). A house that does not boot is left UNJUDGED and says so — the
+ * boot witness refuses a broken boot at the promotion (0512/0515); a second judge of the same fact would
+ * be a second authority. One reason is not left to it: a declaration no contract can be derived from is
+ * known from the class alone, and is said here in the words of `milpa/command`.
  */
 final class ConstructionProbe
 {
@@ -59,8 +63,12 @@ final class ConstructionProbe
      * and, when some does, `built` says whether the container gave it back, with `error` and
      * `unresolvable` (parameter → type) when it did not. `built: false` may also be returned with
      * `routes: []` when `shared_repositories` is non-empty (a routeless booted plugin or declared
-     * operation in a house whose container binds `RepositoryInterface` or `AtomicRepository` directly);
-     * `shared_repository_origins` maps each bound interface to its `File.php:line` origin when known.
+     * operation in a house whose container binds `RepositoryInterface` or `AtomicRepository` directly),
+     * or when `service_failures` is non-empty (one or more bare class-string service registrations on
+     * `ContainerBuilder` whose target class is missing, not instantiable, incompatible with the service
+     * id, or has required constructor parameters); `shared_repository_origins` maps each bound interface
+     * to its `File.php:line` origin when known, and `service` names the first failing (or verified bare)
+     * registered service id.
      *
      * `operation` is there when the class is an operation the booted house offers (greenhouse evidence/1154): its
      * name, whether the entry that lists it handed `run()` everything it works through, and — when it did not —

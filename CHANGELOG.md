@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.62.6](https://github.com/getmilpa/devtools/compare/v0.62.5...v0.62.6) (2027-01-02)
+
+
+### Bug Fixes
+
+* **devtools:** refuse shared repository container registrations and align controller guidance ([#287](https://github.com/getmilpa/devtools/issues/287)) ([7496181](https://github.com/getmilpa/devtools/commit/749618144932c1ac80cb6e2e963c7c741776df57))
+
 ## [0.62.5](https://github.com/getmilpa/devtools/compare/v0.62.4...v0.62.5) (2027-01-01)
 
 

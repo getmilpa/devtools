@@ -177,14 +177,15 @@ final class ImplementBehavior
     }
 
     /**
-     * What a red judge is told when it names scaffolds: that they are, and the order that gets past them.
+     * Guidance appended to a red behavioral verdict: scaffold order when unfilled operations block the judge,
+     * or a multi-file hint when the failure may reflect an updated contract or collaborator.
      *
      * @param list<string> $scaffolds
      */
     private static function overScaffolds(string $plugin, string $class, string $judge, array $scaffolds): string
     {
         if ($scaffolds === []) {
-            return '';
+            return "\nIf the contract or a collaborator also changed, update the collaborator or {$judge} in the same trial workspace first, then re-apply this edit.";
         }
         $one = \count($scaffolds) === 1;
 

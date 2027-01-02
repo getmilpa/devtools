@@ -75,6 +75,7 @@ final class ARedJudgeNamesTheScaffoldsItRunsOverTest extends TestCase
         self::assertStringContainsString('its run() answers «not implemented»', $r['error']);
         self::assertStringContainsString("1. implement plugin={$this->plugin} class=GuardarCaja.", $r['error']);
         self::assertStringContainsString("2. Then send this same implement plugin={$this->plugin} class=ListarCajas again.", $r['error']);
+        self::assertStringNotContainsString('If the contract or a collaborator also changed', $r['error']);
         self::assertSame($before, (string) file_get_contents($this->operation('ListarCajas')), 'and the scaffold is back, byte for byte');
     }
 
@@ -111,6 +112,10 @@ final class ARedJudgeNamesTheScaffoldsItRunsOverTest extends TestCase
         self::assertSame([], $r['diagnostic']['scaffolds']);
         self::assertStringNotContainsString('ListarCajasTest names', $r['error']);
         self::assertStringNotContainsString('in this order', $r['error']);
+        self::assertStringContainsString(
+            "\nIf the contract or a collaborator also changed, update the collaborator or ListarCajasTest in the same trial workspace first, then re-apply this edit.",
+            $r['error'],
+        );
         self::assertStringEndsNotWith("\n", $r['error']);
     }
 

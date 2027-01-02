@@ -15,10 +15,13 @@ use Psr\Http\Message\ServerRequestInterface;
  * Content-Security-Policy refuses the inline ones. With milpa/live-web installed, `make` scaffolds a page composed from
  * components instead.
  *
- * To read from a collaborator behind an interface (a repository, a service), first register it under its type in
- * {{plugin}}::boot(), then take it in the constructor — the container fills it:
+ * To read from a collaborator behind an interface (a service, a typed collaborator), first register it under
+ * its type in {{plugin}}::boot(), then take it in the constructor — the container fills it:
  *
  *     $this->container->registerService(SomeInterface::class, $instance);
+ *
+ * Repositories live per-entity under Entity::class . 'Repository', never under RepositoryInterface::class or
+ * AtomicRepository::class (wrap them in a typed collaborator registered via a lazy closure factory).
  */
 final class {{class}}
 {

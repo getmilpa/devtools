@@ -780,4 +780,74 @@ final class ImplementHandsAnOperationWhatItWorksThroughTest extends TestCase
     {
         return (new ImplementHandler(new RootResolver($this->root)))->handle(['plugin' => 'Bodega', 'class' => 'GuardarCaja', 'content' => $content]);
     }
+
+    /**
+     * A direct `RepositoryInterface::class` registration in `boot()` cannot silently satisfy a `BY_CLASS` operation entry,
+     * names the true registration origin (same plugin or cross-plugin), and never instructs injecting collaborators into `__construct()`.
+     */
+    public function testAnOperationCannotSilentlyLandThroughASharedRepositoryContainerRegistration(): void
+    {
+        $pluginFile = $this->root . '/src/Plugins/Bodega/Bodega.php';
+        $source = (string) file_get_contents($pluginFile);
+        file_put_contents($pluginFile, str_replace(
+            "new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Bodega\\Entities\\Caja::class),\n        );",
+            "new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Bodega\\Entities\\Caja::class),\n        );\n        \$this->container->registerService(\\Milpa\\Data\\RepositoryInterface::class, new \\Milpa\\Data\\InMemoryRepository(\\App\\Plugins\\Bodega\\Entities\\Caja::class));",
+            $source,
+        ));
+        $before = (string) file_get_contents($this->operationFile());
+
+        $r = $this->implement($this->saves());
+
+        self::assertFalse($r['ok'], 'an operation must not silently pass via a shared RepositoryInterface container registration');
+        self::assertSame('container', $r['diagnostic']['phase'] ?? null);
+        self::assertSame(['Milpa\\Data\\RepositoryInterface'], $r['diagnostic']['result']['shared_repositories'] ?? null);
+        self::assertMatchesRegularExpression('/^Bodega\.php:\d+$/', (string) ($r['diagnostic']['result']['shared_repository_origins']['Milpa\\Data\\RepositoryInterface'] ?? ''));
+        self::assertStringContainsString('An operation never injects repositories or collaborators into __construct()', (string) $r['error']);
+        self::assertStringContainsString('DeclaredOperation::from(GuardarCaja::class', (string) $r['error']);
+        self::assertStringNotContainsString("into GuardarCaja's constructor", (string) $r['error']);
+        self::assertSame($before, (string) file_get_contents($this->operationFile()));
+
+        // Cross-plugin origin: Catalog registers RepositoryInterface while Bodega is clean -> refusal names Catalog.php:<line>, never Bodega::boot().
+        file_put_contents($pluginFile, $source);
+        mkdir($this->root . '/src/Plugins/Catalog', 0o775, true);
+        file_put_contents($this->root . '/src/Plugins/Catalog/Catalog.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Catalog;
+
+            use App\Plugins\Bodega\Entities\Caja;
+            use Milpa\Attributes\PluginMetadata;
+            use Milpa\Data\InMemoryRepository;
+            use Milpa\Data\RepositoryInterface;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Milpa\Interfaces\Plugin\PluginInterface;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'Catalog', type: 'Service')]
+            final class Catalog implements PluginInterface
+            {
+                public function __construct(private readonly DIContainerInterface $container) {}
+                public function boot(): void
+                {
+                    $this->container->registerService(RepositoryInterface::class, new InMemoryRepository(Caja::class));
+                }
+                public function install(): void {}
+                public function uninstall(): void {}
+                public function enable(): void {}
+                public function disable(): void {}
+            }
+
+            PHP);
+        file_put_contents($this->root . '/config/boot.php', "<?php\n\nreturn ['container' => new \\Milpa\\Container\\DIContainer(), "
+            . "'plugins' => [\\App\\Plugins\\Catalog\\Catalog::class, \\App\\Plugins\\Bodega\\Bodega::class]];\n");
+
+        $cross = $this->implement($this->saves());
+        self::assertFalse($cross['ok']);
+        self::assertMatchesRegularExpression('/^Catalog\.php:\d+$/', (string) ($cross['diagnostic']['result']['shared_repository_origins']['Milpa\\Data\\RepositoryInterface'] ?? ''));
+        self::assertMatchesRegularExpression('/at Catalog\.php:\d+:/', (string) $cross['error']);
+        self::assertStringNotContainsString('Bodega::boot()', (string) $cross['error']);
+        self::assertStringContainsString('An operation never injects repositories or collaborators into __construct()', (string) $cross['error']);
+        self::assertStringNotContainsString("into GuardarCaja's constructor", (string) $cross['error']);
+    }
 }

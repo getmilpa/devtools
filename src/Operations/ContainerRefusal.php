@@ -1,0 +1,245 @@
+<?php
+
+/**
+ * This file is part of Milpa DevTools — the developer toolbox of the Milpa PHP framework.
+ *
+ * (c) Rodrigo Vicente - TeamX Agency — https://teamx.agency <hola@teamx.agency>
+ *
+ * @license Apache-2.0
+ *
+ * @link    https://github.com/getmilpa/devtools
+ */
+
+declare(strict_types=1);
+
+namespace Milpa\DevTools\Operations;
+
+use Milpa\DevTools\Make\ControllerDependencies;
+
+/**
+ * Formats container-construction refusals for routed controllers, plugins, and shared repository bindings.
+ *
+ * @internal
+ */
+final class ContainerRefusal
+{
+    /** Shared invariant explaining why per-entity repositories must never be bound under shared interfaces. */
+    private const SHARED_REPO_WHY = "every entity has its own repository under Entity::class . 'Repository', and binding the shared interface collides across entities (handing one entity's rows to every repository parameter). "
+        . "Do not re-register another plugin's Entity::class . 'Repository' either — that throws ServiceRedefinitionException or is silently ignored when the same concrete repository class is already registered.";
+
+    /** The container contracts a controller should not ask for (greenhouse decisions/0541, point 3). */
+    private const CONTAINERS = ['Milpa\\Interfaces\\Di\\DIContainerInterface', 'Psr\\Container\\ContainerInterface'];
+
+    /**
+     * Format the single-controller container refusal with ordered remediation steps.
+     *
+     * @param list<string>                                 $routes
+     * @param list<array{parameter: string, type: string}> $unresolvable
+     */
+    public static function refusal(string $plugin, string $class, array $routes, string $error, array $unresolvable): string
+    {
+        ['container' => $takesContainer, 'repositories' => $repositories, 'types' => $types, 'params' => $params] = self::partitionUnresolvable($unresolvable);
+
+        $text = "refused: the house cannot build «{$class}» — " . implode(' and ', $routes) . " asks the container for it, and the container said: {$error}."
+            . self::missingText($unresolvable) . "\n" . ControllerDependencies::RULE . "\n"
+            . ($takesContainer ? self::containerWarning($class, ' Then make those parameters buildable as below.') : '')
+            . ($repositories !== [] ? self::repositoryWarning($plugin, $class) : '');
+        if (!$takesContainer && $repositories === [] && $types === []) {
+            return $text . 'The constructor itself failed: fix what it does, or move that work out of the constructor.';
+        }
+        if ($repositories !== [] && $types === []) {
+            return $text . "Make it buildable in this order — each step lands on its own:\n"
+                . "  1. Create your dedicated typed collaborator class (if it does not exist yet).\n"
+                . "  2. Register that typed collaborator in {$plugin}::boot() with the lazy closure factory above.\n"
+                . "  3. Update {$class}::__construct(...) to take that typed collaborator instead of " . implode(' / ', $repositories) . " and run implement {$class} again.";
+        }
+
+        $lines = self::registerLines($types, '       ', 'the');
+        if ($repositories !== []) {
+            return $text . "Make it buildable in this order — each step lands on its own:\n"
+                . "  1. Create your dedicated typed collaborator class for the repository lookup(s) (if it does not exist yet).\n"
+                . "  2. In {$plugin}::boot(), register that typed collaborator with the lazy closure factory above AND register the non-repository interface(s) under their types:\n"
+                . $lines . "\n"
+                . "  3. Update {$class}::__construct(...) to take your typed collaborator instead of " . implode(' / ', $repositories) . ", then implement {$class} again: the container then fills " . implode(', ', $params) . '.';
+        }
+
+        return $text . "Make it buildable in this order — each step lands on its own:\n"
+            . "  1. In {$plugin}::boot(), register what the parameter asks for under its type:\n"
+            . ($lines === '' ? "       \$this->container->registerService(SomeInterface::class, \$instance);\n" : $lines . "\n")
+            . "  2. implement {$class} again: the container then fills " . ($params === [] ? 'those parameters' : implode(', ', $params)) . ".\n"
+            . "(Registering the built controller instead — new {$class}(...) in boot() — only lands once {$class} already has that constructor.)";
+    }
+
+    /**
+     * Format the container refusal for a failed {@see ConstructionProbe::probe()} result.
+     *
+     * @param array{routes?: list<string>, error?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}} $built
+     */
+    public static function refusalFor(string $plugin, string $class, array $built): string
+    {
+        if (($built['shared_repositories'] ?? []) !== []) {
+            return self::sharedRepositoryRefusal(
+                $plugin,
+                $class,
+                $built['routes'] ?? [],
+                $built['shared_repositories'],
+                $built['shared_repository_origins'] ?? [],
+                isset($built['operation']),
+                $built['failures'] ?? [],
+                $built['unresolvable'] ?? [],
+                ($built['controller_takes_repository'] ?? false) === true,
+            );
+        }
+
+        return ($built['failures'] ?? []) !== []
+            ? self::pluginRefusal($plugin, $built['failures'])
+            : self::refusal($plugin, $class, $built['routes'] ?? [], $built['error'] ?? '', $built['unresolvable'] ?? []);
+    }
+
+    /**
+     * Format the refusal when the container registers `RepositoryInterface::class` or `AtomicRepository::class` directly.
+     *
+     * @param list<string>                                                                                                                     $routes
+     * @param list<string>                                                                                                                     $sharedRepositories
+     * @param array<string, string>                                                                                                            $origins
+     * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}> $failures
+     * @param list<array{parameter: string, type: string}>                                                                                     $unresolvable
+     */
+    public static function sharedRepositoryRefusal(
+        string $plugin,
+        string $class,
+        array $routes,
+        array $sharedRepositories,
+        array $origins = [],
+        bool $isOperation = false,
+        array $failures = [],
+        array $unresolvable = [],
+        bool $targetTakesRepository = false,
+    ): string {
+        $normalized = array_map(static fn (string $type): string => ltrim($type, '\\'), $sharedRepositories);
+        $scope = $routes === [] ? "«{$class}»" : "«{$class}» (" . implode(' and ', $routes) . ')';
+        $where = $origins === []
+            ? 'from the plugin or config/boot.php that registered it'
+            : 'at ' . implode(', ', array_values(array_unique($origins)));
+        $registeredLine = $origins === [] ? '' : 'Registered at: ' . implode(', ', array_map(static fn (string $type, string $at): string => ltrim($type, '\\') . " ({$at})", array_keys($origins), $origins)) . ".\n";
+        $why = "Remove the direct Milpa\\Data\\RepositoryInterface / Milpa\\Data\\AtomicRepository registration {$where}: " . self::SHARED_REPO_WHY . "\n";
+        $subject = ($targetTakesRepository && $class !== $plugin) ? $class : 'MyController';
+        $guidance = $isOperation
+            ? "An operation never injects repositories or collaborators into __construct() (which carries only scalar, array, or enum input fields): its run() receives per-entity repositories through the entry in operations(), for example:\n"
+                . "       DeclaredOperation::from({$class}::class, fn (string \$type): object => (\$type === \\Milpa\\Data\\RepositoryInterface::class || \$type === 'Milpa\\\\Data\\\\AtomicRepository') ? \$this->container->get(Entity::class . 'Repository') : \$this->container->get(\$type))\n"
+                . "(or fn (string \$type, string \$name): object matching by parameter name for multiple entities). If removing the shared binding breaks an existing routed controller on disk, replace it in that same edit with an explicit lazy factory for that controller; then re-run implement {$class}."
+            : "To escape an existing shared registration without a deadlock, replace it in ONE edit of that offending plugin's boot() (or config/boot.php) with explicit lazy factory registration(s) for any routed controller currently taking RepositoryInterface/AtomicRepository:\n"
+                . "       \$this->container->registerService({$subject}::class, fn (): {$subject} => new {$subject}(\$this->container->get(EntityA::class . 'Repository'), \$this->container->get(EntityB::class . 'Repository')));\n"
+                . "That explicit lazy controller factory is already a valid final wiring — once that edit lands, you can freely edit the controller body (for a single-entity CRUD controller, `make crud` registers the built controller directly in boot()).\n"
+                . "If you later want to refactor {$subject} to inject a dedicated typed collaborator class (such as PanelData) instead of keeping the explicit controller factory, do so in four steps so every edit lands:\n"
+                . "  1. Create the typed collaborator class file (for example PanelData).\n"
+                . "  2. In one plugin edit, register that collaborator in boot() with a lazy closure factory reading \$this->container->get(Entity::class . 'Repository') and temporarily remove {$subject}'s explicit factory and its route.\n"
+                . "  3. Update {$subject}::__construct(...) to accept that typed collaborator.\n"
+                . "  4. Restore {$subject}'s route in the plugin.";
+
+        return "refused: {$scope} cannot land while the container registers " . implode(', ', $normalized) . " directly as a shared service.\n"
+            . $registeredLine . $why . $guidance . self::extraFailuresText($class, $failures, $unresolvable);
+    }
+
+    /**
+     * Format the refusal when editing a plugin leaves one or more of its routed controllers unbuildable.
+     *
+     * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}> $failures
+     */
+    public static function pluginRefusal(string $plugin, array $failures): string
+    {
+        $items = $allUnresolvable = [];
+        foreach ($failures as $failure) {
+            $items[] = '  - ' . $failure['controller'] . ' (' . implode(' and ', $failure['routes']) . '): ' . $failure['error'] . '.' . self::missingText($failure['unresolvable']);
+            array_push($allUnresolvable, ...$failure['unresolvable']);
+        }
+        ['container' => $takesContainer, 'repositories' => $repositories, 'types' => $types] = self::partitionUnresolvable($allUnresolvable);
+
+        $text = "refused: «{$plugin}» broke construction of its routed controller(s) through the container:\n"
+            . implode("\n", $items) . "\n" . ControllerDependencies::RULE . "\n"
+            . ($takesContainer ? self::containerWarning('the controller') : '')
+            . ($repositories !== [] ? self::repositoryWarning($plugin, 'the controller') : '');
+        if ($types === []) {
+            return $text . "Fix the container registrations in {$plugin}::boot() or the failing controller constructor so every routed controller builds through the container.";
+        }
+
+        return $text . "Fix the container registrations in {$plugin}::boot() so every routed controller builds:\n"
+            . self::registerLines($types, '  ', 'compatible');
+    }
+
+    /**
+     * Classify unresolvable constructor parameters into container contracts, repository contracts, and deduplicated custom types.
+     *
+     * @param list<array{parameter: string, type: string}> $unresolvable
+     *
+     * @return array{container: bool, repositories: list<string>, types: list<string>, params: list<string>}
+     */
+    private static function partitionUnresolvable(array $unresolvable): array
+    {
+        $container = false;
+        $repositories = $types = $params = [];
+        foreach ($unresolvable as $entry) {
+            $normalized = ltrim($entry['type'], '\\');
+            if (\in_array($normalized, self::CONTAINERS, true)) {
+                $container = true;
+            } elseif (\in_array($normalized, ConstructionProbe::REPOSITORIES, true)) {
+                $repositories[$normalized] = $normalized;
+            } else {
+                $types[$normalized] = $normalized;
+                $params[] = $entry['parameter'];
+            }
+        }
+
+        return ['container' => $container, 'repositories' => array_values($repositories), 'types' => array_values($types), 'params' => $params];
+    }
+
+    /** Actionable guidance explaining why shared repository interfaces are never registered in `boot()` and how to wire typed collaborators. */
+    private static function repositoryWarning(string $plugin, string $subject): string
+    {
+        return "Do not register Milpa\\Data\\RepositoryInterface::class or Milpa\\Data\\AtomicRepository::class in {$plugin}::boot(): "
+            . self::SHARED_REPO_WHY . "\n"
+            . "Instead, create a dedicated typed collaborator/service class first (for example a per-entity store or a service such as PanelData), register it in {$plugin}::boot() with a lazy closure factory reading \$this->container->get(Entity::class . 'Repository') (so cross-plugin boot order never collides and the service lands cleanly before implement on {$subject}):\n"
+            . "       \$this->container->registerService(PanelData::class, fn (): PanelData => new PanelData(\$this->container->get(Entity::class . 'Repository')));\n"
+            . "Then inject that typed collaborator class into {$subject}'s constructor (for a single-entity CRUD controller, `make crud` registers the built controller directly in boot()).\n";
+    }
+
+    /**
+     * Surfaces any additional controller construction failures observed alongside a shared repository registration.
+     *
+     * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}> $failures
+     * @param list<array{parameter: string, type: string}>                                                                                     $unresolvable
+     */
+    private static function extraFailuresText(string $class, array $failures, array $unresolvable): string
+    {
+        if ($failures !== []) {
+            $lines = array_map(static fn (array $f): string => '  - ' . $f['controller'] . ' (' . implode(' and ', $f['routes']) . '): ' . $f['error'] . '.' . self::missingText($f['unresolvable']), $failures);
+
+            return "\nAdditional controller construction failure(s) observed:\n" . implode("\n", $lines);
+        }
+
+        return $unresolvable === [] ? '' : "\nAdditional unresolvable dependency on «{$class}»:" . self::missingText($unresolvable);
+    }
+
+    /** @param list<string> $types */
+    private static function registerLines(array $types, string $indent, string $label): string
+    {
+        return implode("\n", array_map(static fn (string $type): string => "{$indent}\$this->container->registerService(\\{$type}::class, /* {$label} " . self::shortName($type) . ' instance */);', $types));
+    }
+
+    /** @param list<array{parameter: string, type: string}> $unresolvable */
+    private static function missingText(array $unresolvable): string
+    {
+        return $unresolvable === [] ? '' : ' It could not fill ' . implode(', ', array_map(static fn (array $u): string => $u['parameter'] . ' (' . ltrim($u['type'], '\\') . ')', $unresolvable)) . '.';
+    }
+
+    private static function containerWarning(string $subject, string $tail = ''): string
+    {
+        return "Do not take the container: take what {$subject} would pull from it as constructor parameters, not the container — a controller that pulls its collaborators from the container fails at request time, where no trial sees it.{$tail}\n";
+    }
+
+    /** Returns the unqualified class or interface name from a FQCN. */
+    private static function shortName(string $fqcn): string
+    {
+        return substr((string) strrchr('\\' . $fqcn, '\\'), 1);
+    }
+}

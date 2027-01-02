@@ -27,8 +27,14 @@ declare(strict_types=1);
 $root = rtrim((string) ($argv[1] ?? ''), '/');
 $class = (string) ($argv[2] ?? '');
 
+// Reserve emergency headroom so even an OOM fatal during controller construction can emit the fallback JSON.
+$oomReserve = str_repeat(' ', 65536);
+/** @var (\Closure(): array<string, mixed>)|null $fallback */
+$fallback = null;
+
 /** @param array<string, mixed> $answer */
-$say = static function (array $answer): never {
+$say = static function (array $answer) use (&$fallback): never {
+    $fallback = null;
     while (ob_get_level() > 0) {
         ob_end_clean();
     }
@@ -49,7 +55,13 @@ $failed = static function () use ($say, &$phase): never {
     };
     $say(['booted' => false, 'reason' => $reason]);
 };
-register_shutdown_function(static function () use ($failed): void {
+register_shutdown_function(static function () use ($say, $failed, &$fallback, &$oomReserve): void {
+    if ($fallback !== null) {
+        $oomReserve = '';
+        $emit = $fallback;
+        $fallback = null;
+        $say($emit());
+    }
     $error = error_get_last();
     if ($error !== null && \in_array($error['type'], [\E_ERROR, \E_PARSE, \E_CORE_ERROR, \E_COMPILE_ERROR, \E_USER_ERROR], true)) {
         $failed();
@@ -247,6 +259,84 @@ foreach ($kernel->router()->routes() as $route) {
 }
 
 $container = $kernel->container();
+// A repository belongs to one entity under Entity::class . 'Repository', never to the shared interface.
+// Record matched keys here and probe registration origins only right before exit so container inspection
+// never mutates state observed by controller construction.
+$sharedRepositoryKeys = [];
+foreach (['Milpa\\Data\\RepositoryInterface', 'Milpa\\Data\\AtomicRepository'] as $repoInterface) {
+    foreach ([$repoInterface, '\\' . $repoInterface] as $candidateKey) {
+        try {
+            if ($container->has($candidateKey)) {
+                $sharedRepositoryKeys[$repoInterface][] = $candidateKey;
+            }
+        } catch (\Throwable) {
+            // Container inspection errors surface through controller construction below.
+        }
+    }
+}
+$sharedRepositories = array_keys($sharedRepositoryKeys);
+/** @return array<string, string> */
+$sharedRepositoryOrigins = static function () use ($container, $sharedRepositoryKeys): array {
+    $origins = [];
+    foreach ($sharedRepositoryKeys as $repoInterface => $keys) {
+        foreach ($keys as $key) {
+            try {
+                // Only called immediately before process exit; an anonymous sentinel guarantees a redefinition mismatch.
+                $container->registerService($key, new class {});
+            } catch (\Milpa\Exceptions\ServiceRedefinitionException $e) {
+                if (preg_match('/^The service "[^"]+" is already registered with .+? \(from ([^)]+)\), and /', $e->getMessage(), $match) === 1
+                    && $match[1] !== '' && $match[1] !== '?') {
+                    $origins[$repoInterface] = basename($match[1]);
+                    break;
+                }
+            } catch (\Throwable) {
+                // Custom container implementation without ServiceRedefinitionException origin metadata.
+            }
+        }
+    }
+
+    return $origins;
+};
+/**
+ * @param list<string>                                                                                                                     $targetRoutes
+ * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}> $extraFailures
+ * @param list<array{parameter: string, type: string}>                                                                                     $extraUnresolvable
+ *
+ * @return array<string, mixed>
+ */
+$sharedRepositoryFailure = static function (array $targetRoutes, array $extraFailures = [], array $extraUnresolvable = [], bool $takesRepository = false) use ($asked, $sharedRepositories, $sharedRepositoryOrigins): array {
+    $origins = $sharedRepositoryOrigins();
+
+    return [
+        'booted' => true,
+        'routes' => $targetRoutes,
+        'built' => false,
+        'error' => 'shared repository interface registered in container',
+        'unresolvable' => $extraUnresolvable,
+        'shared_repositories' => $sharedRepositories,
+    ]
+        + ($origins !== [] ? ['shared_repository_origins' => $origins] : [])
+        + ($takesRepository ? ['controller_takes_repository' => true] : [])
+        + ($extraFailures !== [] ? ['controller' => $extraFailures[0]['controller'], 'failures' => $extraFailures] : [])
+        + $asked;
+};
+$controllerTakesRepository = static function (string $target): bool {
+    try {
+        $constructor = class_exists($target) ? (new \ReflectionClass($target))->getConstructor() : null;
+    } catch (\Throwable) {
+        return false;
+    }
+    foreach ($constructor?->getParameters() ?? [] as $parameter) {
+        $type = $parameter->getType();
+        if ($type instanceof \ReflectionNamedType
+            && \in_array(ltrim($type->getName(), '\\'), ['Milpa\\Data\\RepositoryInterface', 'Milpa\\Data\\AtomicRepository'], true)) {
+            return true;
+        }
+    }
+
+    return false;
+};
+
 // What the container could not fill, named from the constructor: a parameter whose class-typed hint
 // nothing registered, registered incompatibly, or failed to build, with no default and no null fallback.
 $unresolvableFor = static function (string $target) use ($container): array {
@@ -320,8 +410,8 @@ $bootedPluginControllers = static function (string $target) use ($kernel): ?arra
 
     return $booted ? $registered : null;
 };
-/** @return array<string, list<string>> */
-$pluginRoutesByController = static function (string $target) use ($kernel, $formatRoute, $bootedPluginControllers): array {
+/** @return array<string, list<string>>|null null when $target is not an actually-booted plugin */
+$pluginRoutesByController = static function (string $target) use ($kernel, $formatRoute, $bootedPluginControllers): ?array {
     try {
         $isPlugin = $target !== ''
             && class_exists($target)
@@ -334,11 +424,11 @@ $pluginRoutesByController = static function (string $target) use ($kernel, $form
         $isPlugin = false;
     }
     if (!$isPlugin) {
-        return [];
+        return null;
     }
     $registered = $bootedPluginControllers($target);
     if ($registered === null) {
-        return [];
+        return null;
     }
     $slash = strrpos($target, '\\');
     $prefix = $slash === false ? '' : substr($target, 0, $slash + 1);
@@ -356,19 +446,29 @@ $pluginRoutesByController = static function (string $target) use ($kernel, $form
     return $byController;
 };
 /** @return array<string, mixed> */
-$probePlugin = static function (string $target) use ($asked, $tryBuild, $pluginRoutesByController): array {
+$probePlugin = static function (string $target) use ($asked, $operation, $sharedRepositories, $sharedRepositoryFailure, $tryBuild, $pluginRoutesByController, &$fallback): array {
     $byController = $pluginRoutesByController($target);
+    if ($byController === null) {
+        return $operation !== null && $sharedRepositories !== []
+            ? $sharedRepositoryFailure([])
+            : ['booted' => true, 'routes' => []] + $asked;
+    }
+    $allRoutes = $byController === [] ? [] : array_merge(...array_values($byController));
     if ($byController === []) {
-        return ['booted' => true, 'routes' => []] + $asked;
+        return $sharedRepositories !== []
+            ? $sharedRepositoryFailure([])
+            : ['booted' => true, 'routes' => []] + $asked;
     }
 
-    $allRoutes = [];
+    if ($sharedRepositories !== []) {
+        // Arm shutdown fallback so a fatal link/exit/OOM error in any controller cannot open the shared-repository guard.
+        $fallback = static fn (): array => $sharedRepositoryFailure($allRoutes);
+    }
     $failedRoutes = [];
     $failedUnresolvable = [];
     $seenUnresolvable = [];
     $failures = [];
     foreach ($byController as $controller => $controllerRoutes) {
-        array_push($allRoutes, ...$controllerRoutes);
         $attempt = $tryBuild($controller);
         if ($attempt['ok']) {
             continue;
@@ -387,6 +487,10 @@ $probePlugin = static function (string $target) use ($asked, $tryBuild, $pluginR
             'error' => 'controller construction failed',
             'unresolvable' => $attempt['unresolvable'],
         ];
+    }
+    $fallback = null;
+    if ($sharedRepositories !== []) {
+        return $sharedRepositoryFailure($allRoutes, $failures, $failedUnresolvable);
     }
     if ($failures === []) {
         return ['booted' => true, 'routes' => $allRoutes, 'built' => true] + $asked;
@@ -407,7 +511,15 @@ if ($routes === []) {
     $say($probePlugin($normalizedClass));
 }
 
+if ($sharedRepositories !== []) {
+    // Arm shutdown fallback before invoking the controller constructor or autoloading its class.
+    $fallback = static fn (): array => $sharedRepositoryFailure($routes);
+}
 $attempt = $tryBuild($normalizedClass);
+$fallback = null;
+if ($sharedRepositories !== []) {
+    $say($sharedRepositoryFailure($routes, [], $attempt['ok'] ? [] : $attempt['unresolvable'], $controllerTakesRepository($normalizedClass)));
+}
 if ($attempt['ok']) {
     $say(['booted' => true, 'routes' => $routes, 'built' => true] + $asked);
 }

@@ -239,7 +239,7 @@ final readonly class ImplementLandingGate
         ];
     }
 
-    /** @param array{routes?: list<string>, error?: string, unresolvable?: list<array{parameter: string, type: string}>, controller?: string, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>} $built
+    /** @param array{routes?: list<string>, error?: string, unresolvable?: list<array{parameter: string, type: string}>, controller?: string, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}} $built
      * @return array<string,mixed>
      */
     private function containerFailure(array $built): array
@@ -247,7 +247,7 @@ final readonly class ImplementLandingGate
         return [
             'phase' => 'container',
             'error' => ConstructionProbe::refusalFor($this->target->plugin, $this->target->class, $built),
-            'result' => array_intersect_key($built, ['routes' => true, 'error' => true, 'unresolvable' => true, 'controller' => true, 'failures' => true]),
+            'result' => array_intersect_key($built, ['routes' => true, 'error' => true, 'unresolvable' => true, 'controller' => true, 'failures' => true, 'shared_repositories' => true, 'shared_repository_origins' => true]),
         ];
     }
 

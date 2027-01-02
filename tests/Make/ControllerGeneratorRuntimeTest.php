@@ -143,13 +143,29 @@ final class ControllerGeneratorRuntimeTest extends TestCase
             $this->assertStringContainsString('$this->container->registerService(SomeInterface::class, $instance)', $guidance, $arm);
             $this->assertStringContainsString("then implement {$class}", $guidance, $arm);
             $this->assertStringContainsString('not the container', $guidance, $arm);
+            $this->assertStringNotContainsString('(a repository, a service)', $guidance, $arm);
+            $this->assertStringContainsString("Entity::class . 'Repository'", $guidance, $arm);
+            $this->assertStringContainsString('RepositoryInterface::class', $guidance, $arm);
+            $this->assertStringContainsString('AtomicRepository::class', $guidance, $arm);
         }
         $this->assertStringContainsString('`plugins.register` with name=Blog', (string) $fresh->guidance, 'the rule replaced the registration step');
 
         $code = $this->fileNamed($fresh->files, 'BlogController.php')->contents;
         $this->assertStringContainsString('Blog::boot()', $code);
         $this->assertStringContainsString('registerService(SomeInterface::class, $instance)', $code);
+        $this->assertStringNotContainsString('(a repository, a service)', $code);
+        $this->assertStringContainsString("Entity::class . 'Repository'", $code);
+        $this->assertStringContainsString('RepositoryInterface::class', $code);
         $this->assertPhpLints($code);
+
+        // Verify both page controller runtime stubs also never advise registering repositories under their interface type.
+        foreach (['page-controller-plain.runtime.php.stub', 'page-controller.runtime.php.stub'] as $stubName) {
+            $stub = (string) file_get_contents(\dirname(__DIR__, 2) . '/src/Make/stubs/' . $stubName);
+            $this->assertStringNotContainsString('(a repository, a service)', $stub, $stubName);
+            $this->assertStringContainsString("Entity::class . 'Repository'", $stub, $stubName);
+            $this->assertStringContainsString('RepositoryInterface::class', $stub, $stubName);
+            $this->assertStringContainsString('AtomicRepository::class', $stub, $stubName);
+        }
     }
 
     /**

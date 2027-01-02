@@ -32,8 +32,7 @@ final readonly class ImplementStaging
     public static function named(string $tree, string $name): \Generator
     {
         if (is_dir($tree) && realpath($tree) === $tree) {
-            $entries = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($tree, \FilesystemIterator::SKIP_DOTS));
-            foreach ($entries as $entry) {
+            foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($tree, \FilesystemIterator::SKIP_DOTS)) as $entry) {
                 if ($entry instanceof \SplFileInfo && $entry->getFilename() === $name . '.php') {
                     $path = $entry->getPathname();
                     yield $path => str_replace('/', '\\', substr($path, strlen($tree) + 1, -4));
@@ -50,17 +49,14 @@ final readonly class ImplementStaging
     {
         $resolved = ImplementHandler::resolveScaffold($root, $plugin, $class);
         if ($resolved['ambiguous'] !== []) {
-            return ['ok' => false, 'error' => "class «{$class}» is ambiguous in plugin «{$plugin}» — pass a qualified name to pick one: "
-                . implode(', ', $resolved['ambiguous'])];
+            return ['ok' => false, 'error' => "class «{$class}» is ambiguous in plugin «{$plugin}» — pass a qualified name to pick one: " . implode(', ', $resolved['ambiguous'])];
         }
-        $file = $resolved['file'];
-        if ($file === null) {
-            return ['ok' => false, 'error' => in_array($mode, ['append', 'amend', 'reset', 'finish'], true)
+        return $resolved['file'] !== null
+            ? self::forFile($root, $resolved['file'], $plugin)
+            : ['ok' => false, 'error' => in_array($mode, ['append', 'amend', 'reset', 'finish'], true)
                 ? "nothing to {$mode}: no scaffold declares class «{$class}» in plugin «{$plugin}» — "
                     . 'scaffold it with `make`, then land the first section with mode=start'
                 : ImplementHandler::unscaffolded($plugin, $class, $mode === 'edit' ? 'editing' : 'filling')];
-        }
-        return self::forFile($root, $file, $plugin);
     }
 
     /** Verify the component boundary for both discovery and direct staging amendments.
@@ -72,12 +68,11 @@ final readonly class ImplementStaging
         clearstatcache(true);
         $relative = substr($file, strlen($root) + 1);
         $canonical = $root === '' || str_contains($root, "\0") ? false : realpath($root);
-        if ($canonical === false || !str_starts_with($file, $root . '/') || str_contains($file, "\0")
+        return $canonical === false || !str_starts_with($file, $root . '/') || str_contains($file, "\0")
             || !preg_match('~^(?:src|tests)/Plugins/([A-Za-z_][A-Za-z0-9_]*)/(?:[^/\\\\]+/)*[^/\\\\]+\.php$~D', $relative, $match)
-            || !self::selected($plugin, $match[1]) || realpath($file) !== $canonical . '/' . $relative) {
-            return ['ok' => false, 'error' => 'a scaffold inside its own plugin tree without symlink redirection is required'];
-        }
-        return new self($canonical, $match[1], $canonical . '/' . $relative);
+            || !self::selected($plugin, $match[1]) || realpath($file) !== $canonical . '/' . $relative
+            ? ['ok' => false, 'error' => 'a scaffold inside its own plugin tree without symlink redirection is required']
+            : new self($canonical, $match[1], $canonical . '/' . $relative);
     }
 
     /** The direct amendment API permits an omitted plugin. An explicit selector must match. */
@@ -97,10 +92,9 @@ final readonly class ImplementStaging
             'append' => $step->stagedBytes() . $content,
             default => $content,
         };
-        if (!$step->stage($bytes)) {
-            return ['ok' => false, 'error' => "could not {$mode} staging beside {$this->relative}"];
-        }
-        return $this->partial($mode, $bytes);
+        return $step->stage($bytes)
+            ? $this->partial($mode, $bytes)
+            : ['ok' => false, 'error' => "could not {$mode} staging beside {$this->relative}"];
     }
 
     /** Report local evidence only. The host owns the trial state (0661).
@@ -109,13 +103,8 @@ final readonly class ImplementStaging
     public function partial(string $phase, string $bytes): array
     {
         return [
-            'ok' => true,
-            'file' => $this->relative,
-            'staging' => $this->relative . ImplementHandler::STAGING_SUFFIX,
-            'sha256' => hash('sha256', $bytes),
-            'staged' => true,
-            'verified' => false,
-            'phase' => $phase,
+            'ok' => true, 'file' => $this->relative, 'staging' => $this->relative . ImplementHandler::STAGING_SUFFIX,
+            'sha256' => hash('sha256', $bytes), 'staged' => true, 'verified' => false, 'phase' => $phase,
             'max_inline_bytes' => ImplementHandler::MAX_INLINE_BYTES,
             'partial' => 'Draft only, nothing verified. Live PHP is unchanged. Only finish judges the assembled file.',
         ];

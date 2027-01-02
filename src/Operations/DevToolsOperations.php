@@ -78,11 +78,7 @@ final class DevToolsOperations implements CommandProvider
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
-                        'target' => [
-                            'type' => 'string',
-                            'description' => 'Local plugin directory, or the path to a milpa.json manifest',
-                            'x-milpa-source' => ['tool' => 'artifact:list', 'key' => 'plugin'],
-                        ],
+                        'target' => self::pluginSelector('Local plugin directory, or the path to a milpa.json manifest'),
                         'openapi' => [
                             'type' => 'string',
                             'description' => 'Optional OpenAPI 3.0.x or 3.1.x JSON path inside the app root to verify every declared HTTP route is mounted in the house router',
@@ -124,11 +120,7 @@ final class DevToolsOperations implements CommandProvider
                             'enum' => ['plugin', 'page', 'controller', 'entity', 'crud', 'schema-crud', 'resource', 'service', 'operation', 'tool', 'migration', 'job', 'form', 'test'],
                             'description' => 'Which artifact. With «plugin», the next two names are the same',
                         ],
-                        'plugin' => [
-                            'type' => 'string',
-                            'description' => 'Target plugin directory: one identifier ' . MakeHandler::IDENTIFIER . ', no paths. Use an existing directory when adding artifacts. When scaffolding a NEW plugin, use exactly the name the task gives it: no suffix is added. Write scopes are granted per this name (plugins.<plugin>:write).',
-                            'x-milpa-source' => ['tool' => 'artifact:list', 'key' => 'plugin'],
-                        ],
+                        'plugin' => self::pluginSelector('Target plugin directory: one identifier ' . MakeHandler::IDENTIFIER . ', no paths. Use an existing directory when adding artifacts. When scaffolding a NEW plugin, use exactly the name the task gives it: no suffix is added. Write scopes are granted per this name (plugins.<plugin>:write).'),
                         'name' => ['type' => 'string', 'description' => 'The class to create. For what=plugin, the same name as plugin. For what=page, the screen: lowercase letters and digits, starting with a letter'],
                         'fields' => ['type' => 'string', 'description' => 'Comma-separated `name:type` fields, named in English; put `?` before the name or before the type for nullable. E.g. «<name>:string, ?<name>:date, <name>:bool, <name>:?datetime». Scalar types: string, text, int, bigint, bool, float, decimal, date, datetime, timestamp, uuid, json. «enum:<Class>(case1,case2,…)» GENERATES the enum with those cases (e.g. «<name>:enum:<Class>(<case>,<case>,…)») — always declare the cases so no enum is left dangling. That is for entity, crud, resource and form: an operation takes scalars, so there it is «<name>:string», checked in run(). «belongsTo:<Entity>» creates a relation only for entity with --flavor=legacy; runtime resource degrades it to <entity>_id:int and names it in the postconditions; runtime entity and crud must receive the scalar id directly (e.g. «<entity>_id:int»). Scalar modifiers: length («<name>:string:120») or decimal precision («<name>:decimal:10,2»). There is NO «default» and NO «:nullable» — nullability is the `?`'],
                         'route' => ['type' => 'string', 'description' => 'Base route, for page, controller, crud, schema-crud and form: a literal path such as /<path>, no parameters. Refused where a screen is already mounted'],
@@ -277,11 +269,7 @@ final class DevToolsOperations implements CommandProvider
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
-                        'plugin' => [
-                            'type' => 'string',
-                            'description' => 'The plugin directory that owns the class',
-                            'x-milpa-source' => ['tool' => 'artifact:list', 'key' => 'plugin'],
-                        ],
+                        'plugin' => self::pluginSelector('The plugin directory that owns the class'),
                         'class' => ['type' => 'string', 'description' => 'The class to fill — bare identifier, or namespace-qualified with backslashes when two files in the plugin share a short name'],
                         'content' => [
                             'type' => 'string',
@@ -393,11 +381,7 @@ final class DevToolsOperations implements CommandProvider
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
-                        'plugin' => [
-                            'type' => 'string',
-                            'description' => 'The plugin directory that owns the class',
-                            'x-milpa-source' => ['tool' => 'artifact:list', 'key' => 'plugin'],
-                        ],
+                        'plugin' => self::pluginSelector('The plugin directory that owns the class'),
                         'class' => ['type' => 'string', 'description' => 'The class to edit — bare identifier, or namespace-qualified with backslashes when two files in the plugin share a short name'],
                         'edits' => [
                             'type' => 'array',
@@ -494,11 +478,7 @@ final class DevToolsOperations implements CommandProvider
                     'type' => 'object',
                     'properties' => [
                         'name' => ['type' => 'string', 'description' => 'The class or enum to inspect: a bare name (e.g. «<Name>») searches the app plugins; a FQCN with backslashes (e.g. «Milpa\\Data\\RepositoryInterface») resolves through the app autoloader and reaches installed vendor code'],
-                        'plugin' => [
-                            'type' => 'string',
-                            'description' => 'Optional plugin directory to search; omit it to search all plugins',
-                            'x-milpa-source' => ['tool' => 'artifact:list', 'key' => 'plugin'],
-                        ],
+                        'plugin' => self::pluginSelector('Optional plugin directory to search; omit it to search all plugins'),
                         'member' => ['type' => 'string', 'description' => 'Narrow the answer: «constructor», «methods», or one method name — a small answer instead of the whole contract'],
                     ],
                     'required' => ['name'],
@@ -514,11 +494,7 @@ final class DevToolsOperations implements CommandProvider
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
-                        'plugin' => [
-                            'type' => 'string',
-                            'description' => 'Optional plugin directory; omit it to list every plugin',
-                            'x-milpa-source' => ['tool' => 'artifact:list', 'key' => 'plugin'],
-                        ],
+                        'plugin' => self::pluginSelector('Optional plugin directory; omit it to list every plugin'),
                     ],
                     'required' => [],
                 ],
@@ -558,11 +534,7 @@ final class DevToolsOperations implements CommandProvider
                     'type' => 'object',
                     'properties' => [
                         'artifact' => ['type' => 'string', 'description' => 'Artifact whose conventional <Artifact>Test class should be listed'],
-                        'plugin' => [
-                            'type' => 'string',
-                            'description' => 'Plugin directory whose tests should be listed',
-                            'x-milpa-source' => ['tool' => 'artifact:list', 'key' => 'plugin'],
-                        ],
+                        'plugin' => self::pluginSelector('Plugin directory whose tests should be listed'),
                         'criterion' => ['type' => 'string', 'description' => 'Text found in a test method, criterion summary, or assertion name'],
                     ],
                     'required' => [],
@@ -579,11 +551,7 @@ final class DevToolsOperations implements CommandProvider
                     'type' => 'object',
                     'properties' => [
                         'name' => ['type' => 'string', 'description' => 'Test class name or fully qualified class name'],
-                        'plugin' => [
-                            'type' => 'string',
-                            'description' => 'Optional plugin directory used to disambiguate the test class',
-                            'x-milpa-source' => ['tool' => 'artifact:list', 'key' => 'plugin'],
-                        ],
+                        'plugin' => self::pluginSelector('Optional plugin directory used to disambiguate the test class'),
                     ],
                     'required' => ['name'],
                 ],
@@ -781,13 +749,17 @@ final class DevToolsOperations implements CommandProvider
      * returned as it was declared and the session's floor keeps asking — the fail-closed answer an older house
      * wants anyway.
      */
+    /** @return array{type: 'string', description: string, 'x-milpa-source': array{tool: 'artifact:list', key: 'plugin'}} */
+    private static function pluginSelector(string $description): array
+    {
+        return ['type' => 'string', 'description' => $description, 'x-milpa-source' => ['tool' => 'artifact:list', 'key' => 'plugin']];
+    }
+
     private static function amendingItsNamedTarget(Operation $operation): Operation
     {
-        if (!self::contractCarries('amendsNamedTarget')) {
-            return $operation;
-        }
-
-        return new Operation(...array_replace(get_object_vars($operation), ['amendsNamedTarget' => true]));
+        return self::contractCarries('amendsNamedTarget')
+            ? new Operation(...array_replace(get_object_vars($operation), ['amendsNamedTarget' => true]))
+            : $operation;
     }
 
     /**

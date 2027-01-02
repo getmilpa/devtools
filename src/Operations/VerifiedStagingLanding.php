@@ -71,17 +71,16 @@ final class VerifiedStagingLanding
         if ($supplied && ($this->mode !== null || $this->staging === null)) {
             return ['ok' => false, 'error' => 'replace_staging_sha256 requires inline implement and existing staging'];
         }
-        if ($this->staging === null && in_array($this->mode, ['append', 'amend', 'finish'], true)) {
-            return ['ok' => false, 'error' => "nothing to {$this->mode}: no staged work; open it with mode=start first"];
+        if ($this->staging === null) {
+            return in_array($this->mode, ['append', 'amend', 'finish'], true) ? ['ok' => false, 'error' => "nothing to {$this->mode}: no staged work; open it with mode=start first"] : null;
         }
-        if ($this->mode !== null || $this->staging === null) {
+        if ($this->mode !== null) {
             return null;
         }
         $sha = $this->staging->sha256();
-        $allowed = $supplied ? $input['replace_staging_sha256'] === $sha : getenv('MILPA_TRIAL') === '1';
         $path = $this->target->relative . ImplementHandler::STAGING_SUFFIX;
-        return $allowed ? null : ['ok' => false, 'error' => "review {$path} before replacing it; supply replace_staging_sha256={$sha}",
-            'staging' => $path, 'sha256' => $sha];
+        return ($supplied ? $input['replace_staging_sha256'] === $sha : getenv('MILPA_TRIAL') === '1') ? null
+            : ['ok' => false, 'error' => "review {$path} before replacing it; supply replace_staging_sha256={$sha}", 'staging' => $path, 'sha256' => $sha];
     }
 
     /** The outer lock is already held. Recheck the snapshot after acquiring the staging inode. */
@@ -100,39 +99,32 @@ final class VerifiedStagingLanding
     public function stage(string $bytes): bool
     {
         $mode = $this->mode === 'reset' ? $this->live->mode : ($this->staging->mode ?? $this->live->mode);
-        $file = LandingFile::replace($this->target->part, $bytes, $mode, $this->current(...));
-        return $file !== null && $file->current($this->target->part) && $this->ownsDestination();
+        return self::replaceVerified($this->target->part, $bytes, $mode, $this->current(...)) && $this->ownsDestination();
     }
 
     /** Keep identical PHP in place. Its bytes and identity still have to pass the final check. */
     public function publish(string $bytes): bool
     {
-        $this->published = $bytes === $this->live->bytes ? $this->live
-            : LandingFile::replace($this->target->file, $bytes, $this->live->mode, $this->current(...));
+        $this->published = $bytes === $this->live->bytes ? $this->live : LandingFile::replace($this->target->file, $bytes, $this->live->mode, $this->current(...));
         return $this->published !== null && $this->current();
     }
 
     private function ownsDestination(): bool
     {
-        return LandingFile::attached($this->lockPath, $this->lock)
-            && ($this->published ?? $this->live)->current($this->target->file);
+        return LandingFile::attached($this->lockPath, $this->lock) && ($this->published ?? $this->live)->current($this->target->file);
     }
 
     /** Observe both sides of the same landing, including an originally absent sibling. */
     public function current(): bool
     {
-        return $this->ownsDestination()
-            && ($this->staging?->current($this->target->part) ?? LandingFile::absent($this->target->part));
+        return $this->ownsDestination() && ($this->staging?->current($this->target->part) ?? LandingFile::absent($this->target->part));
     }
 
     /** Never restore over a third party. A concurrent staging change does not prevent a safe PHP rollback. */
     public function restore(): bool
     {
-        if ($this->published === null || $this->published === $this->live) {
-            return $this->ownsDestination();
-        }
-        $rollback = LandingFile::replace($this->target->file, $this->live->bytes, $this->live->mode, $this->ownsDestination(...));
-        return $rollback !== null && $rollback->current($this->target->file);
+        return $this->published === null || $this->published === $this->live ? $this->ownsDestination()
+            : self::replaceVerified($this->target->file, $this->live->bytes, $this->live->mode, $this->ownsDestination(...));
     }
 
     /** A failed termination never returns the verdict or a cleanup declaration.
@@ -163,17 +155,11 @@ final class VerifiedStagingLanding
         if (!LandingFile::remove($this->target->part)) {
             return $this->abort('could not remove the verified staging sibling');
         }
-        if (!$this->ownsDestination() || !LandingFile::absent($this->target->part)) {
-            return $this->recover($this->staging);
-        }
-        return $success + ['staging_cleanup' => [
-            'schema' => 'milpa.staging-cleanup/v1',
-            'action' => $this->mode === 'finish' ? 'consumed' : 'replaced',
-            'staging' => $this->target->relative . ImplementHandler::STAGING_SUFFIX,
-            'before_sha256' => $this->staging->sha256(),
-            'landed_sha256' => $this->published->sha256(),
-            'deleted' => true,
-        ]];
+        return !$this->ownsDestination() || !LandingFile::absent($this->target->part) ? $this->recover($this->staging) : $success + [
+            'staging_cleanup' => ['schema' => 'milpa.staging-cleanup/v1', 'action' => $this->mode === 'finish' ? 'consumed' : 'replaced',
+                'staging' => $this->target->relative . ImplementHandler::STAGING_SUFFIX,
+                'before_sha256' => $this->staging->sha256(), 'landed_sha256' => $this->published->sha256(), 'deleted' => true],
+        ];
     }
 
     /** After our own unlink, recover staging exclusively. Never replace a newly arrived sibling.
@@ -183,8 +169,14 @@ final class VerifiedStagingLanding
     private function recover(LandingFile $staging): array
     {
         $part = $this->target->part;
-        $copy = LandingFile::replace($part, $staging->bytes, $staging->mode, static fn (): bool => LandingFile::absent($part), true);
         return $this->abort('destination changed during staging cleanup')
-            + ($copy !== null && $copy->current($part) ? [] : ['restoration_incomplete' => true]);
+            + (self::replaceVerified($part, $staging->bytes, $staging->mode, static fn (): bool => LandingFile::absent($part), true) ? [] : ['restoration_incomplete' => true]);
+    }
+
+    /** @param callable():bool $current */
+    private static function replaceVerified(string $path, string $bytes, int $mode, callable $current, bool $exclusive = false): bool
+    {
+        $file = LandingFile::replace($path, $bytes, $mode, $current, $exclusive);
+        return $file !== null && $file->current($path);
     }
 }

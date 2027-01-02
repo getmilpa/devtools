@@ -284,7 +284,7 @@ $asked = [];
  * @param list<string>                                                                                                                                         $targetRoutes
  * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>                     $extraFailures
  * @param list<array{parameter: string, type: string}>                                                                                                         $extraUnresolvable
- * @param list<array{service: string, target_class?: string, id_is_type?: bool, error: string, unresolvable: list<array{parameter: string, type: string}>}>   $extraServiceFailures
+ * @param list<array{service: string, target_class?: string, id_is_type?: bool, origin?: string, error: string, unresolvable: list<array{parameter: string, type: string}>}> $extraServiceFailures
  *
  * @return array<string, mixed>
  */
@@ -311,7 +311,7 @@ $sharedRepositoryFailure = static function (array $targetRoutes, array $extraFai
  * @param list<string>                                                                                                                                         $allRoutes
  * @param list<string>                                                                                                                                         $failedRoutes
  * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>                     $failures
- * @param list<array{service: string, target_class?: string, id_is_type?: bool, error: string, unresolvable: list<array{parameter: string, type: string}>}>   $serviceFailures
+ * @param list<array{service: string, target_class?: string, id_is_type?: bool, origin?: string, error: string, unresolvable: list<array{parameter: string, type: string}>}> $serviceFailures
  * @param list<array{parameter: string, type: string}>                                                                                                         $failedUnresolvable
  *
  * @return array<string, mixed>
@@ -604,12 +604,13 @@ $probeServices = static function (array $serviceDefs, array $allRoutes, array $f
     foreach ($serviceDefs as $entry) {
         $serviceId = $entry['id'];
         $targetClass = $entry['target'];
+        $originMeta = isset($entry['origin']) && \is_string($entry['origin']) && $entry['origin'] !== '' ? ['origin' => $entry['origin']] : [];
         $normService = ltrim($serviceId, '\\');
         $fallback = static fn (): array => $buildFailurePayload(
             $allRoutes,
             $failedRoutes,
             $failures,
-            [...$serviceFailures, ['service' => $normService, 'target_class' => $targetClass, 'error' => 'registered service construction failed', 'unresolvable' => []]],
+            [...$serviceFailures, ['service' => $normService, 'target_class' => $targetClass, 'error' => 'registered service construction failed', 'unresolvable' => []] + $originMeta],
             $failedUnresolvable,
         );
         $attempt = $inspectBareService($serviceId, $targetClass);
@@ -623,7 +624,7 @@ $probeServices = static function (array $serviceDefs, array $allRoutes, array $f
             'id_is_type' => $attempt['id_is_type'],
             'error' => 'registered service construction failed',
             'unresolvable' => $attempt['unresolvable'],
-        ];
+        ] + $originMeta;
     }
     $fallback = null;
 
@@ -671,12 +672,49 @@ if ($routes === []) {
             }
             $fallback = null;
         }
-        // Attribute bare definitions AFTER controller construction (exit-only origin check) so sentinel probes
-        // never mutate container state observed by routed controllers, and never blame innocent plugins by target class.
-        $pluginFile = (new \ReflectionClass($normalizedClass))->getFileName();
-        $slash = strrpos($normalizedClass, '\\');
-        $prefix = $slash === false ? '' : substr($normalizedClass, 0, $slash + 1);
-        /** @var list<array{id: string, target: string}> $pluginServices */
+        // Attribute bare definitions AFTER controller construction (exit-only origin check) across booted plugins:
+        // unique plugin class file decides first, then unique id namespace prefix, then unique sibling file.
+        $bootedNames = array_flip($kernel->bootedPluginNames());
+        $bootedPluginInfo = [];
+        foreach ($kernel->plugins() as $plugin) {
+            $pluginClass = ltrim($plugin::class, '\\');
+            $meta = class_exists(\Milpa\Attributes\PluginMetadata::class)
+                ? (new \ReflectionClass($plugin))->getAttributes(\Milpa\Attributes\PluginMetadata::class)
+                : [];
+            if ($meta !== [] && !isset($bootedNames[$meta[0]->newInstance()->name])) {
+                continue;
+            }
+            $file = (new \ReflectionClass($pluginClass))->getFileName();
+            $at = strrpos($pluginClass, '\\');
+            $bootedPluginInfo[$pluginClass] = [
+                'class' => $pluginClass,
+                'file' => \is_string($file) ? $file : '',
+                'prefix' => $at === false ? '' : substr($pluginClass, 0, $at + 1),
+            ];
+        }
+        $ownerOf = static function (string $normId, ?string $origin) use ($bootedPluginInfo, $originMatchesPlugin): ?string {
+            $own = $named = $sibling = [];
+            $originBase = $origin !== null ? basename((string) preg_replace('/:\d+$/', '', $origin)) : null;
+            foreach ($bootedPluginInfo as $info) {
+                if ($originBase !== null && $originBase !== '' && $info['file'] !== '' && $originBase === basename($info['file'])) {
+                    $own[] = $info['class'];
+                }
+                if ($info['prefix'] !== '' && str_starts_with($normId, $info['prefix'])) {
+                    $named[] = $info['class'];
+                }
+                if ($origin !== null && $originMatchesPlugin($origin, $info['file'])) {
+                    $sibling[] = $info['class'];
+                }
+            }
+            foreach ([$own, $named, $sibling] as $candidates) {
+                if (\count($candidates) === 1) {
+                    return $candidates[0];
+                }
+            }
+
+            return null;
+        };
+        /** @var list<array{id: string, target: string, origin?: string}> $pluginServices */
         $pluginServices = [];
         foreach ($allBareDefs as $entry) {
             $normId = ltrim($entry['id'], '\\');
@@ -684,11 +722,8 @@ if ($routes === []) {
                 continue;
             }
             $origin = $registrationOriginOf($entry['id']);
-            $owned = $origin !== null
-                ? $originMatchesPlugin($origin, $pluginFile)
-                : ($prefix !== '' && str_starts_with($normId, $prefix));
-            if ($owned) {
-                $pluginServices[] = $entry;
+            if ($ownerOf($normId, $origin) === $normalizedClass) {
+                $pluginServices[] = $entry + ($origin !== null ? ['origin' => basename($origin)] : []);
             }
         }
         if ($byController === [] && $pluginServices === []) {
@@ -706,7 +741,12 @@ if ($routes === []) {
             ? $sharedRepositoryFailure([])
             : ['booted' => true, 'routes' => []] + $asked);
     }
-    $serviceFailures = $probeServices($targetBareDefs, [], [], [], $failedUnresolvable, $seenUnresolvable);
+    $targetWithOrigins = [];
+    foreach ($targetBareDefs as $entry) {
+        $origin = $registrationOriginOf($entry['id']);
+        $targetWithOrigins[] = $entry + ($origin !== null ? ['origin' => basename($origin)] : []);
+    }
+    $serviceFailures = $probeServices($targetWithOrigins, [], [], [], $failedUnresolvable, $seenUnresolvable);
     if ($serviceFailures !== []) {
         $say($buildFailurePayload([], [], [], $serviceFailures, $failedUnresolvable));
     }

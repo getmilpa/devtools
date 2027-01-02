@@ -1339,6 +1339,17 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
         ]);
         self::assertTrue($demoEdit['ok'], 'innocent Demo plugin must not be blamed for Billing::boot() registration: ' . (string) ($demoEdit['error'] ?? ''));
         self::assertSame(['routes' => []], (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Demo\\Demo'));
+
+        // 3. Even when Billing::boot() registers Demo's own FQCN (`Needs::class => Needs::class`), unique plugin-file origin (`Billing.php`) wins over Demo's namespace!
+        file_put_contents($this->root . '/src/Plugins/Billing/Billing.php', str_replace(
+            "\$this->container->registerService('billing.needs', Needs::class);",
+            '$this->container->registerService(Needs::class, Needs::class);',
+            (string) file_get_contents($this->root . '/src/Plugins/Billing/Billing.php'),
+        ));
+        $billingFqcn = (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Billing\\Billing');
+        self::assertFalse($billingFqcn['built'] ?? null, 'Billing.php registering Demo\\Services\\Needs::class must be blamed on Billing via unique plugin-file origin');
+        self::assertSame('App\\Plugins\\Demo\\Services\\Needs', $billingFqcn['service'] ?? null);
+        self::assertSame(['routes' => []], (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Demo\\Demo'));
     }
 
     /**
@@ -1472,6 +1483,504 @@ final class ConstructionProbeRegisteredServicesTest extends TestCase
             ['routes' => []],
             $probe->probe($this->root, 'App\\Plugins\\Academias\\Services\\ConfiguredService'),
         );
+    }
+
+    /**
+     * Unique-owner attribution across booted plugins:
+     * 1. When both `Demo/Registrar.php` and `Billing/Registrar.php` exist and only `Billing` registers a broken
+     *    bare `App\Plugins\Billing\Services\Needs::class` (or an ambiguous alias), editing `Demo` lands cleanly
+     *    while `Billing` is refused for its own namespaced service.
+     * 2. A nested helper `Demo/Support/Registrar.php` registering `App\Plugins\Demo\Services\Needs::class` is
+     *    caught when probing and editing `Demo`.
+     * 3. A parent class `Demo/Support/BasePlugin.php` registering `App\Plugins\Demo\Services\Needs::class` is
+     *    caught when probing and editing `Demo`.
+     * 4. `replaceService()` replacing a broken bare registration with a lazy factory clears the refusal, and a
+     *    foreign bare registration in `config/boot.php` does not blame innocent plugins.
+     */
+    public function testUniqueOwnerAttributionHandlesHelperBasenameCollisionsSubdirHelpersBasePluginsAndReplaceService(): void
+    {
+        foreach ([
+            'src/Plugins/Billing/Services',
+            'src/Plugins/Demo/Services',
+            'src/Plugins/Demo/Support',
+            'src/Shared',
+        ] as $dir) {
+            mkdir($this->root . '/' . $dir, 0o775, true);
+        }
+
+        file_put_contents($this->root . '/src/Plugins/Billing/Services/Needs.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Billing\Services;
+
+            final class Needs
+            {
+                public function __construct(private readonly int $x) {}
+                public function x(): int { return $this->x; }
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Demo/Services/Needs.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Demo\Services;
+
+            final class Needs
+            {
+                public function __construct(private readonly int $x) {}
+                public function x(): int { return $this->x; }
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Shared/ForeignNeeds.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Shared;
+
+            final class ForeignNeeds
+            {
+                public function __construct(private readonly int $x) {}
+                public function x(): int { return $this->x; }
+            }
+
+            PHP);
+
+        // 1. Both Demo/Registrar.php and Billing/Registrar.php exist; only Billing registers broken Billing\Services\Needs.
+        file_put_contents($this->root . '/src/Plugins/Demo/Registrar.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Demo;
+
+            use Milpa\Interfaces\Di\DIContainerInterface;
+
+            final class Registrar
+            {
+                public static function register(DIContainerInterface $container): void {}
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Billing/Registrar.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Billing;
+
+            use App\Plugins\Billing\Services\Needs;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+
+            final class Registrar
+            {
+                public static function register(DIContainerInterface $container): void
+                {
+                    $container->registerService(Needs::class, Needs::class);
+                    $container->registerService('shared.ambiguous.alias', Needs::class);
+                }
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Demo/Demo.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Demo;
+
+            use Milpa\Attributes\PluginMetadata;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Milpa\Interfaces\Plugin\PluginInterface;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'Demo', type: 'Service')]
+            final class Demo implements PluginInterface
+            {
+                public function __construct(private readonly DIContainerInterface $container) {}
+                public function boot(): void
+                {
+                    Registrar::register($this->container);
+                }
+                public function install(): void {}
+                public function uninstall(): void {}
+                public function enable(): void {}
+                public function disable(): void {}
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Billing/Billing.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Billing;
+
+            use Milpa\Attributes\PluginMetadata;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Milpa\Interfaces\Plugin\PluginInterface;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'Billing', type: 'Service')]
+            final class Billing implements PluginInterface
+            {
+                public function __construct(private readonly DIContainerInterface $container) {}
+                public function boot(): void
+                {
+                    Registrar::register($this->container);
+                }
+                public function install(): void {}
+                public function uninstall(): void {}
+                public function enable(): void {}
+                public function disable(): void {}
+            }
+
+            PHP);
+        file_put_contents($this->root . '/config/boot.php', <<<'PHP'
+            <?php
+
+            $container = new \Milpa\Container\DIContainer();
+            $container->registerService('boot.foreign', \App\Shared\ForeignNeeds::class);
+
+            return [
+                'container' => $container,
+                'plugins' => [\App\Plugins\Demo\Demo::class, \App\Plugins\Billing\Billing::class],
+            ];
+
+            PHP);
+
+        $probe = new ConstructionProbe();
+
+        // Innocent Demo must land cleanly despite Billing/Registrar.php sharing basename with Demo/Registrar.php and config/boot.php having a foreign bare entry.
+        self::assertSame(['routes' => []], $probe->probe($this->root, 'App\\Plugins\\Demo\\Demo'));
+        $demoEdit = (new EditHandler(new RootResolver($this->root)))->handle([
+            'plugin' => 'Demo',
+            'class' => 'Demo',
+            'edits' => [[
+                'find' => 'public function disable(): void {}',
+                'replace' => "public function disable(): void\n    {\n        // innocent comment\n    }",
+            ]],
+        ]);
+        self::assertTrue($demoEdit['ok'], 'innocent Demo must not be blamed when sibling Registrar.php basename collides: ' . (string) ($demoEdit['error'] ?? ''));
+
+        // Billing must be refused for App\Plugins\Billing\Services\Needs (uniquely owned via namespace prefix) and cite Registrar.php:<line>.
+        $billingProbe = $probe->probe($this->root, 'App\\Plugins\\Billing\\Billing');
+        self::assertFalse($billingProbe['built'] ?? null);
+        self::assertSame('App\\Plugins\\Billing\\Services\\Needs', $billingProbe['service'] ?? null);
+        self::assertMatchesRegularExpression('/^Registrar\.php:\d+$/', (string) ($billingProbe['service_failures'][0]['origin'] ?? ''));
+
+        $billingEdit = (new EditHandler(new RootResolver($this->root)))->handle([
+            'plugin' => 'Billing',
+            'class' => 'Billing',
+            'edits' => [[
+                'find' => 'public function disable(): void {}',
+                'replace' => "public function disable(): void\n    {\n        // still broken\n    }",
+            ]],
+        ]);
+        self::assertFalse($billingEdit['ok'], 'Billing must be refused for broken Billing\\Services\\Needs registered in Billing\\Registrar');
+        self::assertSame('container', $billingEdit['diagnostic']['phase'] ?? null);
+        self::assertMatchesRegularExpression('/at Registrar\.php:\d+/', (string) $billingEdit['error']);
+
+        // 1b. A uniquely named sibling helper (`Billing/BillingHelper.php`) registering a non-namespaced alias is uniquely attributed to Billing via sibling-file match (step 3).
+        file_put_contents($this->root . '/src/Plugins/Billing/BillingHelper.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Billing;
+
+            use App\Plugins\Billing\Services\Needs;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+
+            final class BillingHelper
+            {
+                public static function register(DIContainerInterface $container): void
+                {
+                    $container->registerService('billing.helper.alias', Needs::class);
+                }
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Billing/Billing.php', str_replace(
+            'Registrar::register($this->container);',
+            'BillingHelper::register($this->container);',
+            (string) file_get_contents($this->root . '/src/Plugins/Billing/Billing.php'),
+        ));
+        $uniqueSiblingProbe = $probe->probe($this->root, 'App\\Plugins\\Billing\\Billing');
+        self::assertFalse($uniqueSiblingProbe['built'] ?? null, 'unique sibling helper Billing/BillingHelper.php must attribute non-namespaced alias to Billing');
+        self::assertSame('billing.helper.alias', $uniqueSiblingProbe['service'] ?? null);
+        self::assertMatchesRegularExpression('/^BillingHelper\.php:\d+$/', (string) ($uniqueSiblingProbe['service_failures'][0]['origin'] ?? ''));
+        self::assertSame(['routes' => []], $probe->probe($this->root, 'App\\Plugins\\Demo\\Demo'));
+
+        // 2. Nested helper Demo/Support/Registrar.php registering App\Plugins\Demo\Services\Needs::class is caught on Demo.
+        file_put_contents($this->root . '/src/Plugins/Demo/Support/Registrar.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Demo\Support;
+
+            use App\Plugins\Demo\Services\Needs;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+
+            final class Registrar
+            {
+                public static function register(DIContainerInterface $container): void
+                {
+                    $container->registerService(Needs::class, Needs::class);
+                }
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Demo/Demo.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Demo;
+
+            use App\Plugins\Demo\Support\Registrar;
+            use Milpa\Attributes\PluginMetadata;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Milpa\Interfaces\Plugin\PluginInterface;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'Demo', type: 'Service')]
+            final class Demo implements PluginInterface
+            {
+                public function __construct(private readonly DIContainerInterface $container) {}
+                public function boot(): void
+                {
+                    Registrar::register($this->container);
+                }
+                public function install(): void {}
+                public function uninstall(): void {}
+                public function enable(): void {}
+                public function disable(): void {}
+            }
+
+            PHP);
+        file_put_contents($this->root . '/config/boot.php', "<?php\n\nreturn ['container' => new \\Milpa\\Container\\DIContainer(), "
+            . "'plugins' => [\\App\\Plugins\\Demo\\Demo::class]];\n");
+
+        $subdirProbe = $probe->probe($this->root, 'App\\Plugins\\Demo\\Demo');
+        self::assertFalse($subdirProbe['built'] ?? null, 'subdir helper Demo/Support/Registrar.php must be caught on Demo');
+        self::assertSame('App\\Plugins\\Demo\\Services\\Needs', $subdirProbe['service'] ?? null);
+        self::assertMatchesRegularExpression('/^Registrar\.php:\d+$/', (string) ($subdirProbe['service_failures'][0]['origin'] ?? ''));
+
+        $subdirEdit = (new EditHandler(new RootResolver($this->root)))->handle([
+            'plugin' => 'Demo',
+            'class' => 'Demo',
+            'edits' => [[
+                'find' => 'public function disable(): void {}',
+                'replace' => "public function disable(): void\n    {\n        // blocked\n    }",
+            ]],
+        ]);
+        self::assertFalse($subdirEdit['ok']);
+        self::assertSame('container', $subdirEdit['diagnostic']['phase'] ?? null);
+
+        // 3. Parent class Demo/Support/BasePlugin.php registering App\Plugins\Demo\Services\Needs::class is caught on Demo.
+        file_put_contents($this->root . '/src/Plugins/Demo/Support/BasePlugin.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Demo\Support;
+
+            use App\Plugins\Demo\Services\Needs;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Milpa\Interfaces\Plugin\PluginInterface;
+
+            abstract class BasePlugin implements PluginInterface
+            {
+                public function __construct(protected readonly DIContainerInterface $container) {}
+                public function boot(): void
+                {
+                    $this->container->registerService(Needs::class, Needs::class);
+                }
+                public function install(): void {}
+                public function uninstall(): void {}
+                public function enable(): void {}
+                public function disable(): void {}
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Demo/Demo.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Demo;
+
+            use App\Plugins\Demo\Support\BasePlugin;
+            use Milpa\Attributes\PluginMetadata;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'Demo', type: 'Service')]
+            final class Demo extends BasePlugin
+            {
+                public function disable(): void {}
+            }
+
+            PHP);
+
+        $baseProbe = $probe->probe($this->root, 'App\\Plugins\\Demo\\Demo');
+        self::assertFalse($baseProbe['built'] ?? null, 'abstract parent Demo/Support/BasePlugin.php must be caught on Demo');
+        self::assertSame('App\\Plugins\\Demo\\Services\\Needs', $baseProbe['service'] ?? null);
+        self::assertMatchesRegularExpression('/^BasePlugin\.php:\d+$/', (string) ($baseProbe['service_failures'][0]['origin'] ?? ''));
+
+        $baseEdit = (new EditHandler(new RootResolver($this->root)))->handle([
+            'plugin' => 'Demo',
+            'class' => 'Demo',
+            'edits' => [[
+                'find' => 'public function disable(): void {}',
+                'replace' => "public function disable(): void\n    {\n        // blocked\n    }",
+            ]],
+        ]);
+        self::assertFalse($baseEdit['ok']);
+        self::assertSame('container', $baseEdit['diagnostic']['phase'] ?? null);
+        self::assertMatchesRegularExpression('/at BasePlugin\.php:\d+/', (string) $baseEdit['error']);
+
+        // 4. Replacing a bare registration with a lazy factory via replaceService() clears the refusal cleanly.
+        file_put_contents($this->root . '/src/Plugins/Demo/Demo.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Demo;
+
+            use App\Plugins\Demo\Services\Needs;
+            use App\Plugins\Demo\Support\BasePlugin;
+            use Milpa\Attributes\PluginMetadata;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'Demo', type: 'Service')]
+            final class Demo extends BasePlugin
+            {
+                public function boot(): void
+                {
+                    parent::boot();
+                    if ($this->container instanceof \Milpa\Container\DIContainer) {
+                        $this->container->replaceService(Needs::class, fn (): Needs => new Needs(7));
+                    }
+                }
+            }
+
+            PHP);
+        self::assertSame(['routes' => []], $probe->probe($this->root, 'App\\Plugins\\Demo\\Demo'));
+        self::assertSame(['routes' => []], $probe->probe($this->root, 'App\\Plugins\\Demo\\Services\\Needs'));
+    }
+
+    /**
+     * Service-edit refusals include registration origin (`Registered at: Billing.php:<line>.`) and direct edits
+     * to the actual registration file instead of blaming `<Plugin>::boot()` when another plugin registered the binding.
+     */
+    public function testServiceEditRefusalCitesActualRegistrationOriginInsteadOfBlamingTargetPluginBoot(): void
+    {
+        foreach (['src/Plugins/Billing', 'src/Plugins/Demo/Services'] as $dir) {
+            mkdir($this->root . '/' . $dir, 0o775, true);
+        }
+        file_put_contents($this->root . '/src/Plugins/Demo/Services/Needs.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Demo\Services;
+
+            final class Needs
+            {
+                public function __construct(private readonly int $x) {}
+                public function x(): int { return $this->x; }
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Demo/Demo.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Demo;
+
+            use Milpa\Attributes\PluginMetadata;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Milpa\Interfaces\Plugin\PluginInterface;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'Demo', type: 'Service')]
+            final class Demo implements PluginInterface
+            {
+                public function __construct(private readonly DIContainerInterface $container) {}
+                public function boot(): void {}
+                public function install(): void {}
+                public function uninstall(): void {}
+                public function enable(): void {}
+                public function disable(): void {}
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/Billing/Billing.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Billing;
+
+            use App\Plugins\Demo\Services\Needs;
+            use Milpa\Attributes\PluginMetadata;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Milpa\Interfaces\Plugin\PluginInterface;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'Billing', type: 'Service')]
+            final class Billing implements PluginInterface
+            {
+                public function __construct(private readonly DIContainerInterface $container) {}
+                public function boot(): void
+                {
+                    $this->container->registerService('billing.needs', Needs::class);
+                }
+                public function install(): void {}
+                public function uninstall(): void {}
+                public function enable(): void {}
+                public function disable(): void {}
+            }
+
+            PHP);
+        file_put_contents($this->root . '/config/boot.php', "<?php\n\nreturn ['container' => new \\Milpa\\Container\\DIContainer(), "
+            . "'plugins' => [\\App\\Plugins\\Demo\\Demo::class, \\App\\Plugins\\Billing\\Billing::class]];\n");
+
+        // 1. Single cross-plugin alias: editing Demo\Services\Needs reports origin Billing.php:<line> and NEVER blames Demo::boot().
+        $singleEdit = (new EditHandler(new RootResolver($this->root)))->handle([
+            'plugin' => 'Demo',
+            'class' => 'Needs',
+            'edits' => [['find' => 'return $this->x;', 'replace' => 'return $this->x + 1;']],
+        ]);
+        self::assertFalse($singleEdit['ok']);
+        self::assertSame('container', $singleEdit['diagnostic']['phase'] ?? null);
+        $origin = (string) ($singleEdit['diagnostic']['result']['service_failures'][0]['origin'] ?? '');
+        self::assertMatchesRegularExpression('/^Billing\.php:\d+$/', $origin);
+        $singleError = (string) $singleEdit['error'];
+        self::assertStringContainsString("Registered at: {$origin}.", $singleError);
+        self::assertStringContainsString("at {$origin}", $singleError);
+        self::assertStringNotContainsString('Demo::boot()', $singleError);
+
+        // 2. Multiple cross-plugin aliases targeting Demo\Services\Needs: cites Billing.php:<line> and NEVER blames Demo or Demo::boot().
+        file_put_contents($this->root . '/src/Plugins/Billing/Billing.php', str_replace(
+            "\$this->container->registerService('billing.needs', Needs::class);",
+            "\$this->container->registerService('billing.needs', Needs::class);\n        \$this->container->registerService('billing.needs.alt', Needs::class);",
+            (string) file_get_contents($this->root . '/src/Plugins/Billing/Billing.php'),
+        ));
+        $multiEdit = (new EditHandler(new RootResolver($this->root)))->handle([
+            'plugin' => 'Demo',
+            'class' => 'Needs',
+            'edits' => [['find' => 'return $this->x;', 'replace' => 'return $this->x + 2;']],
+        ]);
+        self::assertFalse($multiEdit['ok']);
+        self::assertCount(2, $multiEdit['diagnostic']['result']['service_failures'] ?? []);
+        $multiError = (string) $multiEdit['error'];
+        self::assertStringContainsString('registered service(s) targeting «Needs»', $multiError);
+        self::assertMatchesRegularExpression('/registered at Billing\.php:\d+/', $multiError);
+        self::assertMatchesRegularExpression('/at Billing\.php:\d+/', $multiError);
+        self::assertStringNotContainsString('Demo::boot()', $multiError);
+        self::assertStringNotContainsString('«Demo» registered service(s)', $multiError);
     }
 
     private function pluginFile(): string

@@ -171,11 +171,10 @@ if (($argv[1] ?? '') === '--boot-order-worker') {
                 $bootContainer->registerService(\Milpa\Interfaces\Tooling\ToolRegistryInterface::class, $toolRegistry);
             }
         }
-        $workerConfig = \is_array($request['config'] ?? null) ? $request['config'] : $loadAppConfig($workerRoot);
         \Milpa\Runtime\Kernel::boot([
             'root' => $workerRoot,
             'plugins' => $workerPlugins,
-            'config' => $workerConfig,
+            'config' => $loadAppConfig($workerRoot),
             'container' => $bootContainer,
         ]);
         $emitWorker(['status' => 'ok', 'service' => '']);
@@ -821,17 +820,11 @@ $probeServices = static function (array $serviceDefs, array $allRoutes, array $f
 
 // Run a single boot-order trial in a short-bounded isolated child PHP worker so `require` of helper
 // files, `exit()`, or blocking file locks can never crash or corrupt the parent probe.
-$attemptBootWithOrder = static function (array $pluginOrder, ?array $freshConfig, string $targetClass, string $targetFile) use ($root): array {
+$attemptBootWithOrder = static function (array $pluginOrder, string $targetClass, string $targetFile) use ($root): array {
     $payload = json_encode(
-        ['plugins' => $pluginOrder, 'config' => $freshConfig, 'target' => $targetClass, 'target_file' => $targetFile],
+        ['plugins' => $pluginOrder, 'target' => $targetClass, 'target_file' => $targetFile],
         \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE,
     );
-    if (!\is_string($payload)) {
-        $payload = json_encode(
-            ['plugins' => $pluginOrder, 'config' => null, 'target' => $targetClass, 'target_file' => $targetFile],
-            \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE,
-        );
-    }
     if (!\is_string($payload)) {
         return ['status' => 'other', 'service' => ''];
     }
@@ -872,7 +865,7 @@ $confirmAppKernelSiblingOrigin = static function (string $service, array $movedA
 
     return false;
 };
-$probeBootOrder = static function (string $targetClass, array $bootedPluginInfo) use ($kernel, $container, $usedAppKernel, $attemptBootWithOrder, $confirmAppKernelSiblingOrigin): ?array {
+$probeBootOrder = static function (string $targetClass, array $bootedPluginInfo) use ($kernel, $usedAppKernel, $attemptBootWithOrder, $confirmAppKernelSiblingOrigin): ?array {
     $isCoreOrStarter = static fn (string $cls): bool => str_starts_with($cls, 'Milpa\\') || $cls === 'App\\Plugins\\HelloPlugin\\HelloPlugin';
     $configured = array_map(static fn (object $p): string => ltrim($p::class, '\\'), $kernel->plugins());
     $targetIndex = array_search($targetClass, $configured, true);
@@ -892,23 +885,14 @@ $probeBootOrder = static function (string $targetClass, array $bootedPluginInfo)
     if (!$hasBootedSibling) {
         return null;
     }
-    $freshConfig = null;
-    try {
-        if (class_exists(\Milpa\Runtime\Config::class) && $container->has(\Milpa\Runtime\Config::class)
-            && ($cfg = $container->get(\Milpa\Runtime\Config::class)) instanceof \Milpa\Runtime\Config) {
-            $freshConfig = $cfg->all();
-        }
-    } catch (\Throwable) {
-        $freshConfig = null;
-    }
     $targetFile = $bootedPluginInfo[$targetClass]['file'] ?? '';
     $reordered = [...$leadingCore, $targetClass, ...$movedAfter, ...\array_slice($configured, $targetIndex + 1)];
-    $attempt = $attemptBootWithOrder($reordered, $freshConfig, $targetClass, $targetFile);
+    $attempt = $attemptBootWithOrder($reordered, $targetClass, $targetFile);
     if ($attempt['status'] !== 'missing') {
         return null;
     }
     if ($usedAppKernel) {
-        $control = $attemptBootWithOrder($configured, $freshConfig, $targetClass, $targetFile);
+        $control = $attemptBootWithOrder($configured, $targetClass, $targetFile);
         if ($control['status'] === 'missing' && $control['service'] === $attempt['service']) {
             return null;
         }

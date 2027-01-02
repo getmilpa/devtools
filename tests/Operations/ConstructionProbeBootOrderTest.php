@@ -863,6 +863,73 @@ final class ConstructionProbeBootOrderTest extends TestCase
         self::assertSame('App\\Plugins\\Organizations\\Entities\\OrganizationRepository', $confirmed['boot_order_failure']['service'] ?? null);
     }
 
+    /**
+     * Native PHP config values (`Closure`, backed `enum`) are loaded directly in-process inside the
+     * boot-order worker instead of round-tripping through JSON over IPC: healthy plugins see exact
+     * PHP types, and broken plugins depending on typed config before a sibling lookup stay caught.
+     */
+    public function testWorkerPreservesNativePhpClosuresAndEnumsFromConfig(): void
+    {
+        file_put_contents($this->root . '/src/Plugins/Panel/Services/DisplayMode.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\Panel\Services;
+
+            enum DisplayMode: string
+            {
+                case Compact = 'compact';
+            }
+
+            PHP);
+        file_put_contents($this->root . '/config/app.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            return [
+                'panel' => [
+                    'formatter' => static fn (string $value): string => strtoupper($value),
+                    'mode' => \App\Plugins\Panel\Services\DisplayMode::Compact,
+                ],
+            ];
+
+            PHP);
+
+        $probe = new ConstructionProbe();
+
+        // 1. Healthy plugin: falls back to sibling DirectoryPort ONLY if config Closure/enum was corrupted.
+        $this->writePanelPlugin(<<<'PHP'
+            $cfg = $this->container->get(\Milpa\Runtime\Config::class);
+                    $formatter = $cfg->get('panel.formatter');
+                    $mode = $cfg->get('panel.mode');
+                    if (!$formatter instanceof \Closure || !$mode instanceof \App\Plugins\Panel\Services\DisplayMode) {
+                        $this->container->get(\App\Plugins\Organizations\Services\DirectoryPort::class);
+                    }
+            PHP, routed: true);
+        self::assertSame(
+            ['routes' => ['GET /panel'], 'built' => true],
+            $probe->probe($this->root, 'App\\Plugins\\Panel\\Panel'),
+            'worker must load native PHP Closure and enum values directly from config/app.php',
+        );
+
+        // 2. Broken plugin: asserts typed Closure and enum first, then eagerly fetches sibling DirectoryPort -> caught.
+        $this->writePanelPlugin(<<<'PHP'
+            $cfg = $this->container->get(\Milpa\Runtime\Config::class);
+                    $formatter = $cfg->get('panel.formatter');
+                    $mode = $cfg->get('panel.mode');
+                    if (!$formatter instanceof \Closure || !$mode instanceof \App\Plugins\Panel\Services\DisplayMode) {
+                        throw new \LogicException('typed config missing');
+                    }
+                    $this->container->get(\App\Plugins\Organizations\Services\DirectoryPort::class);
+            PHP, routed: true);
+        $broken = $probe->probe($this->root, 'App\\Plugins\\Panel\\Panel');
+        self::assertFalse($broken['built'] ?? null);
+        self::assertSame(['GET /panel'], $broken['routes'] ?? null);
+        self::assertSame('App\\Plugins\\Organizations\\Services\\DirectoryPort', $broken['boot_order_failure']['service'] ?? null);
+    }
+
     /** @param list<string> $plugins */
     private function writeBoot(array $plugins): void
     {

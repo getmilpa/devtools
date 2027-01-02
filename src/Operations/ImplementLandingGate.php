@@ -18,7 +18,7 @@ namespace Milpa\DevTools\Operations;
 final readonly class ImplementLandingGate
 {
     /** Keys forwarded from a failed construction probe into the container diagnostic payload. */
-    private const array CONTAINER_RESULT_KEYS = ['routes' => true, 'error' => true, 'unresolvable' => true, 'controller' => true, 'service' => true, 'target_class' => true, 'failures' => true, 'service_failures' => true, 'shared_repositories' => true, 'shared_repository_origins' => true];
+    private const array CONTAINER_RESULT_KEYS = ['routes' => true, 'error' => true, 'unresolvable' => true, 'controller' => true, 'service' => true, 'target_class' => true, 'failures' => true, 'service_failures' => true, 'boot_order_failure' => true, 'shared_repositories' => true, 'shared_repository_origins' => true];
     public function __construct(
         private ImplementStaging $target,
         private ?string $analyzer,

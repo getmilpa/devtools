@@ -22,6 +22,7 @@ use Milpa\DevTools\Make\ControllerDependencies;
  * @phpstan-import-type UnresolvableParam from ConstructionProbe
  * @phpstan-import-type ControllerFailure from ConstructionProbe
  * @phpstan-import-type ServiceFailure from ConstructionProbe
+ * @phpstan-import-type BootOrderFailure from ConstructionProbe
  * @phpstan-import-type ProbeResult from ConstructionProbe
  *
  * @internal
@@ -83,6 +84,8 @@ final class ContainerRefusal
     public static function refusalFor(string $plugin, string $class, array $built): string
     {
         $serviceFailures = self::serviceFailureEntries($built);
+        $bootOrder = $built['boot_order_failure'] ?? null;
+        $bootExtra = $bootOrder === null ? '' : "\nAdditional plugin boot-order failure observed:\n" . self::bootOrderDetail($plugin, $bootOrder);
         if (($built['shared_repositories'] ?? []) !== []) {
             return self::sharedRepositoryRefusal(
                 $plugin,
@@ -95,16 +98,43 @@ final class ContainerRefusal
                 $built['unresolvable'] ?? [],
                 ($built['controller_takes_repository'] ?? false) === true,
                 $serviceFailures,
-            );
+            ) . $bootExtra;
         }
         if (($built['failures'] ?? []) !== []) {
-            return self::pluginRefusal($plugin, $built['failures'], $serviceFailures);
+            return self::pluginRefusal($plugin, $built['failures'], $serviceFailures) . $bootExtra;
         }
         if ($serviceFailures !== []) {
-            return self::serviceRefusal($plugin, $class, $serviceFailures);
+            return self::serviceRefusal($plugin, $class, $serviceFailures) . $bootExtra;
+        }
+        if ($bootOrder !== null) {
+            return self::bootOrderRefusal($plugin, $bootOrder);
         }
 
         return self::refusal($plugin, $class, $built['routes'] ?? [], $built['error'] ?? '', $built['unresolvable'] ?? []);
+    }
+
+    /**
+     * Format the refusal when a plugin's `boot()` fails if booted ahead of earlier sibling plugins.
+     *
+     * @param BootOrderFailure $failure
+     */
+    public static function bootOrderRefusal(string $plugin, array $failure): string
+    {
+        return 'refused: ' . self::bootOrderDetail($plugin, $failure);
+    }
+
+    /** @param BootOrderFailure $failure */
+    private static function bootOrderDetail(string $plugin, array $failure): string
+    {
+        $pluginName = $failure['plugin'] !== '' ? $failure['plugin'] : $plugin;
+        $service = $failure['service'];
+        $missing = $service !== '' ? "«{$service}»" : 'a sibling plugin service';
+        $serviceExpr = $service !== '' ? var_export($service, true) : 'SiblingService::class';
+
+        return "«{$pluginName}» depends on plugin boot order — when booted before earlier sibling plugins, {$plugin}::boot() failed to resolve {$missing}.\n"
+            . "Plugins must remain boot-order independent: resolve sibling plugin services lazily inside a container factory closure or route/operation handler instead of calling \$container->get() eagerly in boot().\n"
+            . "Example inside {$plugin}::boot():\n"
+            . "  \$this->container->registerService(MyService::class, fn (\\Milpa\\Interfaces\\Di\\DIContainerInterface \$c): MyService => new MyService(\$c->get({$serviceExpr})));";
     }
 
     /**

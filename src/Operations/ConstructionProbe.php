@@ -39,8 +39,9 @@ namespace Milpa\DevTools\Operations;
  * @phpstan-type UnresolvableParam array{parameter: string, type: string}
  * @phpstan-type ControllerFailure array{controller: string, routes: list<string>, error: string, unresolvable: list<UnresolvableParam>}
  * @phpstan-type ServiceFailure array{service: string, target_class?: string, id_is_type?: bool, origin?: string, error: string, unresolvable: list<UnresolvableParam>}
+ * @phpstan-type BootOrderFailure array{plugin: string, service: string, error: string}
  * @phpstan-type OperationReport array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}
- * @phpstan-type ProbeResult array{unjudged?: string, declaration?: string, routes?: list<string>, built?: bool, controller?: string, service?: string, target_class?: string, error?: string, unresolvable?: list<UnresolvableParam>, failures?: list<ControllerFailure>, service_failures?: list<ServiceFailure>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: OperationReport}
+ * @phpstan-type ProbeResult array{unjudged?: string, declaration?: string, routes?: list<string>, built?: bool, controller?: string, service?: string, target_class?: string, error?: string, unresolvable?: list<UnresolvableParam>, failures?: list<ControllerFailure>, service_failures?: list<ServiceFailure>, boot_order_failure?: BootOrderFailure, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: OperationReport}
  */
 final class ConstructionProbe
 {
@@ -121,8 +122,9 @@ final class ConstructionProbe
         $asked = self::operationIn($answer);
         $routes = self::stringsIn($answer['routes'] ?? []);
         $shared = self::stringsIn($answer['shared_repositories'] ?? []);
-        if ($shared !== [] || ($answer['built'] ?? null) === false) {
-            return self::failureIn($answer, $routes, $asked, $shared);
+        $bootOrder = self::bootOrderFailureIn($answer['boot_order_failure'] ?? null);
+        if ($shared !== [] || $bootOrder !== null || ($answer['built'] ?? null) === false) {
+            return self::failureIn($answer, $routes, $asked, $shared, $bootOrder);
         }
         if ($routes !== []) {
             return ($answer['built'] ?? false) === true
@@ -185,10 +187,11 @@ final class ConstructionProbe
      * @param list<string>                              $routes
      * @param array{}|array{operation: OperationReport} $asked
      * @param list<string>                              $shared
+     * @param BootOrderFailure|null                     $bootOrder
      *
      * @return ProbeResult
      */
-    private static function failureIn(array $answer, array $routes, array $asked, array $shared = []): array
+    private static function failureIn(array $answer, array $routes, array $asked, array $shared = [], ?array $bootOrder = null): array
     {
         $failures = self::failuresIn($answer['failures'] ?? []);
         $serviceFailures = self::serviceFailuresIn($answer['service_failures'] ?? []);
@@ -205,10 +208,29 @@ final class ConstructionProbe
             + (\is_string($answer['target_class'] ?? null) && $answer['target_class'] !== '' ? ['target_class' => $answer['target_class']] : [])
             + ($failures !== [] ? ['failures' => $failures] : [])
             + ($serviceFailures !== [] ? ['service_failures' => $serviceFailures] : [])
+            + ($bootOrder !== null ? ['boot_order_failure' => $bootOrder] : [])
             + ($shared !== [] ? ['shared_repositories' => $shared] : [])
             + ($origins !== [] ? ['shared_repository_origins' => $origins] : [])
             + (($answer['controller_takes_repository'] ?? false) === true ? ['controller_takes_repository' => true] : [])
             + $asked;
+    }
+
+    /**
+     * Strictly read a plugin boot-order independence failure from the child JSON.
+     *
+     * @return BootOrderFailure|null
+     */
+    private static function bootOrderFailureIn(mixed $raw): ?array
+    {
+        if (!\is_array($raw) || !\is_string($raw['plugin'] ?? null) || $raw['plugin'] === '') {
+            return null;
+        }
+
+        return [
+            'plugin' => ltrim($raw['plugin'], '\\'),
+            'service' => \is_string($raw['service'] ?? null) ? ltrim($raw['service'], '\\') : '',
+            'error' => self::errorIn($raw['error'] ?? null),
+        ];
     }
 
     /** Reads a container error string or falls back to the neutral public phrasing. */
@@ -378,5 +400,15 @@ final class ConstructionProbe
     public static function serviceRefusal(string $plugin, string $class, array $serviceFailures): string
     {
         return ContainerRefusal::serviceRefusal($plugin, $class, $serviceFailures);
+    }
+
+    /**
+     * The refusal when a plugin's `boot()` fails if booted ahead of earlier sibling plugins.
+     *
+     * @param BootOrderFailure $bootOrderFailure
+     */
+    public static function bootOrderRefusal(string $plugin, array $bootOrderFailure): string
+    {
+        return ContainerRefusal::bootOrderRefusal($plugin, $bootOrderFailure);
     }
 }

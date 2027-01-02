@@ -175,6 +175,66 @@ final class MakeAsksWhatASurfaceIsTest extends TestCase
     }
 
     /**
+     * Both PUBLIC_WHEN refusal branches keep failing closed with zero writes while pointing directly
+     * to a concrete, copy-ready declarative page controller scaffold (getmilpa/framework#309).
+     */
+    public function testPublicWhenRefusalsSuggestConcreteDeclarativePageControllerFallback(): void
+    {
+        $this->make(['what' => 'entity', 'plugin' => 'Blog', 'name' => 'Metric', 'fields' => 'label:string, total:int']);
+        $before = $this->tree();
+
+        $omittedPublicWhen = $this->make([
+            'what' => 'page',
+            'plugin' => 'Blog',
+            'name' => 'dashboard',
+            'route' => 'dashboard/',
+            'entity' => 'Summary',
+            'fields' => 'label:string, total:int',
+        ]);
+
+        self::assertFalse($omittedPublicWhen['ok']);
+        self::assertSame([], $omittedPublicWhen['files']);
+        self::assertArrayNotHasKey('next', $omittedPublicWhen);
+        self::assertSame($before, $this->tree(), 'omitted public_when must write nothing');
+        $omittedError = (string) $omittedPublicWhen['error'];
+        self::assertStringContainsString('a page needs «public_when»: the bool field of Summary', $omittedError);
+        self::assertStringContainsString(
+            'For a multi-entity or non-public-flag page without PUBLIC_WHEN, scaffold a declarative page controller instead: '
+            . 'make what=controller plugin=Blog name=DashboardController returns=page route=/dashboard '
+            . '(uses PublicPage + DesignTokens::urls() with zero inline styles).',
+            $omittedError,
+        );
+        self::assertStringNotContainsString('<Plugin>', $omittedError);
+        self::assertStringNotContainsString('<ControllerName>', $omittedError);
+        self::assertStringNotContainsString('<route>', $omittedError);
+
+        $missingConstant = $this->make([
+            'what' => 'page',
+            'plugin' => 'Blog',
+            'name' => 'overview',
+            'route' => '/overview',
+            'entity' => 'Metric',
+            'columns' => 'label, total',
+        ]);
+
+        self::assertFalse($missingConstant['ok']);
+        self::assertSame([], $missingConstant['files']);
+        self::assertArrayNotHasKey('next', $missingConstant);
+        self::assertSame($before, $this->tree(), 'existing entity without PUBLIC_WHEN must write nothing');
+        $missingError = (string) $missingConstant['error'];
+        self::assertStringContainsString('Metric declares no PUBLIC_WHEN, so nothing of it is public and no page can list it', $missingError);
+        self::assertStringContainsString(
+            'For a multi-entity or non-public-flag page without PUBLIC_WHEN, scaffold a declarative page controller instead: '
+            . 'make what=controller plugin=Blog name=OverviewController returns=page route=/overview '
+            . '(uses PublicPage + DesignTokens::urls() with zero inline styles).',
+            $missingError,
+        );
+        self::assertStringNotContainsString('<Plugin>', $missingError);
+        self::assertStringNotContainsString('<ControllerName>', $missingError);
+        self::assertStringNotContainsString('<route>', $missingError);
+    }
+
+    /**
      * AN EXAMPLE IS NOT THE EXAM (greenhouse decisions/0594 §5). A refusal that says what a page needs shows
      * the FORM of the argument it asks for — a placeholder where the name goes — and names no entity or field
      * of its own choosing.

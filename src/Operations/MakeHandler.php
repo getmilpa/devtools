@@ -593,7 +593,7 @@ final class MakeHandler
         $fields = self::argument($input, 'fields');
         if (trim($fields) !== '') {
             try {
-                $columns = $this->pageColumns($fields, $entity, trim(self::argument($input, 'public_when')), $columns);
+                $columns = $this->pageColumns($fields, $entity, trim(self::argument($input, 'public_when')), $columns, $plugin, $screen, $route);
             } catch (\Throwable $e) {
                 return $this->falla($e->getMessage());
             }
@@ -604,7 +604,7 @@ final class MakeHandler
                 return $made;
             }
         } else {
-            $error = $this->existingEntity($root, $plugin, $entity, $columns);
+            $error = $this->existingEntity($root, $plugin, $entity, $columns, $screen, $route);
             if ($error !== null) {
                 return $this->falla($error);
             }
@@ -657,11 +657,14 @@ final class MakeHandler
      *
      * @return list<string>
      */
-    private function pageColumns(string $fields, string $entity, string $publicWhen, array $columns): array
+    private function pageColumns(string $fields, string $entity, string $publicWhen, array $columns, string $plugin, string $screen, string $route): array
     {
         $kinds = array_column((new FieldParser())->parse($fields, false), 'phpType', 'name');
         if ($publicWhen === '') {
-            throw new \InvalidArgumentException("a page needs «public_when»: the bool field of {$entity} that decides a row is public — a page shows only those rows");
+            throw new \InvalidArgumentException(
+                "a page needs «public_when»: the bool field of {$entity} that decides a row is public — a page shows only those rows. "
+                . PageController::withoutPublicWhenGuidance($plugin, $screen, $route),
+            );
         }
         if (($kinds[$publicWhen] ?? null) !== 'bool') {
             throw new \InvalidArgumentException("«{$publicWhen}» is not a bool field of {$entity}; its bool fields are: "
@@ -678,7 +681,7 @@ final class MakeHandler
     }
 
     /** @param list<string> $columns */
-    private function existingEntity(string $root, string $plugin, string $entity, array $columns): ?string
+    private function existingEntity(string $root, string $plugin, string $entity, array $columns, string $screen, string $route): ?string
     {
         [, $appDir] = ComposerAutoload::primaryNamespace($root) ?? ['App', 'src'];
         $file = $root . '/' . trim($appDir, '/') . '/Plugins/' . $plugin . '/Entities/' . $entity . '.php';
@@ -690,7 +693,8 @@ final class MakeHandler
         }
         if (!str_contains((string) file_get_contents($file), 'const PUBLIC_WHEN')) {
             return "{$entity} declares no PUBLIC_WHEN, so nothing of it is public and no page can list it: "
-                . 'scaffold it with public_when=<its bool field> (make what=entity … force=true), or add that constant';
+                . 'scaffold it with public_when=<its bool field> (make what=entity … force=true), or add that constant. '
+                . PageController::withoutPublicWhenGuidance($plugin, $screen, $route);
         }
 
         return null;

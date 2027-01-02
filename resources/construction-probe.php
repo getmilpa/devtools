@@ -94,6 +94,7 @@ $derive = static function () use ($class, &$kernel): void {
 ini_set('display_errors', 'stderr');
 ob_start();
 
+$usedAppKernel = false;
 try {
     require $root . '/vendor/autoload.php';
 
@@ -104,6 +105,7 @@ try {
     if (class_exists(\Milpa\AppRuntime\Support\AppKernel::class)) {
         // The kernel `public/index.php` and `bin/coa` boot. It also registers the defaults a plugin counts on while its
         // routes are collected, and a house booted without them can fail where the served one does not.
+        $usedAppKernel = true;
         $kernel = \Milpa\AppRuntime\Support\AppKernel::boot($root);
     } else {
         // A house without that kernel: what the human wrote, then what the machine wrote, then the machine's secrets.
@@ -294,10 +296,11 @@ $serviceMetaOf = static fn (array $serviceFailures): array => $serviceFailures =
  * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>                     $extraFailures
  * @param list<array{parameter: string, type: string}>                                                                                                         $extraUnresolvable
  * @param list<array{service: string, target_class?: string, id_is_type?: bool, origin?: string, error: string, unresolvable: list<array{parameter: string, type: string}>}> $extraServiceFailures
+ * @param array{plugin: string, service: string, error: string}|null                                                                                           $bootOrderFailure
  *
  * @return array<string, mixed>
  */
-$sharedRepositoryFailure = static function (array $targetRoutes, array $extraFailures = [], array $extraUnresolvable = [], bool $takesRepository = false, array $extraServiceFailures = []) use (&$asked, $sharedRepositories, $sharedRepositoryOrigins, $serviceMetaOf): array {
+$sharedRepositoryFailure = static function (array $targetRoutes, array $extraFailures = [], array $extraUnresolvable = [], bool $takesRepository = false, array $extraServiceFailures = [], ?array $bootOrderFailure = null) use (&$asked, $sharedRepositories, $sharedRepositoryOrigins, $serviceMetaOf): array {
     $origins = $sharedRepositoryOrigins();
 
     return [
@@ -312,6 +315,7 @@ $sharedRepositoryFailure = static function (array $targetRoutes, array $extraFai
         + ($takesRepository ? ['controller_takes_repository' => true] : [])
         + ($extraFailures !== [] ? ['controller' => $extraFailures[0]['controller'], 'failures' => $extraFailures] : [])
         + $serviceMetaOf($extraServiceFailures)
+        + ($bootOrderFailure !== null ? ['boot_order_failure' => $bootOrderFailure] : [])
         + $asked;
 };
 /**
@@ -320,23 +324,29 @@ $sharedRepositoryFailure = static function (array $targetRoutes, array $extraFai
  * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>                     $failures
  * @param list<array{service: string, target_class?: string, id_is_type?: bool, origin?: string, error: string, unresolvable: list<array{parameter: string, type: string}>}> $serviceFailures
  * @param list<array{parameter: string, type: string}>                                                                                                         $failedUnresolvable
+ * @param array{plugin: string, service: string, error: string}|null                                                                                           $bootOrderFailure
  *
  * @return array<string, mixed>
  */
-$buildFailurePayload = static function (array $allRoutes, array $failedRoutes, array $failures, array $serviceFailures, array $failedUnresolvable) use (&$asked, $sharedRepositories, $sharedRepositoryFailure, $serviceMetaOf): array {
+$buildFailurePayload = static function (array $allRoutes, array $failedRoutes, array $failures, array $serviceFailures, array $failedUnresolvable, ?array $bootOrderFailure = null) use (&$asked, $sharedRepositories, $sharedRepositoryFailure, $serviceMetaOf): array {
     if ($sharedRepositories !== []) {
-        return $sharedRepositoryFailure($allRoutes, $failures, $failedUnresolvable, false, $serviceFailures);
+        return $sharedRepositoryFailure($allRoutes, $failures, $failedUnresolvable, false, $serviceFailures, $bootOrderFailure);
     }
 
     return [
         'booted' => true,
         'routes' => $failedRoutes,
         'built' => false,
-        'error' => $failures !== [] ? 'controller construction failed' : 'registered service construction failed',
+        'error' => match (true) {
+            $failures !== [] => 'controller construction failed',
+            $serviceFailures !== [] => 'registered service construction failed',
+            default => 'plugin boot failed when booted before earlier sibling plugins',
+        },
         'unresolvable' => $failedUnresolvable,
     ]
         + ($failures !== [] ? ['controller' => $failures[0]['controller'], 'failures' => $failures] : [])
         + $serviceMetaOf($serviceFailures)
+        + ($bootOrderFailure !== null ? ['boot_order_failure' => $bootOrderFailure] : [])
         + $asked;
 };
 
@@ -652,6 +662,147 @@ $probeServices = static function (array $serviceDefs, array $allRoutes, array $f
     return $serviceFailures;
 };
 
+// Helpers for the plugin boot-order independence probe: sanitize any extracted service id for
+// public-reason hygiene, verify the throwable originated during the target plugin's own `boot()`,
+// and re-boot with the target moved ahead of earlier non-framework app sibling plugins.
+$extractBootOrderServiceId = static function (\Throwable $e): string {
+    $sanitize = static function (string $raw): string {
+        $candidate = ltrim(rtrim($raw, ':.,;'), '\\');
+
+        return $candidate !== '' && \strlen($candidate) <= 255 && preg_match('/^[A-Za-z0-9_\\\\.:\/-]+$/', $candidate) === 1 ? $candidate : '';
+    };
+    foreach ([
+        '/^Service "([^"]+)" is not registered in the container\.$/',
+        '/You have requested a non-existent service "([^"]+)"/',
+        '/^Cannot auto-resolve abstract class or interface: (\S+)$/',
+        '/^Class (\S+) does not exist$/',
+        '/^Cannot resolve parameter \$[^ ]+ for class (\S+)/',
+    ] as $pattern) {
+        if (preg_match($pattern, $e->getMessage(), $match) === 1 && ($id = $sanitize($match[1])) !== '') {
+            return $id;
+        }
+    }
+    foreach ($e->getTrace() as $frame) {
+        if (($frame['function'] ?? null) === 'get' && isset($frame['args'][0]) && \is_string($frame['args'][0])
+            && ($id = $sanitize($frame['args'][0])) !== '') {
+            return $id;
+        }
+    }
+
+    return '';
+};
+$originatesInTargetBoot = static function (\Throwable $e, string $targetClass, string $targetFile): bool {
+    $sawTarget = $targetFile !== '' && $e->getFile() === $targetFile;
+    $sawTargetBoot = false;
+    foreach ($e->getTrace() as $frame) {
+        $frameClass = \is_string($frame['class'] ?? null) ? ltrim($frame['class'], '\\') : '';
+        $frameFn = \is_string($frame['function'] ?? null) ? $frame['function'] : '';
+        if ($frameClass === $targetClass) {
+            $sawTarget = true;
+            $sawTargetBoot = $sawTargetBoot || $frameFn === 'boot';
+        } elseif ($frameFn === 'boot' && $frameClass !== '' && is_subclass_of($frameClass, \Milpa\Interfaces\Plugin\PluginInterface::class)) {
+            if (!is_subclass_of($targetClass, $frameClass)) {
+                return false;
+            }
+            $sawTargetBoot = true;
+        }
+    }
+
+    return $sawTargetBoot || ($sawTarget && $e->getFile() === $targetFile);
+};
+$attemptBootWithOrder = static function (array $pluginOrder, array $freshConfig, string $targetClass, string $targetFile) use ($root, $originatesInTargetBoot, $extractBootOrderServiceId): array {
+    try {
+        /** @var mixed $freshBoot */
+        $freshBoot = require $root . '/config/boot.php';
+        if (!\is_array($freshBoot) || !($freshBoot['container'] ?? null) instanceof \Milpa\Interfaces\Di\DIContainerInterface) {
+            return ['status' => 'other', 'service' => ''];
+        }
+        \Milpa\Runtime\Kernel::boot([
+            'root' => $root,
+            'plugins' => $pluginOrder,
+            'config' => $freshConfig,
+            'container' => $freshBoot['container'],
+        ]);
+
+        return ['status' => 'ok', 'service' => ''];
+    } catch (\Throwable $e) {
+        if (($e instanceof \Psr\Container\NotFoundExceptionInterface || $e instanceof \Milpa\Exceptions\ContainerResolutionException)
+            && $originatesInTargetBoot($e, $targetClass, $targetFile)) {
+            return ['status' => 'missing', 'service' => $extractBootOrderServiceId($e)];
+        }
+
+        return ['status' => 'other', 'service' => ''];
+    }
+};
+$confirmAppKernelSiblingOrigin = static function (string $service, array $movedAfter, array $bootedPluginInfo) use ($registrationOriginOf, $originMatchesPlugin): bool {
+    if ($service === '') {
+        return false;
+    }
+    $origin = null;
+    foreach ([$service, '\\' . $service] as $candidateKey) {
+        $origin = $registrationOriginOf($candidateKey);
+        if ($origin !== null) {
+            break;
+        }
+    }
+    foreach ($movedAfter as $siblingClass) {
+        if ($origin !== null && isset($bootedPluginInfo[$siblingClass]) && $originMatchesPlugin($origin, $bootedPluginInfo[$siblingClass]['file'])) {
+            return true;
+        }
+    }
+
+    return false;
+};
+$probeBootOrder = static function (string $targetClass, array $bootedPluginInfo) use ($kernel, $container, $usedAppKernel, $attemptBootWithOrder, $confirmAppKernelSiblingOrigin): ?array {
+    $isCoreOrStarter = static fn (string $cls): bool => str_starts_with($cls, 'Milpa\\') || $cls === 'App\\Plugins\\HelloPlugin\\HelloPlugin';
+    $configured = array_map(static fn (object $p): string => ltrim($p::class, '\\'), $kernel->plugins());
+    $targetIndex = array_search($targetClass, $configured, true);
+    if ($targetIndex === false || $isCoreOrStarter($targetClass)) {
+        return null;
+    }
+    $leadingCore = $movedAfter = [];
+    $hasBootedSibling = false;
+    foreach (\array_slice($configured, 0, $targetIndex) as $before) {
+        if ($isCoreOrStarter($before)) {
+            $leadingCore[] = $before;
+        } else {
+            $movedAfter[] = $before;
+            $hasBootedSibling = $hasBootedSibling || isset($bootedPluginInfo[$before]);
+        }
+    }
+    if (!$hasBootedSibling) {
+        return null;
+    }
+    $freshConfig = [];
+    try {
+        if (class_exists(\Milpa\Runtime\Config::class) && $container->has(\Milpa\Runtime\Config::class)
+            && ($cfg = $container->get(\Milpa\Runtime\Config::class)) instanceof \Milpa\Runtime\Config) {
+            $freshConfig = $cfg->all();
+        }
+    } catch (\Throwable) {
+        $freshConfig = [];
+    }
+    $targetFile = $bootedPluginInfo[$targetClass]['file'] ?? '';
+    $reordered = [...$leadingCore, $targetClass, ...$movedAfter, ...\array_slice($configured, $targetIndex + 1)];
+    $attempt = $attemptBootWithOrder($reordered, $freshConfig, $targetClass, $targetFile);
+    if ($attempt['status'] !== 'missing') {
+        return null;
+    }
+    if ($usedAppKernel) {
+        $control = $attemptBootWithOrder($configured, $freshConfig, $targetClass, $targetFile);
+        if ($control['status'] === 'missing'
+            || ($control['status'] !== 'ok' && !$confirmAppKernelSiblingOrigin($attempt['service'], $movedAfter, $bootedPluginInfo))) {
+            return null;
+        }
+    }
+
+    return [
+        'plugin' => $targetClass,
+        'service' => $attempt['service'],
+        'error' => 'plugin boot failed when booted before earlier sibling plugins',
+    ];
+};
+
 if ($routes === []) {
     $failedRoutes = $failedUnresolvable = $seenUnresolvable = $failures = [];
     try {
@@ -730,12 +881,13 @@ if ($routes === []) {
                 $pluginServices[] = $entry + ($origin !== null ? ['origin' => basename($origin)] : []);
             }
         }
-        if ($byController === [] && $pluginServices === []) {
-            $say($sharedRepositories !== [] ? $sharedRepositoryFailure([]) : ['booted' => true, 'routes' => []] + $asked);
-        }
         $serviceFailures = $probeServices($pluginServices, $allRoutes, $failedRoutes, $failures, $failedUnresolvable, $seenUnresolvable);
-        if ($sharedRepositories !== [] || $failures !== [] || $serviceFailures !== []) {
-            $say($buildFailurePayload($allRoutes, $failedRoutes, $failures, $serviceFailures, $failedUnresolvable));
+        $bootOrderFailure = $probeBootOrder($normalizedClass, $bootedPluginInfo);
+        if ($sharedRepositories !== [] || $failures !== [] || $serviceFailures !== [] || $bootOrderFailure !== null) {
+            $say($buildFailurePayload($allRoutes, $failedRoutes, $failures, $serviceFailures, $failedUnresolvable, $bootOrderFailure));
+        }
+        if ($byController === [] && $pluginServices === []) {
+            $say(['booted' => true, 'routes' => []] + $asked);
         }
         $say(['booted' => true, 'routes' => $allRoutes, 'built' => true] + $asked);
     }

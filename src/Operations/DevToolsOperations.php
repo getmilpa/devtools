@@ -286,7 +286,7 @@ final class DevToolsOperations implements CommandProvider
                                 . 'Use start (the header and first section) and append (each next section, verbatim) only for a larger file. '
                                 . 'amend: exact, anchored or line-range edits to the draft by hash. '
                                 . 'reset: replace the draft with an exact copy of live PHP. '
-                                . 'discard: mode=discard removes the unfinished .milpa-part draft without modifying live PHP. '
+                                . 'discard: removes the unfinished .milpa-part draft without modifying live PHP. '
                                 . 'finish: verify and judge the assembled file — only finish claims any green. '
                                 . 'If finish fails, patch the draft in place with mode=amend instead of reset + start + append',
                         ],
@@ -742,6 +742,7 @@ final class DevToolsOperations implements CommandProvider
             ),
         ];
     }
+
     /**
      * The same operation, declaring that it amends the target it names — where the installed contract can carry it.
      *
@@ -751,17 +752,17 @@ final class DevToolsOperations implements CommandProvider
      * returned as it was declared and the session's floor keeps asking — the fail-closed answer an older house
      * wants anyway.
      */
-    /** @return array{type: 'string', description: string, 'x-milpa-source': array{tool: 'artifact:list', key: 'plugin'}} */
-    private static function pluginSelector(string $description): array
-    {
-        return ['type' => 'string', 'description' => $description, 'x-milpa-source' => ['tool' => 'artifact:list', 'key' => 'plugin']];
-    }
-
     private static function amendingItsNamedTarget(Operation $operation): Operation
     {
         return self::contractCarries('amendsNamedTarget')
             ? new Operation(...array_replace(get_object_vars($operation), ['amendsNamedTarget' => true]))
             : $operation;
+    }
+
+    /** @return array{type: 'string', description: string, 'x-milpa-source': array{tool: 'artifact:list', key: 'plugin'}} */
+    private static function pluginSelector(string $description): array
+    {
+        return ['type' => 'string', 'description' => $description, 'x-milpa-source' => ['tool' => 'artifact:list', 'key' => 'plugin']];
     }
 
     /**

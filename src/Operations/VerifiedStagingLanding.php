@@ -105,12 +105,18 @@ final class VerifiedStagingLanding
         return self::replaceVerified($this->target->part, $bytes, $mode, $this->current(...)) && $this->ownsDestination();
     }
 
-    /** Remove an existing regular staging sibling while preserving live PHP and the destination lock. */
-    public function discard(): bool
+    /** Remove an existing regular staging sibling while preserving live PHP and the destination lock.
+     *
+     * @param array<string,mixed> $success
+     *
+     * @return array<string,mixed>
+     */
+    public function discard(array $success): array
     {
-        $part = $this->target->part;
-        return $this->staging !== null && $this->current() && !is_link($part) && is_file($part)
-            && LandingFile::remove($part) && $this->ownsDestination() && LandingFile::absent($part);
+        if ($this->staging === null || !$this->current() || !LandingFile::remove($this->target->part)) {
+            return $this->abort("could not discard staging beside {$this->target->relative}");
+        }
+        return $this->ownsDestination() && LandingFile::absent($this->target->part) ? $success : $this->recover($this->staging);
     }
 
     /** Keep identical PHP in place. Its bytes and identity still have to pass the final check. */
@@ -180,8 +186,8 @@ final class VerifiedStagingLanding
     private function recover(LandingFile $staging): array
     {
         $part = $this->target->part;
-        return $this->abort('destination changed during staging cleanup')
-            + (self::replaceVerified($part, $staging->bytes, $staging->mode, static fn (): bool => LandingFile::absent($part), true) ? [] : ['restoration_incomplete' => true]);
+        $recovered = self::replaceVerified($part, $staging->bytes, $staging->mode, static fn (): bool => LandingFile::absent($part), true);
+        return $this->abort('destination changed during staging cleanup') + ($recovered ? [] : ['restoration_incomplete' => true]);
     }
 
     /** @param callable():bool $current */

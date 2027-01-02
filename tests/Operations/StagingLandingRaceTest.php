@@ -6,7 +6,7 @@ declare(strict_types=1);
 
 namespace Milpa\DevTools\Tests\Operations;
 
-use Milpa\DevTools\Operations\{ImplementHandler, LandingFile};
+use Milpa\DevTools\Operations\{ImplementHandler, ImplementStaging, LandingFile, VerifiedStagingLanding};
 use Milpa\DevTools\Support\{ProcessRunner, RootResolver};
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -232,14 +232,109 @@ final class StagingLandingRaceTest extends TestCase
             }
             PHP, $fault, null, 'discard');
         $this->assertNotVerified($result);
-        self::assertStringContainsString('could not discard staging', $result['error']);
-        self::assertSame($fault === 'lost-php' ? 'external PHP' : self::LIVE, file_get_contents($this->file));
-        self::assertSame(0o640, fileperms($this->file) & 0o777);
+        self::assertSame($fault === 'reappear' ? 'new sibling' : self::FINAL, file_get_contents($this->part));
+        self::assertSame([], glob(dirname($this->file) . '/.milpa-land-*'));
         if ($fault === 'lost-php') {
-            self::assertFileDoesNotExist($this->part);
+            self::assertSame('destination changed during staging cleanup', $result['error']);
+            self::assertTrue($result['restoration_incomplete']);
+            self::assertSame('external PHP', file_get_contents($this->file));
+            self::assertSame(0o600, fileperms($this->part) & 0o777);
+            self::assertSame(1, lstat($this->part)['nlink']);
+        } elseif ($fault === 'lock-replaced') {
+            self::assertStringContainsString('could not discard staging', $result['error']);
+            self::assertTrue($result['restoration_incomplete']);
+            self::assertSame(self::LIVE, file_get_contents($this->file));
+            self::assertSame(0o640, fileperms($this->file) & 0o777);
         } else {
-            self::assertSame($fault === 'reappear' ? 'new sibling' : self::FINAL, file_get_contents($this->part));
+            self::assertStringContainsString('could not discard staging', $result['error']);
+            self::assertArrayNotHasKey('restoration_incomplete', $result);
+            self::assertSame(self::LIVE, file_get_contents($this->file));
+            self::assertSame(0o640, fileperms($this->file) & 0o777);
         }
+    }
+
+    /** During cleanup recovery, the unlinked staging sibling is restored before live PHP is rolled back. */
+    public function testRecoveryRestoresStagingBeforeRollingBackLivePhp(): void
+    {
+        $eventsFile = $this->root . '/recovery-order.json';
+        $result = $this->child(<<<'PHP'
+            namespace Milpa\DevTools\Operations;
+            $GLOBALS['milpa_events'] = [];
+            $GLOBALS['milpa_part_exists_calls'] = 0;
+            function file_exists(string $path): bool {
+                if (str_ends_with($path, '.milpa-part')) {
+                    if (++$GLOBALS['milpa_part_exists_calls'] === 2) {
+                        return true;
+                    }
+                }
+                return \file_exists($path);
+            }
+            function link(string $target, string $link): bool {
+                if (str_ends_with($link, '.milpa-part')) {
+                    $GLOBALS['milpa_events'][] = 'recover-staging';
+                }
+                return \link($target, $link);
+            }
+            function rename(string $from, string $to): bool {
+                if (str_ends_with($to, '.php') && \file_get_contents($from) !== null && str_contains((string) \file_get_contents($from), '/* old */')) {
+                    $GLOBALS['milpa_events'][] = 'restore-live';
+                }
+                return \rename($from, $to);
+            }
+            register_shutdown_function(static function () use ($argv): void {
+                \file_put_contents($argv[2] . '/recovery-order.json', json_encode($GLOBALS['milpa_events'], JSON_THROW_ON_ERROR));
+            });
+            PHP, 'order', null, 'finish');
+        $this->assertNotVerified($result);
+        self::assertSame('destination changed during staging cleanup', $result['error']);
+        self::assertArrayNotHasKey('restoration_incomplete', $result);
+        self::assertSame(self::LIVE, file_get_contents($this->file));
+        self::assertSame(self::FINAL, file_get_contents($this->part));
+        self::assertSame(
+            ['recover-staging', 'restore-live'],
+            json_decode((string) file_get_contents($eventsFile), true, flags: JSON_THROW_ON_ERROR),
+        );
+    }
+
+    /** Discard rechecks both live PHP and staging snapshots before unlinking anything. */
+    public function testDiscardRefusesBeforeUnlinkingIfLiveOrStagingChangesAfterSnapshot(): void
+    {
+        $target = ImplementStaging::forFile($this->root, $this->file, 'Demo');
+        self::assertInstanceOf(ImplementStaging::class, $target);
+
+        // 1. Staging replaced with a symlink after snapshot -> refused before unlink, symlink untouched.
+        $outside = $this->root . '/outside-target';
+        file_put_contents($outside, 'keep');
+        $stagingChanged = VerifiedStagingLanding::run($target, 'discard', [], function (VerifiedStagingLanding $step) use ($target, $outside): array {
+            unlink($this->part);
+            symlink($outside, $this->part);
+            return $target->discard($step);
+        });
+        $this->assertNotVerified($stagingChanged);
+        self::assertStringContainsString('could not discard staging', $stagingChanged['error']);
+        self::assertArrayNotHasKey('restoration_incomplete', $stagingChanged);
+        self::assertTrue(is_link($this->part));
+        self::assertSame('keep', file_get_contents($outside));
+        self::assertSame(self::LIVE, file_get_contents($this->file));
+
+        // Restore regular staging for case 2.
+        unlink($this->part);
+        file_put_contents($this->part, self::FINAL);
+        chmod($this->part, 0o600);
+        $partInode = fileinode($this->part);
+
+        // 2. Live PHP modified after snapshot -> refused before unlink, original staging inode preserved.
+        $liveChanged = VerifiedStagingLanding::run($target, 'discard', [], function (VerifiedStagingLanding $step) use ($target): array {
+            file_put_contents($this->file, 'external PHP');
+            return $target->discard($step);
+        });
+        $this->assertNotVerified($liveChanged);
+        self::assertStringContainsString('could not discard staging', $liveChanged['error']);
+        self::assertTrue($liveChanged['restoration_incomplete']);
+        self::assertSame('external PHP', file_get_contents($this->file));
+        self::assertFileExists($this->part);
+        self::assertSame($partInode, fileinode($this->part));
+        self::assertSame(self::FINAL, file_get_contents($this->part));
     }
 
     public function testTemporaryDirectoryInsideEitherPluginTreeIsRefused(): void

@@ -103,10 +103,10 @@ final readonly class ImplementStaging
      */
     public function discard(VerifiedStagingLanding $step): array
     {
-        return $step->discard()
-            ? ['ok' => true, 'file' => $this->relative, 'staging' => $this->relative . ImplementHandler::STAGING_SUFFIX,
-                'staged' => false, 'discarded' => true, 'verified' => false, 'phase' => 'discard']
-            : ['ok' => false, 'error' => "could not discard staging beside {$this->relative}"];
+        return $step->discard([
+            'ok' => true, 'file' => $this->relative, 'staging' => $this->relative . ImplementHandler::STAGING_SUFFIX,
+            'staged' => false, 'discarded' => true, 'verified' => false, 'phase' => 'discard',
+        ]);
     }
 
     /** Report local evidence only. The host owns the trial state (0661).

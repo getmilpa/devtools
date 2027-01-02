@@ -119,6 +119,22 @@ final class StagingFactsTest extends TestCase
         self::assertIsString($landed['verified']);
         self::assertArrayNotHasKey('partial', $landed);
         self::assertFileDoesNotExist($file . '.milpa-part');
+
+        $started = $handler->handle($input + ['mode' => 'start', 'content' => '<?php // draft']);
+        self::assertTrue($started['ok'], $started['error'] ?? '');
+        $discarded = $handler->handle($input + ['mode' => 'discard']);
+        self::assertSame([
+            'ok' => true,
+            'file' => $file,
+            'staging' => $file . '.milpa-part',
+            'staged' => false,
+            'discarded' => true,
+            'verified' => false,
+            'phase' => 'discard',
+        ], $discarded);
+        self::assertDoesNotMatchRegularExpression(self::HOST_FLOW, json_encode($discarded, JSON_THROW_ON_ERROR));
+        self::assertFileDoesNotExist($file . '.milpa-part');
+        self::assertSame(self::LIVE, file_get_contents($file));
     }
 
     /** @return iterable<string, array{string, string}> */

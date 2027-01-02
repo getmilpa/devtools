@@ -263,8 +263,9 @@ final class DevToolsOperations implements CommandProvider
                     . 'Omit mode to write any complete file up to MAX_INLINE_BYTES (' . ImplementHandler::MAX_INLINE_BYTES
                     . ' bytes) in one call: it is faster. Only a larger file goes in parts: '
                     . 'mode=start with the first section, mode=append per section, mode=finish to verify and judge. '
-                    . 'If finish fails, patch the draft in place with mode=amend; mode=reset restores it from live PHP. '
-                    . 'Neither changes live PHP or verifies anything',
+                    . 'If finish fails, patch the draft in place with mode=amend; mode=reset restores it from live PHP; '
+                    . 'mode=discard removes the unfinished .milpa-part draft without modifying live PHP. '
+                    . 'None of those changes live PHP or verifies anything',
                 handler: [ImplementHandler::class, 'handle'],
                 inputSchema: [
                     'type' => 'object',
@@ -275,16 +276,17 @@ final class DevToolsOperations implements CommandProvider
                             'type' => 'string',
                             'description' => 'The COMPLETE PHP file (strict_types, the namespace its location dictates, '
                                 . 'a class by that name) — or, with mode=start/append, ONE section of it, each at most '
-                                . ImplementHandler::MAX_INLINE_BYTES . ' bytes; mode=amend/reset/finish take none',
+                                . ImplementHandler::MAX_INLINE_BYTES . ' bytes; mode=amend/reset/discard/finish take none',
                         ],
                         'mode' => [
                             'type' => 'string',
-                            'enum' => ['start', 'append', 'amend', 'reset', 'finish'],
+                            'enum' => ['start', 'append', 'amend', 'reset', 'discard', 'finish'],
                             'description' => 'Omit to write any complete file up to MAX_INLINE_BYTES ('
                                 . ImplementHandler::MAX_INLINE_BYTES . ' bytes) in one call: it is faster. '
                                 . 'Use start (the header and first section) and append (each next section, verbatim) only for a larger file. '
                                 . 'amend: exact, anchored or line-range edits to the draft by hash. '
                                 . 'reset: replace the draft with an exact copy of live PHP. '
+                                . 'discard: mode=discard removes the unfinished .milpa-part draft without modifying live PHP. '
                                 . 'finish: verify and judge the assembled file — only finish claims any green. '
                                 . 'If finish fails, patch the draft in place with mode=amend instead of reset + start + append',
                         ],

@@ -72,7 +72,10 @@ final class VerifiedStagingLanding
             return ['ok' => false, 'error' => 'replace_staging_sha256 requires inline implement and existing staging'];
         }
         if ($this->staging === null) {
-            return in_array($this->mode, ['append', 'amend', 'finish'], true) ? ['ok' => false, 'error' => "nothing to {$this->mode}: no staged work; open it with mode=start first"] : null;
+            return $this->mode === 'discard'
+                ? ['ok' => false, 'error' => "nothing to discard: no staged draft exists beside {$this->target->relative}"]
+                : (in_array($this->mode, ['append', 'amend', 'finish'], true)
+                    ? ['ok' => false, 'error' => "nothing to {$this->mode}: no staged work; open it with mode=start first"] : null);
         }
         if ($this->mode !== null) {
             return null;
@@ -100,6 +103,14 @@ final class VerifiedStagingLanding
     {
         $mode = $this->mode === 'reset' ? $this->live->mode : ($this->staging->mode ?? $this->live->mode);
         return self::replaceVerified($this->target->part, $bytes, $mode, $this->current(...)) && $this->ownsDestination();
+    }
+
+    /** Remove an existing regular staging sibling while preserving live PHP and the destination lock. */
+    public function discard(): bool
+    {
+        $part = $this->target->part;
+        return $this->staging !== null && $this->current() && !is_link($part) && is_file($part)
+            && LandingFile::remove($part) && $this->ownsDestination() && LandingFile::absent($part);
     }
 
     /** Keep identical PHP in place. Its bytes and identity still have to pass the final check. */

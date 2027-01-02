@@ -105,7 +105,7 @@ final class ImplementHandler
     public const STAGING_SUFFIX = '.milpa-part';
 
     /** The modes of the parts door; absent means single-shot, today's behavior byte for byte. */
-    private const MODES = ['start', 'append', 'amend', 'reset', 'finish'];
+    private const MODES = ['start', 'append', 'amend', 'reset', 'discard', 'finish'];
 
     /** Bare PHP identifier or namespace-qualified class name (no slash or traversal). */
     private const CLASS_NAME_PATTERN = '/^(?:\\\\?[A-Za-z_][A-Za-z0-9_]*)(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*$/';
@@ -163,6 +163,7 @@ final class ImplementHandler
             : VerifiedStagingLanding::run($target, $mode, $input, fn (VerifiedStagingLanding $step): array => match ($mode) {
                 null => $this->gate($target)->land($content, $step),
                 'finish' => $this->gate($target)->land($step->stagedBytes(), $step),
+                'discard' => $target->discard($step),
                 default => $target->write($step, $mode, $content),
             });
     }
@@ -177,7 +178,7 @@ final class ImplementHandler
             preg_match(self::PLUGIN_NAME_PATTERN, $plugin) !== 1 => "«{$plugin}» is not a plugin directory name",
             $mode !== null && !\in_array($mode, self::MODES, true) => 'unknown mode — omit it to land the complete file in one call, or land in parts: '
                 . 'mode=start, then mode=append per section, optionally mode=amend to repair staging, '
-                . 'mode=reset to restore staging from live PHP, then mode=finish',
+                . 'mode=reset to restore staging from live PHP, mode=discard to remove staging, then mode=finish',
             default => self::contentError($mode, $content, $input),
         };
     }
@@ -196,6 +197,7 @@ final class ImplementHandler
         return match ($mode) {
             'finish' => $content === '' ? null : 'mode=finish takes no `content` — sections travel with mode=append; finish verifies and judges what the parts assembled',
             'reset' => array_key_exists('content', $input) ? 'mode=reset takes no `content` — reset copies the current live PHP into staging' : null,
+            'discard' => array_key_exists('content', $input) ? 'mode=discard takes no `content` — discard removes the staged draft without modifying live PHP' : null,
             default => self::sectionError($content, $mode),
         };
     }

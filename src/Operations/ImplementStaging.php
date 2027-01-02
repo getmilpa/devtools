@@ -53,7 +53,7 @@ final readonly class ImplementStaging
         }
         return $resolved['file'] !== null
             ? self::forFile($root, $resolved['file'], $plugin)
-            : ['ok' => false, 'error' => in_array($mode, ['append', 'amend', 'reset', 'finish'], true)
+            : ['ok' => false, 'error' => in_array($mode, ['append', 'amend', 'reset', 'discard', 'finish'], true)
                 ? "nothing to {$mode}: no scaffold declares class «{$class}» in plugin «{$plugin}» — "
                     . 'scaffold it with `make`, then land the first section with mode=start'
                 : ImplementHandler::unscaffolded($plugin, $class, $mode === 'edit' ? 'editing' : 'filling')];
@@ -95,6 +95,18 @@ final readonly class ImplementStaging
         return $step->stage($bytes)
             ? $this->partial($mode, $bytes)
             : ['ok' => false, 'error' => "could not {$mode} staging beside {$this->relative}"];
+    }
+
+    /** Remove the staged sibling while preserving live PHP untouched.
+     *
+     * @return array<string,mixed>
+     */
+    public function discard(VerifiedStagingLanding $step): array
+    {
+        return $step->discard()
+            ? ['ok' => true, 'file' => $this->relative, 'staging' => $this->relative . ImplementHandler::STAGING_SUFFIX,
+                'staged' => false, 'discarded' => true, 'verified' => false, 'phase' => 'discard']
+            : ['ok' => false, 'error' => "could not discard staging beside {$this->relative}"];
     }
 
     /** Report local evidence only. The host owns the trial state (0661).

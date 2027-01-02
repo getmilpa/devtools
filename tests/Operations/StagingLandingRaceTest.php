@@ -200,6 +200,48 @@ final class StagingLandingRaceTest extends TestCase
         }
     }
 
+    #[DataProvider('cleanupFaults')]
+    public function testDiscardFailsClosedWhenUnlinkFailsOrDestinationChanges(string $fault): void
+    {
+        $result = $this->child(<<<'PHP'
+            namespace Milpa\DevTools\Operations;
+            function unlink(string $path): bool {
+                if (!str_ends_with($path, '.milpa-part')) {
+                    return \unlink($path);
+                }
+                $file = substr($path, 0, -strlen('.milpa-part'));
+                switch ($GLOBALS['argv'][3]) {
+                    case 'false': return false;
+                    case 'warning': return \unlink($path . '.missing');
+                    case 'pretend': return true;
+                    case 'reappear':
+                        \unlink($path);
+                        file_put_contents($path, 'new sibling');
+                        return true;
+                    case 'lost-php':
+                        \unlink($path);
+                        file_put_contents($file, 'external PHP');
+                        return true;
+                    case 'lock-replaced':
+                        $lock = realpath(sys_get_temp_dir()) . '/milpa-implement-' . hash('sha256', $file) . '.lock';
+                        \unlink($lock);
+                        touch($lock);
+                        return false;
+                }
+                throw new \LogicException('unknown fixture');
+            }
+            PHP, $fault, null, 'discard');
+        $this->assertNotVerified($result);
+        self::assertStringContainsString('could not discard staging', $result['error']);
+        self::assertSame($fault === 'lost-php' ? 'external PHP' : self::LIVE, file_get_contents($this->file));
+        self::assertSame(0o640, fileperms($this->file) & 0o777);
+        if ($fault === 'lost-php') {
+            self::assertFileDoesNotExist($this->part);
+        } else {
+            self::assertSame($fault === 'reappear' ? 'new sibling' : self::FINAL, file_get_contents($this->part));
+        }
+    }
+
     public function testTemporaryDirectoryInsideEitherPluginTreeIsRefused(): void
     {
         foreach (['src', 'tests'] as $tree) {
@@ -217,17 +259,17 @@ final class StagingLandingRaceTest extends TestCase
     /** Keep the namespace-local unlink override in one child process, never in the PHPUnit runtime.
      * @return array<string,mixed>
      */
-    private function child(string $setup, string $fault, ?string $temporary = null): array
+    private function child(string $setup, string $fault, ?string $temporary = null, string $mode = 'finish'): array
     {
         $code = $setup . <<<'PHP'
 
             require $argv[1];
             $handler = new \Milpa\DevTools\Operations\ImplementHandler(new \Milpa\DevTools\Support\RootResolver($argv[2]));
-            echo json_encode($handler->handle(['plugin' => 'Demo', 'class' => 'Sample', 'mode' => 'finish']), JSON_THROW_ON_ERROR);
+            echo json_encode($handler->handle(['plugin' => 'Demo', 'class' => 'Sample', 'mode' => $argv[4]]), JSON_THROW_ON_ERROR);
             PHP;
         $run = (new ProcessRunner())->run([
             PHP_BINARY, '-d', 'sys_temp_dir=' . ($temporary ?? sys_get_temp_dir()), '-r', $code,
-            dirname(__DIR__, 2) . '/vendor/autoload.php', $this->root, $fault,
+            dirname(__DIR__, 2) . '/vendor/autoload.php', $this->root, $fault, $mode,
         ], $this->root, 15);
         self::assertSame(0, $run['exit'], $run['output']);
         return json_decode($run['output'], true, flags: JSON_THROW_ON_ERROR);

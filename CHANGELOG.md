@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.63.1](https://github.com/getmilpa/devtools/compare/v0.63.0...v0.63.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **devtools:** probe bare class-string container registrations and guide behavior edits ([#291](https://github.com/getmilpa/devtools/issues/291)) ([6e9722b](https://github.com/getmilpa/devtools/commit/6e9722b14affbcceadd972c9f445d04cde92d831))
+
 ## [0.63.0](https://github.com/getmilpa/devtools/compare/v0.62.6...v0.63.0) (2027-01-02)
 
 

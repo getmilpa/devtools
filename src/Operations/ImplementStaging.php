@@ -101,11 +101,11 @@ final readonly class ImplementStaging
      *
      * @return array<string,mixed>
      */
-    public function discard(VerifiedStagingLanding $step): array
+    public function discard(VerifiedStagingLanding $step, string $phase = 'discard'): array
     {
         return $step->discard([
             'ok' => true, 'file' => $this->relative, 'staging' => $this->relative . ImplementHandler::STAGING_SUFFIX,
-            'staged' => false, 'discarded' => true, 'verified' => false, 'phase' => 'discard',
+            'staged' => false, 'discarded' => true, 'verified' => false, 'phase' => $phase,
         ]);
     }
 

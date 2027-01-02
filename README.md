@@ -234,7 +234,7 @@ makes no verification claim. Through a governed trial, promote the reset before 
 bounded `mode=amend` edits, then use `mode=finish` for the normal judges and publication.
 
 To abandon an unfinished draft altogether, call `implement` with `mode=discard`, the same
-`plugin` and `class`, and no `content`, `edits`, or `expected_sha256`. It removes the
+`plugin` and `class`, and no `content`, `edits`, `expected_sha256`, or `replace_staging_sha256`. It removes the
 `.milpa-part` staging sibling without modifying live PHP or claiming verification, and fails
 closed if no staged draft exists or if the target or staging path is unsafe.
 

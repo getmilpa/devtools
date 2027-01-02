@@ -163,7 +163,7 @@ final class ImplementHandler
             : VerifiedStagingLanding::run($target, $mode, $input, fn (VerifiedStagingLanding $step): array => match ($mode) {
                 null => $this->gate($target)->land($content, $step),
                 'finish' => $this->gate($target)->land($step->stagedBytes(), $step),
-                'discard' => $target->discard($step),
+                'discard' => $target->discard($step, $mode),
                 default => $target->write($step, $mode, $content),
             });
     }

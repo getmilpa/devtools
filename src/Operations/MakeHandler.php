@@ -125,7 +125,7 @@ final class MakeHandler
         $this->surface = $surface ?? ($mounted === null
             ? (new ServedRoutes())->houseSurface(...)
             : static fn (): array => ['booted' => false, 'commands' => [], 'livePluginAvailable' => false]);
-        $generadores = [
+        foreach ([
             new ControllerGenerator(),
             new EntityGenerator(),
             new PluginGenerator(),
@@ -139,8 +139,7 @@ final class MakeHandler
             new MigrationGenerator(),
             new JobGenerator(),
             new TestGenerator(),
-        ];
-        foreach ($generadores as $generador) {
+        ] as $generador) {
             $this->generadores[$generador->name()] = $generador;
         }
     }
@@ -594,7 +593,7 @@ final class MakeHandler
         $fields = self::argument($input, 'fields');
         if (trim($fields) !== '') {
             try {
-                $columns = $this->pageColumns($fields, $entity, trim(self::argument($input, 'public_when')), $columns);
+                $columns = $this->pageColumns($fields, $entity, trim(self::argument($input, 'public_when')), $columns, $plugin, $screen, $route);
             } catch (\Throwable $e) {
                 return $this->falla($e->getMessage());
             }
@@ -605,7 +604,7 @@ final class MakeHandler
                 return $made;
             }
         } else {
-            $error = $this->existingEntity($root, $plugin, $entity, $columns);
+            $error = $this->existingEntity($root, $plugin, $entity, $columns, $screen, $route);
             if ($error !== null) {
                 return $this->falla($error);
             }
@@ -638,19 +637,16 @@ final class MakeHandler
     /** Check the screen, then the required route and the underlying entity name. */
     private function pageRoute(string $screen, ?string $route, string $entity): string
     {
-        $error = match (true) {
-            preg_match('/\A[a-z][a-z0-9]*\z/', $screen) !== 1 =>
+        return match (true) {
+            preg_match('/\A[a-z][a-z0-9]*\z/', $screen) !== 1 => throw new \InvalidArgumentException(
                 "a page is named like its screen: lowercase letters and digits, starting with a letter — «{$screen}» is not",
-            $route === null => 'a page needs a route: route=/' . $screen,
-            preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $entity) !== 1 =>
+            ),
+            $route === null => throw new \InvalidArgumentException('a page needs a route: route=/' . $screen),
+            preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $entity) !== 1 => throw new \InvalidArgumentException(
                 'a page needs «entity»: the entity whose public rows it lists, e.g. entity=<Entity>',
-            default => null,
+            ),
+            default => $route,
         };
-        if ($error !== null) {
-            throw new \InvalidArgumentException($error);
-        }
-
-        return $route;
     }
 
     /**
@@ -661,15 +657,24 @@ final class MakeHandler
      *
      * @return list<string>
      */
-    private function pageColumns(string $fields, string $entity, string $publicWhen, array $columns): array
+    private function pageColumns(string $fields, string $entity, string $publicWhen, array $columns, string $plugin, string $screen, string $route): array
     {
         $kinds = array_column((new FieldParser())->parse($fields, false), 'phpType', 'name');
         if ($publicWhen === '') {
-            throw new \InvalidArgumentException("a page needs «public_when»: the bool field of {$entity} that decides a row is public — a page shows only those rows");
+            throw new \InvalidArgumentException(
+                "a page needs «public_when»: the bool field of {$entity} that decides a row is public — a page shows only those rows. "
+                . PageController::withoutPublicWhenGuidance($plugin, $screen, $route),
+            );
         }
         if (($kinds[$publicWhen] ?? null) !== 'bool') {
-            throw new \InvalidArgumentException("«{$publicWhen}» is not a bool field of {$entity}; its bool fields are: "
-                . (implode(', ', array_keys($kinds, 'bool', true)) ?: 'none'));
+            $boolFields = array_keys($kinds, 'bool', true);
+            $fallback = $boolFields === [] ? '. ' . PageController::withoutPublicWhenGuidance($plugin, $screen, $route) : '';
+
+            throw new \InvalidArgumentException(
+                "«{$publicWhen}» is not a bool field of {$entity}; its bool fields are: "
+                . ($boolFields !== [] ? implode(', ', $boolFields) : 'none')
+                . $fallback,
+            );
         }
         foreach ($columns as $column) {
             if (!isset($kinds[$column])) {
@@ -682,7 +687,7 @@ final class MakeHandler
     }
 
     /** @param list<string> $columns */
-    private function existingEntity(string $root, string $plugin, string $entity, array $columns): ?string
+    private function existingEntity(string $root, string $plugin, string $entity, array $columns, string $screen, string $route): ?string
     {
         [, $appDir] = ComposerAutoload::primaryNamespace($root) ?? ['App', 'src'];
         $file = $root . '/' . trim($appDir, '/') . '/Plugins/' . $plugin . '/Entities/' . $entity . '.php';
@@ -694,7 +699,8 @@ final class MakeHandler
         }
         if (!str_contains((string) file_get_contents($file), 'const PUBLIC_WHEN')) {
             return "{$entity} declares no PUBLIC_WHEN, so nothing of it is public and no page can list it: "
-                . 'scaffold it with public_when=<its bool field> (make what=entity … force=true), or add that constant';
+                . 'scaffold it with public_when=<its bool field> (make what=entity … force=true), or add that constant. '
+                . PageController::withoutPublicWhenGuidance($plugin, $screen, $route);
         }
 
         return null;

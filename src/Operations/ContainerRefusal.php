@@ -19,6 +19,12 @@ use Milpa\DevTools\Make\ControllerDependencies;
 /**
  * Formats container-construction refusals for routed controllers, plugins, and shared repository bindings.
  *
+ * @phpstan-import-type UnresolvableParam from ConstructionProbe
+ * @phpstan-import-type ControllerFailure from ConstructionProbe
+ * @phpstan-import-type ServiceFailure from ConstructionProbe
+ * @phpstan-import-type BootOrderFailure from ConstructionProbe
+ * @phpstan-import-type ProbeResult from ConstructionProbe
+ *
  * @internal
  */
 final class ContainerRefusal
@@ -73,11 +79,13 @@ final class ContainerRefusal
     /**
      * Format the container refusal for a failed {@see ConstructionProbe::probe()} result.
      *
-     * @param array{routes?: list<string>, error?: string, service?: string, target_class?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, service_failures?: list<array{service: string, target_class?: string, id_is_type?: bool, origin?: string, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}} $built
+     * @param ProbeResult $built
      */
     public static function refusalFor(string $plugin, string $class, array $built): string
     {
         $serviceFailures = self::serviceFailureEntries($built);
+        $bootOrder = $built['boot_order_failure'] ?? null;
+        $bootExtra = $bootOrder === null ? '' : "\nAdditional plugin boot-order failure observed:\n" . self::bootOrderDetail($plugin, $bootOrder);
         if (($built['shared_repositories'] ?? []) !== []) {
             return self::sharedRepositoryRefusal(
                 $plugin,
@@ -90,24 +98,51 @@ final class ContainerRefusal
                 $built['unresolvable'] ?? [],
                 ($built['controller_takes_repository'] ?? false) === true,
                 $serviceFailures,
-            );
+            ) . $bootExtra;
         }
         if (($built['failures'] ?? []) !== []) {
-            return self::pluginRefusal($plugin, $built['failures'], $serviceFailures);
+            return self::pluginRefusal($plugin, $built['failures'], $serviceFailures) . $bootExtra;
         }
         if ($serviceFailures !== []) {
-            return self::serviceRefusal($plugin, $class, $serviceFailures);
+            return self::serviceRefusal($plugin, $class, $serviceFailures) . $bootExtra;
+        }
+        if ($bootOrder !== null) {
+            return self::bootOrderRefusal($plugin, $bootOrder);
         }
 
         return self::refusal($plugin, $class, $built['routes'] ?? [], $built['error'] ?? '', $built['unresolvable'] ?? []);
     }
 
     /**
+     * Format the refusal when a plugin's `boot()` fails if booted ahead of earlier sibling plugins.
+     *
+     * @param BootOrderFailure $failure
+     */
+    public static function bootOrderRefusal(string $plugin, array $failure): string
+    {
+        return 'refused: ' . self::bootOrderDetail($plugin, $failure);
+    }
+
+    /** @param BootOrderFailure $failure */
+    private static function bootOrderDetail(string $plugin, array $failure): string
+    {
+        $pluginName = $failure['plugin'] !== '' ? $failure['plugin'] : $plugin;
+        $service = $failure['service'];
+        $missing = $service !== '' ? "«{$service}»" : 'a sibling plugin service';
+        $serviceExpr = $service !== '' ? var_export($service, true) : 'SiblingService::class';
+
+        return "«{$pluginName}» depends on plugin boot order — when booted before earlier sibling plugins, {$plugin}::boot() failed to resolve {$missing}.\n"
+            . "Plugins must remain boot-order independent: resolve sibling plugin services lazily inside a container factory closure or route/operation handler instead of calling \$container->get() eagerly in boot(), or declare the dependency explicitly via `provides`/`requires` in #[PluginMetadata].\n"
+            . "Example inside {$plugin}::boot():\n"
+            . "  \$this->container->registerService(MyService::class, fn (\\Milpa\\Interfaces\\Di\\DIContainerInterface \$c): MyService => new MyService(\$c->get({$serviceExpr})));";
+    }
+
+    /**
      * Normalize registered-service failure entries from a failed probe payload.
      *
-     * @param array{routes?: list<string>, error?: string, service?: string, target_class?: string, unresolvable?: list<array{parameter: string, type: string}>, service_failures?: list<array{service: string, target_class?: string, id_is_type?: bool, origin?: string, error: string, unresolvable: list<array{parameter: string, type: string}>}>} $built
+     * @param ProbeResult $built
      *
-     * @return list<array{service: string, target_class?: string, id_is_type?: bool, origin?: string, error: string, unresolvable: list<array{parameter: string, type: string}>}>
+     * @return list<ServiceFailure>
      */
     private static function serviceFailureEntries(array $built): array
     {
@@ -128,12 +163,12 @@ final class ContainerRefusal
     /**
      * Format the refusal when the container registers `RepositoryInterface::class` or `AtomicRepository::class` directly.
      *
-     * @param list<string>                                                                                                                                                       $routes
-     * @param list<string>                                                                                                                                                       $sharedRepositories
-     * @param array<string, string>                                                                                                                                              $origins
-     * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>                                   $failures
-     * @param list<array{parameter: string, type: string}>                                                                                                                       $unresolvable
-     * @param list<array{service: string, target_class?: string, id_is_type?: bool, origin?: string, error: string, unresolvable: list<array{parameter: string, type: string}>}> $serviceFailures
+     * @param list<string>            $routes
+     * @param list<string>            $sharedRepositories
+     * @param array<string, string>   $origins
+     * @param list<ControllerFailure> $failures
+     * @param list<UnresolvableParam> $unresolvable
+     * @param list<ServiceFailure>    $serviceFailures
      */
     public static function sharedRepositoryRefusal(
         string $plugin,
@@ -175,20 +210,19 @@ final class ContainerRefusal
     /**
      * Format the refusal when editing a plugin leaves one or more of its routed controllers unbuildable.
      *
-     * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>                                   $failures
-     * @param list<array{service: string, target_class?: string, id_is_type?: bool, origin?: string, error: string, unresolvable: list<array{parameter: string, type: string}>}> $serviceFailures
+     * @param list<ControllerFailure> $failures
+     * @param list<ServiceFailure>    $serviceFailures
      */
     public static function pluginRefusal(string $plugin, array $failures, array $serviceFailures = []): string
     {
-        $items = $allUnresolvable = [];
+        $allUnresolvable = [];
         foreach ($failures as $failure) {
-            $items[] = '  - ' . $failure['controller'] . ' (' . implode(' and ', $failure['routes']) . '): ' . $failure['error'] . '.' . self::missingText($failure['unresolvable']);
             array_push($allUnresolvable, ...$failure['unresolvable']);
         }
         ['container' => $takesContainer, 'repositories' => $repositories, 'types' => $types] = self::partitionUnresolvable($allUnresolvable);
 
         $text = "refused: «{$plugin}» broke construction of its routed controller(s) through the container:\n"
-            . implode("\n", $items) . "\n" . ControllerDependencies::RULE . "\n"
+            . self::controllerFailureLines($failures) . "\n" . ControllerDependencies::RULE . "\n"
             . ($takesContainer ? self::containerWarning('the controller') : '')
             . ($repositories !== [] ? self::repositoryWarning($plugin, 'the controller') : '');
         $tail = $types === []
@@ -202,7 +236,7 @@ final class ContainerRefusal
     /**
      * Format the refusal when one or more explicitly registered container services cannot be built.
      *
-     * @param list<array{service: string, target_class?: string, id_is_type?: bool, origin?: string, error: string, unresolvable: list<array{parameter: string, type: string}>}> $serviceFailures
+     * @param list<ServiceFailure> $serviceFailures
      */
     public static function serviceRefusal(string $plugin, string $class, array $serviceFailures): string
     {
@@ -213,50 +247,60 @@ final class ContainerRefusal
         ['repositories' => $repositories] = self::partitionUnresolvable($allUnresolvable);
         $first = $serviceFailures[0] ?? ['service' => $class, 'error' => 'registered service construction failed', 'unresolvable' => []];
         $serviceEdit = $class !== $plugin;
-        $singleServiceEdit = $serviceEdit && \count($serviceFailures) === 1;
-        $origin = isset($first['origin']) && $first['origin'] !== '' ? $first['origin'] : null;
-
-        if ($singleServiceEdit) {
-            $header = "refused: the house cannot build registered service «{$first['service']}» through the container: {$first['error']}."
-                . self::missingText($first['unresolvable']) . "\n"
-                . ($origin !== null ? "Registered at: {$origin}.\n" : '');
-        } else {
-            $items = array_map(
-                static fn (array $f): string => '  - ' . $f['service']
-                    . (isset($f['origin']) && $f['origin'] !== '' ? " (registered at {$f['origin']})" : '')
-                    . ': ' . $f['error'] . '.' . self::missingText($f['unresolvable']),
-                $serviceFailures,
-            );
-            $header = ($serviceEdit
-                ? "refused: the house cannot build registered service(s) targeting «{$class}» through the container:\n"
-                : "refused: «{$plugin}» registered service(s) in the container that cannot be built:\n")
-                . implode("\n", $items) . "\n";
-        }
-
         $isType = self::serviceIdIsType($first);
-        $targetShort = self::targetShortName($first, $singleServiceEdit ? $class : '');
-        $factoryRule = self::serviceFactoryRule($first['service'], $targetShort, $isType);
+        $targetShort = self::targetShortName($first, $serviceEdit && \count($serviceFailures) === 1 ? $class : '');
         $repoNote = $repositories !== []
             ? "Resolve per-entity repositories inside the factory via \$c->get(Entity::class . 'Repository') — never register Milpa\\Data\\RepositoryInterface::class or Milpa\\Data\\AtomicRepository::class directly.\n"
             : '';
-        $idRef = $isType ? self::shortName($first['service']) . '::class' : var_export($first['service'], true);
+
+        return self::serviceRefusalHeader($plugin, $class, $serviceEdit, $first, $serviceFailures)
+            . self::serviceFactoryRule($first['service'], $targetShort, $isType)
+            . $repoNote
+            . self::serviceRefusalTail($plugin, $class, $serviceEdit, $first['service'], $targetShort, $isType, $serviceFailures);
+    }
+
+    /**
+     * Format the leading refusal summary for single-service vs multi-service failures.
+     *
+     * @param ServiceFailure       $first
+     * @param list<ServiceFailure> $serviceFailures
+     */
+    private static function serviceRefusalHeader(string $plugin, string $class, bool $serviceEdit, array $first, array $serviceFailures): string
+    {
+        if ($serviceEdit && \count($serviceFailures) === 1) {
+            $origin = isset($first['origin']) && $first['origin'] !== '' ? "Registered at: {$first['origin']}.\n" : '';
+
+            return "refused: the house cannot build registered service «{$first['service']}» through the container: {$first['error']}."
+                . self::missingText($first['unresolvable']) . "\n" . $origin;
+        }
+
+        return ($serviceEdit
+            ? "refused: the house cannot build registered service(s) targeting «{$class}» through the container:\n"
+            : "refused: «{$plugin}» registered service(s) in the container that cannot be built:\n")
+            . self::serviceFailureLines($serviceFailures, true) . "\n";
+    }
+
+    /**
+     * Format the closing remediation guidance for broken registered-service bindings.
+     *
+     * @param list<ServiceFailure> $serviceFailures
+     */
+    private static function serviceRefusalTail(string $plugin, string $class, bool $serviceEdit, string $serviceId, string $targetShort, bool $isType, array $serviceFailures): string
+    {
+        $idRef = $isType ? self::shortName($serviceId) . '::class' : var_export($serviceId, true);
         $externalOrigins = array_values(array_unique(array_filter(
             array_map(static fn (array $f): string => $f['origin'] ?? '', $serviceFailures),
             static fn (string $at): bool => $at !== '' && !str_starts_with($at, $plugin . '.php:'),
         )));
         $where = $externalOrigins !== [] ? 'at ' . implode(', ', $externalOrigins) : "in {$plugin}::boot()";
         $subject = $externalOrigins !== [] ? 'it' : "{$plugin}::boot()";
-        if ($serviceEdit) {
-            $tail = $isType
-                ? "Update the registration {$where} to pass an instance or lazy factory closure (if {$subject} currently binds {$idRef} as a bare class string while this constructor is not yet landed, replace it {$where} with an instance or lazy factory closure using today's constructor — or remove that registration — first, then implement {$class} again)."
-                : "Update the registration {$where} to pass an already-built instance for {$idRef} or switch the key to {$targetShort}::class with a lazy factory closure (if {$subject} currently binds {$idRef} as a bare class string while this constructor is not yet landed, update it {$where} using today's constructor — or remove that registration — first, then implement {$class} again).";
-        } else {
-            $tail = $isType
-                ? "Fix the registration {$where} (pass an instance or lazy factory closure, and ensure any collaborators it fetches are registered) or the service constructor so every registered service builds through the container."
-                : "Fix the registration {$where} (pass an already-built instance for {$idRef}, or register a lazy factory closure under {$targetShort}::class) or the service constructor so every registered service builds through the container.";
-        }
 
-        return $header . $factoryRule . $repoNote . $tail;
+        return match (true) {
+            $serviceEdit && $isType => "Update the registration {$where} to pass an instance or lazy factory closure (if {$subject} currently binds {$idRef} as a bare class string while this constructor is not yet landed, replace it {$where} with an instance or lazy factory closure using today's constructor — or remove that registration — first, then implement {$class} again).",
+            $serviceEdit => "Update the registration {$where} to pass an already-built instance for {$idRef} or switch the key to {$targetShort}::class with a lazy factory closure (if {$subject} currently binds {$idRef} as a bare class string while this constructor is not yet landed, update it {$where} using today's constructor — or remove that registration — first, then implement {$class} again).",
+            $isType => "Fix the registration {$where} (pass an instance or lazy factory closure, and ensure any collaborators it fetches are registered) or the service constructor so every registered service builds through the container.",
+            default => "Fix the registration {$where} (pass an already-built instance for {$idRef}, or register a lazy factory closure under {$targetShort}::class) or the service constructor so every registered service builds through the container.",
+        };
     }
 
     /**
@@ -298,16 +342,15 @@ final class ContainerRefusal
     /**
      * Surfaces any additional controller or registered-service construction failures observed alongside a shared repository registration.
      *
-     * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>                                   $failures
-     * @param list<array{parameter: string, type: string}>                                                                                                                       $unresolvable
-     * @param list<array{service: string, target_class?: string, id_is_type?: bool, origin?: string, error: string, unresolvable: list<array{parameter: string, type: string}>}> $serviceFailures
+     * @param list<ControllerFailure> $failures
+     * @param list<UnresolvableParam> $unresolvable
+     * @param list<ServiceFailure>    $serviceFailures
      */
     private static function extraFailuresText(string $class, array $failures, array $unresolvable, array $serviceFailures = []): string
     {
         $text = '';
         if ($failures !== []) {
-            $lines = array_map(static fn (array $f): string => '  - ' . $f['controller'] . ' (' . implode(' and ', $f['routes']) . '): ' . $f['error'] . '.' . self::missingText($f['unresolvable']), $failures);
-            $text .= "\nAdditional controller construction failure(s) observed:\n" . implode("\n", $lines);
+            $text .= "\nAdditional controller construction failure(s) observed:\n" . self::controllerFailureLines($failures);
         } elseif ($serviceFailures === [] && $unresolvable !== []) {
             $text .= "\nAdditional unresolvable dependency on «{$class}»:" . self::missingText($unresolvable);
         }
@@ -318,19 +361,30 @@ final class ContainerRefusal
     /**
      * Surfaces registered-service failures alongside another container refusal.
      *
-     * @param list<array{service: string, target_class?: string, id_is_type?: bool, origin?: string, error: string, unresolvable: list<array{parameter: string, type: string}>}> $serviceFailures
+     * @param list<ServiceFailure> $serviceFailures
      */
     private static function extraServiceFailuresText(array $serviceFailures): string
     {
         if ($serviceFailures === []) {
             return '';
         }
-        $lines = array_map(static fn (array $f): string => '  - ' . $f['service'] . ': ' . $f['error'] . '.' . self::missingText($f['unresolvable']), $serviceFailures);
         $first = $serviceFailures[0];
 
         return "\nAdditional registered service construction failure(s) observed:\n"
-            . implode("\n", $lines) . "\n"
+            . self::serviceFailureLines($serviceFailures) . "\n"
             . rtrim(self::serviceFactoryRule($first['service'], self::targetShortName($first), self::serviceIdIsType($first)));
+    }
+
+    /** @param list<ControllerFailure> $failures */
+    private static function controllerFailureLines(array $failures): string
+    {
+        return implode("\n", array_map(static fn (array $f): string => '  - ' . $f['controller'] . ' (' . implode(' and ', $f['routes']) . '): ' . $f['error'] . '.' . self::missingText($f['unresolvable']), $failures));
+    }
+
+    /** @param list<ServiceFailure> $serviceFailures */
+    private static function serviceFailureLines(array $serviceFailures, bool $withOrigin = false): string
+    {
+        return implode("\n", array_map(static fn (array $f): string => '  - ' . $f['service'] . ($withOrigin && isset($f['origin']) && $f['origin'] !== '' ? " (registered at {$f['origin']})" : '') . ': ' . $f['error'] . '.' . self::missingText($f['unresolvable']), $serviceFailures));
     }
 
     /** @param array{service: string, target_class?: string, id_is_type?: bool} $entry */

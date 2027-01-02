@@ -64,6 +64,18 @@ final class PageController
             . " To declare it as a screen instead: {$prerequisite['action']}";
     }
 
+    /**
+     * Actionable fallback appended to `make what=page` refusals when no boolean `PUBLIC_WHEN` predicate applies.
+     */
+    public static function withoutPublicWhenGuidance(string $plugin, string $screen, string $route): string
+    {
+        $controller = ucfirst($screen) . 'Controller';
+
+        return 'For a multi-entity or non-public-flag page without PUBLIC_WHEN, scaffold a declarative page controller instead: '
+            . "make what=controller plugin={$plugin} name={$controller} returns=page route={$route} "
+            . '(uses PublicPage + DesignTokens::urls() with zero inline styles).';
+    }
+
     private static function composes(string $root): bool
     {
         $file = rtrim($root, '/') . self::PUBLIC_PAGE;

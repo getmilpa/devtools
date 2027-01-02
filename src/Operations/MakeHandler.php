@@ -125,7 +125,7 @@ final class MakeHandler
         $this->surface = $surface ?? ($mounted === null
             ? (new ServedRoutes())->houseSurface(...)
             : static fn (): array => ['booted' => false, 'commands' => [], 'livePluginAvailable' => false]);
-        $generadores = [
+        foreach ([
             new ControllerGenerator(),
             new EntityGenerator(),
             new PluginGenerator(),
@@ -139,8 +139,7 @@ final class MakeHandler
             new MigrationGenerator(),
             new JobGenerator(),
             new TestGenerator(),
-        ];
-        foreach ($generadores as $generador) {
+        ] as $generador) {
             $this->generadores[$generador->name()] = $generador;
         }
     }
@@ -638,19 +637,16 @@ final class MakeHandler
     /** Check the screen, then the required route and the underlying entity name. */
     private function pageRoute(string $screen, ?string $route, string $entity): string
     {
-        $error = match (true) {
-            preg_match('/\A[a-z][a-z0-9]*\z/', $screen) !== 1 =>
+        return match (true) {
+            preg_match('/\A[a-z][a-z0-9]*\z/', $screen) !== 1 => throw new \InvalidArgumentException(
                 "a page is named like its screen: lowercase letters and digits, starting with a letter — «{$screen}» is not",
-            $route === null => 'a page needs a route: route=/' . $screen,
-            preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $entity) !== 1 =>
+            ),
+            $route === null => throw new \InvalidArgumentException('a page needs a route: route=/' . $screen),
+            preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $entity) !== 1 => throw new \InvalidArgumentException(
                 'a page needs «entity»: the entity whose public rows it lists, e.g. entity=<Entity>',
-            default => null,
+            ),
+            default => $route,
         };
-        if ($error !== null) {
-            throw new \InvalidArgumentException($error);
-        }
-
-        return $route;
     }
 
     /**

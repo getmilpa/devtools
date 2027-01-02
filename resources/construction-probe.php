@@ -281,6 +281,15 @@ try {
 }
 $asked = [];
 /**
+ * @param list<array{service: string, target_class?: string, id_is_type?: bool, origin?: string, error: string, unresolvable: list<array{parameter: string, type: string}>}> $serviceFailures
+ *
+ * @return array<string, mixed>
+ */
+$serviceMetaOf = static fn (array $serviceFailures): array => $serviceFailures === []
+    ? []
+    : (['service' => $serviceFailures[0]['service'], 'service_failures' => $serviceFailures]
+        + (isset($serviceFailures[0]['target_class']) ? ['target_class' => $serviceFailures[0]['target_class']] : []));
+/**
  * @param list<string>                                                                                                                                         $targetRoutes
  * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>                     $extraFailures
  * @param list<array{parameter: string, type: string}>                                                                                                         $extraUnresolvable
@@ -288,10 +297,8 @@ $asked = [];
  *
  * @return array<string, mixed>
  */
-$sharedRepositoryFailure = static function (array $targetRoutes, array $extraFailures = [], array $extraUnresolvable = [], bool $takesRepository = false, array $extraServiceFailures = []) use (&$asked, $sharedRepositories, $sharedRepositoryOrigins): array {
+$sharedRepositoryFailure = static function (array $targetRoutes, array $extraFailures = [], array $extraUnresolvable = [], bool $takesRepository = false, array $extraServiceFailures = []) use (&$asked, $sharedRepositories, $sharedRepositoryOrigins, $serviceMetaOf): array {
     $origins = $sharedRepositoryOrigins();
-    $serviceMeta = $extraServiceFailures === [] ? [] : (['service' => $extraServiceFailures[0]['service'], 'service_failures' => $extraServiceFailures]
-        + (isset($extraServiceFailures[0]['target_class']) ? ['target_class' => $extraServiceFailures[0]['target_class']] : []));
 
     return [
         'booted' => true,
@@ -304,7 +311,7 @@ $sharedRepositoryFailure = static function (array $targetRoutes, array $extraFai
         + ($origins !== [] ? ['shared_repository_origins' => $origins] : [])
         + ($takesRepository ? ['controller_takes_repository' => true] : [])
         + ($extraFailures !== [] ? ['controller' => $extraFailures[0]['controller'], 'failures' => $extraFailures] : [])
-        + $serviceMeta
+        + $serviceMetaOf($extraServiceFailures)
         + $asked;
 };
 /**
@@ -316,12 +323,10 @@ $sharedRepositoryFailure = static function (array $targetRoutes, array $extraFai
  *
  * @return array<string, mixed>
  */
-$buildFailurePayload = static function (array $allRoutes, array $failedRoutes, array $failures, array $serviceFailures, array $failedUnresolvable) use (&$asked, $sharedRepositories, $sharedRepositoryFailure): array {
+$buildFailurePayload = static function (array $allRoutes, array $failedRoutes, array $failures, array $serviceFailures, array $failedUnresolvable) use (&$asked, $sharedRepositories, $sharedRepositoryFailure, $serviceMetaOf): array {
     if ($sharedRepositories !== []) {
         return $sharedRepositoryFailure($allRoutes, $failures, $failedUnresolvable, false, $serviceFailures);
     }
-    $serviceMeta = $serviceFailures === [] ? [] : (['service' => $serviceFailures[0]['service'], 'service_failures' => $serviceFailures]
-        + (isset($serviceFailures[0]['target_class']) ? ['target_class' => $serviceFailures[0]['target_class']] : []));
 
     return [
         'booted' => true,
@@ -331,7 +336,7 @@ $buildFailurePayload = static function (array $allRoutes, array $failedRoutes, a
         'unresolvable' => $failedUnresolvable,
     ]
         + ($failures !== [] ? ['controller' => $failures[0]['controller'], 'failures' => $failures] : [])
-        + $serviceMeta
+        + $serviceMetaOf($serviceFailures)
         + $asked;
 };
 
@@ -541,22 +546,42 @@ $inspectBareService = static function (string $serviceId, string $targetClass): 
         return ['ok' => false, 'unresolvable' => [], 'id_is_type' => $idIsType];
     }
 };
-/** @return array<string, list<string>>|null null when $target is not an actually-booted plugin */
-$pluginRoutesByController = static function (string $target) use ($kernel, $formatRoute): ?array {
+/**
+ * Index all actually-booted plugins once: class, source file, namespace prefix, and instances.
+ *
+ * @return array<string, array{class: string, file: string, prefix: string, instances: list<object>}>
+ */
+$collectBootedPlugins = static function () use ($kernel): array {
     $bootedNames = array_flip($kernel->bootedPluginNames());
-    $booted = false;
-    $registered = [];
+    $info = [];
     foreach ($kernel->plugins() as $plugin) {
-        if (ltrim($plugin::class, '\\') !== $target) {
-            continue;
-        }
+        $pluginClass = ltrim($plugin::class, '\\');
+        $ref = new \ReflectionClass($plugin);
         $meta = class_exists(\Milpa\Attributes\PluginMetadata::class)
-            ? (new \ReflectionClass($plugin))->getAttributes(\Milpa\Attributes\PluginMetadata::class)
+            ? $ref->getAttributes(\Milpa\Attributes\PluginMetadata::class)
             : [];
         if ($meta !== [] && !isset($bootedNames[$meta[0]->newInstance()->name])) {
             continue;
         }
-        $booted = true;
+        $info[$pluginClass] ??= [
+            'class' => $pluginClass,
+            'file' => \is_string($file = $ref->getFileName()) ? $file : '',
+            'prefix' => ($at = strrpos($pluginClass, '\\')) === false ? '' : substr($pluginClass, 0, $at + 1),
+            'instances' => [],
+        ];
+        $info[$pluginClass]['instances'][] = $plugin;
+    }
+
+    return $info;
+};
+/**
+ * @param array{class: string, file: string, prefix: string, instances: list<object>} $targetInfo
+ *
+ * @return array<string, list<string>>
+ */
+$pluginRoutesByController = static function (array $targetInfo) use ($kernel, $formatRoute): array {
+    $registered = [];
+    foreach ($targetInfo['instances'] as $plugin) {
         if (interface_exists(\Milpa\Runtime\Http\RouteProviderInterface::class)
             && $plugin instanceof \Milpa\Runtime\Http\RouteProviderInterface) {
             try {
@@ -570,11 +595,7 @@ $pluginRoutesByController = static function (string $target) use ($kernel, $form
             }
         }
     }
-    if (!$booted) {
-        return null;
-    }
-    $slash = strrpos($target, '\\');
-    $prefix = $slash === false ? '' : substr($target, 0, $slash + 1);
+    $prefix = $targetInfo['prefix'];
     $byController = [];
     foreach ($kernel->router()->routes() as $route) {
         if ($route->handler === null) {
@@ -646,10 +667,11 @@ if ($routes === []) {
     }
 
     if ($isPlugin) {
-        $byController = $pluginRoutesByController($normalizedClass);
-        if ($byController === null) {
+        $bootedPluginInfo = $collectBootedPlugins();
+        if (!isset($bootedPluginInfo[$normalizedClass])) {
             $say(['booted' => true, 'routes' => []] + $asked);
         }
+        $byController = $pluginRoutesByController($bootedPluginInfo[$normalizedClass]);
         $allRoutes = $byController === [] ? [] : array_merge(...array_values($byController));
         if ($byController !== []) {
             if ($sharedRepositories !== []) {
@@ -674,24 +696,6 @@ if ($routes === []) {
         }
         // Attribute bare definitions AFTER controller construction (exit-only origin check) across booted plugins:
         // unique plugin class file decides first, then unique id namespace prefix, then unique sibling file.
-        $bootedNames = array_flip($kernel->bootedPluginNames());
-        $bootedPluginInfo = [];
-        foreach ($kernel->plugins() as $plugin) {
-            $pluginClass = ltrim($plugin::class, '\\');
-            $meta = class_exists(\Milpa\Attributes\PluginMetadata::class)
-                ? (new \ReflectionClass($plugin))->getAttributes(\Milpa\Attributes\PluginMetadata::class)
-                : [];
-            if ($meta !== [] && !isset($bootedNames[$meta[0]->newInstance()->name])) {
-                continue;
-            }
-            $file = (new \ReflectionClass($pluginClass))->getFileName();
-            $at = strrpos($pluginClass, '\\');
-            $bootedPluginInfo[$pluginClass] = [
-                'class' => $pluginClass,
-                'file' => \is_string($file) ? $file : '',
-                'prefix' => $at === false ? '' : substr($pluginClass, 0, $at + 1),
-            ];
-        }
         $ownerOf = static function (string $normId, ?string $origin) use ($bootedPluginInfo, $originMatchesPlugin): ?string {
             $own = $named = $sibling = [];
             $originBase = $origin !== null ? basename((string) preg_replace('/:\d+$/', '', $origin)) : null;

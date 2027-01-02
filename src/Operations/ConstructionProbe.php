@@ -77,7 +77,7 @@ final class ConstructionProbe
      * `declaration` is there, alone, when the contract of a declared operation cannot be derived — of this class, or
      * of one that keeps the house down while this class is not itself a sound operation: the contract's own sentence.
      *
-     * @return array{unjudged?: string, declaration?: string, routes?: list<string>, built?: bool, controller?: string, service?: string, error?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, service_failures?: list<array{service: string, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}}
+     * @return array{unjudged?: string, declaration?: string, routes?: list<string>, built?: bool, controller?: string, service?: string, target_class?: string, error?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, service_failures?: list<array{service: string, target_class?: string, id_is_type?: bool, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}}
      */
     public function probe(string $root, string $class): array
     {
@@ -101,7 +101,7 @@ final class ConstructionProbe
      *
      * @param array<mixed> $answer
      *
-     * @return array{unjudged?: string, declaration?: string, routes?: list<string>, built?: bool, controller?: string, service?: string, error?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, service_failures?: list<array{service: string, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}}
+     * @return array{unjudged?: string, declaration?: string, routes?: list<string>, built?: bool, controller?: string, service?: string, target_class?: string, error?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, service_failures?: list<array{service: string, target_class?: string, id_is_type?: bool, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}}
      */
     private static function interpretAnswer(array $answer): array
     {
@@ -180,7 +180,7 @@ final class ConstructionProbe
      * @param array{}|array{operation: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}} $asked
      * @param list<string>                                                                                                                        $shared
      *
-     * @return array{routes: list<string>, built: bool, controller?: string, service?: string, error: string, unresolvable: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, service_failures?: list<array{service: string, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}}
+     * @return array{routes: list<string>, built: bool, controller?: string, service?: string, target_class?: string, error: string, unresolvable: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, service_failures?: list<array{service: string, target_class?: string, id_is_type?: bool, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}}
      */
     private static function failureIn(array $answer, array $routes, array $asked, array $shared = []): array
     {
@@ -196,6 +196,7 @@ final class ConstructionProbe
         ]
             + (\is_string($answer['controller'] ?? null) && $answer['controller'] !== '' ? ['controller' => $answer['controller']] : [])
             + (\is_string($answer['service'] ?? null) && $answer['service'] !== '' ? ['service' => $answer['service']] : [])
+            + (\is_string($answer['target_class'] ?? null) && $answer['target_class'] !== '' ? ['target_class' => $answer['target_class']] : [])
             + ($failures !== [] ? ['failures' => $failures] : [])
             + ($serviceFailures !== [] ? ['service_failures' => $serviceFailures] : [])
             + ($shared !== [] ? ['shared_repositories' => $shared] : [])
@@ -233,11 +234,20 @@ final class ConstructionProbe
     /**
      * Strictly read per-service construction failures reported for explicitly registered container services.
      *
-     * @return list<array{service: string, error: string, unresolvable: list<array{parameter: string, type: string}>}>
+     * @return list<array{service: string, target_class?: string, id_is_type?: bool, error: string, unresolvable: list<array{parameter: string, type: string}>}>
      */
     private static function serviceFailuresIn(mixed $raw): array
     {
-        return array_values(array_map(static fn (array $e): array => ['service' => $e['service'], 'error' => self::errorIn($e['error'] ?? null), 'unresolvable' => self::unresolvableIn($e['unresolvable'] ?? [])], array_filter((array) $raw, static fn (mixed $e): bool => \is_array($e) && \is_string($e['service'] ?? null) && $e['service'] !== '')));
+        return array_values(array_map(
+            static fn (array $e): array => [
+                'service' => $e['service'],
+                'error' => self::errorIn($e['error'] ?? null),
+                'unresolvable' => self::unresolvableIn($e['unresolvable'] ?? []),
+            ]
+                + (\is_string($e['target_class'] ?? null) && $e['target_class'] !== '' ? ['target_class' => $e['target_class']] : [])
+                + (\is_bool($e['id_is_type'] ?? null) ? ['id_is_type' => $e['id_is_type']] : []),
+            array_filter((array) $raw, static fn (mixed $e): bool => \is_array($e) && \is_string($e['service'] ?? null) && $e['service'] !== ''),
+        ));
     }
 
     /**
@@ -310,7 +320,7 @@ final class ConstructionProbe
      * registration first, then per-controller plugin failures, broken registered services, or the
      * single-controller refusal.
      *
-     * @param array{routes?: list<string>, error?: string, service?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, service_failures?: list<array{service: string, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}} $built
+     * @param array{routes?: list<string>, error?: string, service?: string, target_class?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, service_failures?: list<array{service: string, target_class?: string, id_is_type?: bool, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}} $built
      */
     public static function refusalFor(string $plugin, string $class, array $built): string
     {
@@ -320,12 +330,12 @@ final class ConstructionProbe
     /**
      * The refusal when the container registers `RepositoryInterface::class` or `AtomicRepository::class` directly.
      *
-     * @param list<string>                                                                                                                     $routes
-     * @param list<string>                                                                                                                     $sharedRepositories
-     * @param array<string, string>                                                                                                            $origins
-     * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}> $failures
-     * @param list<array{parameter: string, type: string}>                                                                                     $unresolvable
-     * @param list<array{service: string, error: string, unresolvable: list<array{parameter: string, type: string}>}>                          $serviceFailures
+     * @param list<string>                                                                                                                                      $routes
+     * @param list<string>                                                                                                                                      $sharedRepositories
+     * @param array<string, string>                                                                                                                             $origins
+     * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>                  $failures
+     * @param list<array{parameter: string, type: string}>                                                                                                      $unresolvable
+     * @param list<array{service: string, target_class?: string, id_is_type?: bool, error: string, unresolvable: list<array{parameter: string, type: string}>}> $serviceFailures
      */
     public static function sharedRepositoryRefusal(
         string $plugin,
@@ -345,8 +355,8 @@ final class ConstructionProbe
     /**
      * The refusal when editing a plugin leaves one or more of its routed controllers unbuildable.
      *
-     * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}> $failures
-     * @param list<array{service: string, error: string, unresolvable: list<array{parameter: string, type: string}>}>                          $serviceFailures
+     * @param list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>                  $failures
+     * @param list<array{service: string, target_class?: string, id_is_type?: bool, error: string, unresolvable: list<array{parameter: string, type: string}>}> $serviceFailures
      */
     public static function pluginRefusal(string $plugin, array $failures, array $serviceFailures = []): string
     {
@@ -356,7 +366,7 @@ final class ConstructionProbe
     /**
      * The refusal when one or more explicitly registered container services cannot be built.
      *
-     * @param list<array{service: string, error: string, unresolvable: list<array{parameter: string, type: string}>}> $serviceFailures
+     * @param list<array{service: string, target_class?: string, id_is_type?: bool, error: string, unresolvable: list<array{parameter: string, type: string}>}> $serviceFailures
      */
     public static function serviceRefusal(string $plugin, string $class, array $serviceFailures): string
     {

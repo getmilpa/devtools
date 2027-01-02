@@ -215,7 +215,7 @@ final readonly class ImplementLandingGate
         } elseif (($built['built'] ?? null) === true) {
             $note = ($built['routes'] ?? []) !== []
                 ? ', construction (' . implode(' and ', $built['routes']) . ' builds it through the container)'
-                : ', construction (' . (isset($built['service']) ? 'registered service builds' : 'registered services build') . ' through the container)';
+                : ', registration (' . (isset($built['service']) ? 'bare class string needs' : 'bare class strings need') . ' no constructor arguments; not built)';
         } elseif (($built['built'] ?? null) === false) {
             return $this->containerFailure($built);
         }
@@ -241,7 +241,7 @@ final readonly class ImplementLandingGate
         ];
     }
 
-    /** @param array{routes?: list<string>, error?: string, service?: string, unresolvable?: list<array{parameter: string, type: string}>, controller?: string, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, service_failures?: list<array{service: string, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}} $built
+    /** @param array{routes?: list<string>, error?: string, service?: string, target_class?: string, unresolvable?: list<array{parameter: string, type: string}>, controller?: string, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, service_failures?: list<array{service: string, target_class?: string, id_is_type?: bool, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}} $built
      * @return array<string,mixed>
      */
     private function containerFailure(array $built): array
@@ -249,7 +249,7 @@ final readonly class ImplementLandingGate
         return [
             'phase' => 'container',
             'error' => ConstructionProbe::refusalFor($this->target->plugin, $this->target->class, $built),
-            'result' => array_intersect_key($built, ['routes' => true, 'error' => true, 'unresolvable' => true, 'controller' => true, 'service' => true, 'failures' => true, 'service_failures' => true, 'shared_repositories' => true, 'shared_repository_origins' => true]),
+            'result' => array_intersect_key($built, ['routes' => true, 'error' => true, 'unresolvable' => true, 'controller' => true, 'service' => true, 'target_class' => true, 'failures' => true, 'service_failures' => true, 'shared_repositories' => true, 'shared_repository_origins' => true]),
         ];
     }
 

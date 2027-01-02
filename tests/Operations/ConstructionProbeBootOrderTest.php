@@ -96,6 +96,7 @@ final class ConstructionProbeBootOrderTest extends TestCase
         self::assertFalse($edited['ok'], 'eager sibling $container->get() in boot() must be refused');
         self::assertSame('container', $edited['diagnostic']['phase'] ?? null);
         self::assertTrue($edited['diagnostic']['rolled_back'] ?? false);
+        self::assertSame(['GET /panel'], $edited['diagnostic']['result']['routes'] ?? null);
         self::assertSame([
             'plugin' => 'App\\Plugins\\Panel\\Panel',
             'service' => 'App\\Plugins\\Organizations\\Entities\\OrganizationRepository',
@@ -108,12 +109,14 @@ final class ConstructionProbeBootOrderTest extends TestCase
             'resolve sibling plugin services lazily inside a container factory closure or route/operation handler instead of calling $container->get() eagerly in boot()',
             $error,
         );
+        self::assertStringContainsString('#[PluginMetadata]', $error);
         self::assertSame($before, (string) file_get_contents($this->panelPluginFile()));
 
-        // 2. Direct ConstructionProbe check on the routed plugin with eager boot on disk.
+        // 2. Direct ConstructionProbe check on the routed plugin preserves route identities (O2).
         $this->writePanelPlugin($eagerBoot, routed: true);
         $routedProbe = (new ConstructionProbe())->probe($this->root, 'App\\Plugins\\Panel\\Panel');
         self::assertFalse($routedProbe['built'] ?? null);
+        self::assertSame(['GET /panel'], $routedProbe['routes'] ?? null);
         self::assertSame('App\\Plugins\\Organizations\\Entities\\OrganizationRepository', $routedProbe['boot_order_failure']['service'] ?? null);
 
         // 3. Routeless plugin with eager boot is also caught (even with zero routes and zero bare class-string defs).
@@ -245,7 +248,10 @@ final class ConstructionProbeBootOrderTest extends TestCase
             {
                 public function __construct(private readonly DIContainerInterface $container) {}
                 public static function designPrefix(): string { return '/design'; }
-                public function boot(): void {}
+                public function boot(): void
+                {
+                    $this->container->registerService('hello.design.config', new \stdClass());
+                }
                 public function install(): void {}
                 public function uninstall(): void {}
                 public function enable(): void {}
@@ -256,19 +262,19 @@ final class ConstructionProbeBootOrderTest extends TestCase
 
         $probe = new ConstructionProbe();
 
-        // 1. Panel reads CoreToken (from Milpa\StubCore\CorePlugin) and HelloPlugin::designPrefix() with NO earlier domain siblings -> passes.
+        // 1. Panel reads CoreToken (from Milpa\StubCore\CorePlugin), HelloPlugin::designPrefix(), and HelloPlugin's container service with NO earlier domain siblings -> passes.
         $this->writeBoot([
             '\\Milpa\\StubCore\\CorePlugin::class',
             '\\App\\Plugins\\HelloPlugin\\HelloPlugin::class',
             '\\App\\Plugins\\Panel\\Panel::class',
         ]);
         $this->writePanelPlugin(
-            '$this->container->get(\\Milpa\\StubCore\\CoreToken::class); $prefix = \\App\\Plugins\\HelloPlugin\\HelloPlugin::designPrefix();',
+            '$this->container->get(\\Milpa\\StubCore\\CoreToken::class); $this->container->get(\'hello.design.config\'); $prefix = \\App\\Plugins\\HelloPlugin\\HelloPlugin::designPrefix();',
             routed: true,
         );
         self::assertSame(['routes' => ['GET /panel'], 'built' => true], $probe->probe($this->root, 'App\\Plugins\\Panel\\Panel'));
 
-        // 2. With Organizations inserted between HelloPlugin and Panel, reading CoreToken + HelloPlugin STILL passes.
+        // 2. With Organizations inserted between HelloPlugin and Panel, HelloPlugin stays ahead so reading HelloPlugin's container service STILL passes.
         $this->writeBoot([
             '\\Milpa\\StubCore\\CorePlugin::class',
             '\\App\\Plugins\\HelloPlugin\\HelloPlugin::class',
@@ -455,6 +461,7 @@ final class ConstructionProbeBootOrderTest extends TestCase
         self::assertStringStartsWith('refused: «App\\Plugins\\Panel\\Panel» depends on plugin boot order', $standalone);
         self::assertStringContainsString('Panel::boot() failed to resolve «App\\Plugins\\Organizations\\Entities\\OrganizationRepository»', $standalone);
         self::assertStringContainsString('resolve sibling plugin services lazily inside a container factory closure or route/operation handler instead of calling $container->get() eagerly in boot()', $standalone);
+        self::assertStringContainsString('provides`/`requires` in #[PluginMetadata]', $standalone);
 
         $unknownService = ConstructionProbe::bootOrderRefusal('Panel', [
             'plugin' => '',
@@ -481,6 +488,379 @@ final class ConstructionProbeBootOrderTest extends TestCase
         self::assertStringContainsString('broke construction of its routed controller(s)', $combined);
         self::assertStringContainsString('Additional plugin boot-order failure observed:', $combined);
         self::assertStringContainsString('App\\Plugins\\Organizations\\Entities\\OrganizationRepository', $combined);
+    }
+
+    /**
+     * Isolation guard: `require` of helper files declaring global functions inside target `boot()`,
+     * sibling `boot()`, and `config/boot.php`, plus `exit(1)` during a second boot, never redeclare
+     * functions, never turn a healthy plugin into `unjudged`, and never wipe out first-boot refusals.
+     */
+    public function testIsolatedWorkerHandlesNonGuardedRequireHelpersAndSecondBootExit(): void
+    {
+        file_put_contents($this->root . '/config/boot_helpers.php', "<?php\ndeclare(strict_types=1);\nfunction boot_config_helper_fn(): string { return 'boot'; }\n");
+        file_put_contents($this->root . '/src/Plugins/Organizations/org_helpers.php', "<?php\ndeclare(strict_types=1);\nfunction org_boot_helper_fn(): string { return 'org'; }\n");
+        file_put_contents($this->root . '/src/Plugins/Panel/panel_helpers.php', "<?php\ndeclare(strict_types=1);\nfunction panel_boot_helper_fn(): string { return 'panel'; }\n");
+
+        // config/boot.php requires boot_helpers.php AND sets local $container/$plugins/$config variables.
+        file_put_contents($this->root . '/config/boot.php', <<<'PHP'
+            <?php
+
+            require __DIR__ . '/boot_helpers.php';
+            $config = ['shadow' => boot_config_helper_fn()];
+            $container = new \Milpa\Container\DIContainer();
+            $plugins = [\App\Plugins\Organizations\Organizations::class, \App\Plugins\Panel\Panel::class];
+
+            return ['container' => $container, 'plugins' => $plugins];
+
+            PHP);
+        $this->writeOrganizationsPlugin("require __DIR__ . '/org_helpers.php'; \$_ = org_boot_helper_fn();");
+
+        // 1. Healthy routed plugin requiring panel_helpers.php in boot() stays built: true.
+        $this->writePanelPlugin("require __DIR__ . '/panel_helpers.php'; \$_ = panel_boot_helper_fn();", routed: true);
+        $probe = new ConstructionProbe();
+        self::assertSame(
+            ['routes' => ['GET /panel'], 'built' => true],
+            $probe->probe($this->root, 'App\\Plugins\\Panel\\Panel'),
+            'non-guarded require helpers in target/sibling/config must stay built: true in isolated worker',
+        );
+
+        // 2. Broken bare class-string service alongside require helpers MUST still fail closed (built: false), not unjudged.
+        $before = (string) file_get_contents($this->panelPluginFile());
+        $brokenEdit = (new EditHandler(new RootResolver($this->root)))->handle([
+            'plugin' => 'Panel',
+            'class' => 'Panel',
+            'edits' => [[
+                'find' => '$_ = panel_boot_helper_fn();',
+                'replace' => "\$_ = panel_boot_helper_fn();\n        \$this->container->registerService(\\App\\Plugins\\Panel\\Services\\PanelData::class, \\App\\Plugins\\Panel\\Services\\PanelData::class);",
+            ]],
+        ]);
+        self::assertFalse($brokenEdit['ok'], 'broken bare class-string service with require helpers must still be refused');
+        self::assertSame('container', $brokenEdit['diagnostic']['phase'] ?? null);
+        self::assertSame('App\\Plugins\\Panel\\Services\\PanelData', $brokenEdit['diagnostic']['result']['service'] ?? null);
+        self::assertSame($before, (string) file_get_contents($this->panelPluginFile()));
+
+        // 3. exit(1) on second boot never erases first-boot healthy or broken verdicts.
+        $marker = $this->root . '/second-boot-exit.flag';
+        $exitOnSecondBoot = 'if (is_file(' . var_export($marker, true) . ')) { exit(1); } file_put_contents(' . var_export($marker, true) . ", '1');";
+
+        $this->writePanelPlugin($exitOnSecondBoot, routed: true);
+        self::assertSame(
+            ['routes' => ['GET /panel'], 'built' => true],
+            $probe->probe($this->root, 'App\\Plugins\\Panel\\Panel'),
+            'exit(1) during second boot must preserve first-boot built: true',
+        );
+
+        @unlink($marker);
+        $this->writePanelPlugin(
+            $exitOnSecondBoot . "\n        "
+            . '$this->container->registerService(\\App\\Plugins\\Panel\\Services\\PanelData::class, \\App\\Plugins\\Panel\\Services\\PanelData::class);',
+            routed: true,
+        );
+        $brokenWithExit = $probe->probe($this->root, 'App\\Plugins\\Panel\\Panel');
+        self::assertFalse($brokenWithExit['built'] ?? null, 'exit(1) during second boot must preserve first-boot service failure');
+        self::assertSame('App\\Plugins\\Panel\\Services\\PanelData', $brokenWithExit['service'] ?? null);
+    }
+
+    /**
+     * PSR-17 CapabilityDefaults, ToolRegistryInterface, and same-service control veto:
+     * `boot()` calling ResponseFactoryInterface or ToolRegistryInterface alongside a sibling service
+     * (in either order) is caught as `boot_order_failure`, and a different missing host default in the
+     * original-order control never silences a real sibling failure.
+     */
+    public function testBootReadingPsr17AndToolRegistryAlongsideSiblingStillFailsClosed(): void
+    {
+        mkdir($this->root . '/vendor/milpa/app-runtime/src/Support', 0o775, true);
+        file_put_contents($this->root . '/vendor/autoload.php', "<?php\n\$loader = require "
+            . var_export(\dirname(__DIR__, 2) . '/vendor/autoload.php', true) . ";\n"
+            . "\$loader->addPsr4('App\\\\', __DIR__ . '/../src/', true);\n"
+            . "\$loader->addPsr4('Milpa\\\\AppRuntime\\\\', __DIR__ . '/milpa/app-runtime/src/', true);\n\nreturn \$loader;\n");
+        file_put_contents($this->root . '/vendor/milpa/app-runtime/src/Support/HostExtraPort.php', "<?php\ndeclare(strict_types=1);\nnamespace Milpa\\AppRuntime\\Support;\ninterface HostExtraPort {}\n");
+        file_put_contents($this->root . '/vendor/milpa/app-runtime/src/Support/CapabilityDefaults.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace Milpa\AppRuntime\Support;
+
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Nyholm\Psr7\Factory\Psr17Factory;
+            use Psr\Http\Message\ResponseFactoryInterface;
+
+            final class CapabilityDefaults
+            {
+                public static function beforePlugins(DIContainerInterface $container): void
+                {
+                    if (!$container->has(ResponseFactoryInterface::class)) {
+                        $container->registerService(ResponseFactoryInterface::class, new Psr17Factory());
+                    }
+                }
+            }
+
+            PHP);
+        file_put_contents($this->root . '/vendor/milpa/app-runtime/src/Support/AppKernel.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace Milpa\AppRuntime\Support;
+
+            use Milpa\Interfaces\Tooling\ToolRegistryInterface;
+            use Milpa\ToolRuntime\ToolRegistry;
+            use Psr\Log\NullLogger;
+
+            final class AppKernel
+            {
+                public static function boot(string $root): \Milpa\Runtime\Kernel
+                {
+                    $boot = require $root . '/config/boot.php';
+                    CapabilityDefaults::beforePlugins($boot['container']);
+                    $registry = new ToolRegistry(new NullLogger());
+                    $boot['container']->registerService(ToolRegistry::class, $registry);
+                    $boot['container']->registerService(ToolRegistryInterface::class, $registry);
+                    $boot['container']->registerService(HostExtraPort::class, new class () implements HostExtraPort {});
+
+                    return \Milpa\Runtime\Kernel::boot([
+                        'root' => $root,
+                        'plugins' => $boot['plugins'],
+                        'config' => [],
+                        'container' => $boot['container'],
+                    ]);
+                }
+            }
+
+            PHP);
+
+        $probe = new ConstructionProbe();
+
+        // 1. ResponseFactoryInterface FIRST, then sibling DirectoryPort -> caught.
+        $this->writePanelPlugin(
+            '$this->container->get(\\Psr\\Http\\Message\\ResponseFactoryInterface::class);'
+            . "\n        "
+            . '$this->container->get(\\App\\Plugins\\Organizations\\Services\\DirectoryPort::class);',
+            routed: true,
+        );
+        $psrFirst = $probe->probe($this->root, 'App\\Plugins\\Panel\\Panel');
+        self::assertFalse($psrFirst['built'] ?? null);
+        self::assertSame(['GET /panel'], $psrFirst['routes'] ?? null);
+        self::assertSame('App\\Plugins\\Organizations\\Services\\DirectoryPort', $psrFirst['boot_order_failure']['service'] ?? null);
+
+        // 2. Sibling DirectoryPort FIRST, then ResponseFactoryInterface -> caught.
+        $this->writePanelPlugin(
+            '$this->container->get(\\App\\Plugins\\Organizations\\Services\\DirectoryPort::class);'
+            . "\n        "
+            . '$this->container->get(\\Psr\\Http\\Message\\ResponseFactoryInterface::class);',
+            routed: true,
+        );
+        $siblingFirst = $probe->probe($this->root, 'App\\Plugins\\Panel\\Panel');
+        self::assertFalse($siblingFirst['built'] ?? null);
+        self::assertSame('App\\Plugins\\Organizations\\Services\\DirectoryPort', $siblingFirst['boot_order_failure']['service'] ?? null);
+
+        // 3. ToolRegistryInterface FIRST, then sibling DirectoryPort -> caught.
+        $this->writePanelPlugin(
+            '$this->container->get(\\Milpa\\Interfaces\\Tooling\\ToolRegistryInterface::class);'
+            . "\n        "
+            . '$this->container->get(\\App\\Plugins\\Organizations\\Services\\DirectoryPort::class);',
+            routed: true,
+        );
+        $toolFirst = $probe->probe($this->root, 'App\\Plugins\\Panel\\Panel');
+        self::assertFalse($toolFirst['built'] ?? null);
+        self::assertSame('App\\Plugins\\Organizations\\Services\\DirectoryPort', $toolFirst['boot_order_failure']['service'] ?? null);
+
+        // 4. Sibling DirectoryPort FIRST, then AppKernel-only HostExtraPort -> original-order control fails on
+        //    a DIFFERENT service (HostExtraPort), so DirectoryPort is NOT silenced.
+        $this->writePanelPlugin(
+            '$this->container->get(\\App\\Plugins\\Organizations\\Services\\DirectoryPort::class);'
+            . "\n        "
+            . '$this->container->get(\\Milpa\\AppRuntime\\Support\\HostExtraPort::class);',
+            routed: false,
+        );
+        $differentControlService = $probe->probe($this->root, 'App\\Plugins\\Panel\\Panel');
+        self::assertFalse($differentControlService['built'] ?? null);
+        self::assertSame('App\\Plugins\\Organizations\\Services\\DirectoryPort', $differentControlService['boot_order_failure']['service'] ?? null);
+    }
+
+    /**
+     * Trusted exception origin, ContainerInterface-only trace fallback, and strict service-ID sanitizer:
+     * untrusted app exceptions mimicking container message format, direct app calls to ServiceNotFoundException::forId(),
+     * non-container helper `get()` frames, and unsafe service IDs never leak secrets into `service`.
+     */
+    public function testUntrustedExceptionsNonContainerGetFramesAndUnsafeServiceIdsNeverLeak(): void
+    {
+        mkdir($this->root . '/src/Shared', 0o775, true);
+        file_put_contents($this->root . '/src/Shared/AppSpoofNotFound.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Shared;
+
+            use Psr\Container\NotFoundExceptionInterface;
+
+            final class AppSpoofNotFound extends \RuntimeException implements NotFoundExceptionInterface {}
+
+            PHP);
+        file_put_contents($this->root . '/src/Shared/FakeLookupHelper.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Shared;
+
+            final class FakeLookupHelper
+            {
+                public static function get(string $secretArg): never
+                {
+                    throw new AppSpoofNotFound('Service "FAKE-tenant-acme/FAKE-PASSWORD-hunter2" is not registered in the container.');
+                }
+            }
+
+            PHP);
+
+        $probe = new ConstructionProbe();
+
+        // 1. Custom app exception mimicking container wording AND non-container FakeLookupHelper::get('FAKE-HELPER-ARG') -> completely redacted.
+        $this->writePanelPlugin(
+            'if (!$this->container->has(\\App\\Plugins\\Organizations\\Services\\DirectoryPort::class)) { \\App\\Shared\\FakeLookupHelper::get(\'FAKE-HELPER-ARG\'); }',
+            routed: false,
+        );
+        $spoofed = $probe->probe($this->root, 'App\\Plugins\\Panel\\Panel');
+        self::assertFalse($spoofed['built'] ?? null);
+        self::assertSame('', $spoofed['boot_order_failure']['service'] ?? null);
+        $spoofJson = json_encode($spoofed, \JSON_THROW_ON_ERROR);
+        self::assertStringNotContainsString('FAKE-tenant-acme', $spoofJson);
+        self::assertStringNotContainsString('FAKE-PASSWORD-hunter2', $spoofJson);
+        self::assertStringNotContainsString('FAKE-HELPER-ARG', $spoofJson);
+
+        // 2. Direct app call to ServiceNotFoundException::forId('FAKE-DIRECT-SECRET') -> untrusted call site, never parsed.
+        $this->writePanelPlugin(
+            'if (!$this->container->has(\\App\\Plugins\\Organizations\\Services\\DirectoryPort::class)) { throw \\Milpa\\Exceptions\\ServiceNotFoundException::forId(\'FAKE-DIRECT-SECRET\'); }',
+            routed: false,
+        );
+        $directForId = $probe->probe($this->root, 'App\\Plugins\\Panel\\Panel');
+        self::assertFalse($directForId['built'] ?? null);
+        self::assertSame('', $directForId['boot_order_failure']['service'] ?? null);
+        self::assertStringNotContainsString('FAKE-DIRECT-SECRET', json_encode($directForId, \JSON_THROW_ON_ERROR));
+
+        // 3. Trusted DIContainer lookup of an unsafe/overlong service ID -> sanitizer drops it to '' cleanly.
+        $unsafeId = 'tenant/secret with spaces';
+        $overlongId = str_repeat('A', 260);
+        $this->writeOrganizationsPlugin(
+            '$this->container->registerService(' . var_export($unsafeId, true) . ', new \\stdClass());'
+            . "\n        "
+            . '$this->container->registerService(' . var_export($overlongId, true) . ', new \\stdClass());',
+        );
+        foreach ([$unsafeId, $overlongId] as $badId) {
+            $this->writePanelPlugin('$this->container->get(' . var_export($badId, true) . ');', routed: false);
+            $sanitized = $probe->probe($this->root, 'App\\Plugins\\Panel\\Panel');
+            self::assertFalse($sanitized['built'] ?? null);
+            self::assertSame('', $sanitized['boot_order_failure']['service'] ?? null);
+            self::assertStringNotContainsString($badId, json_encode($sanitized, \JSON_THROW_ON_ERROR));
+        }
+    }
+
+    /**
+     * Mutant-killing controls:
+     * 1. Under AppKernel when original-order manual control exits as `other` (sibling route requires AppKernel default),
+     *    origin verification vetoes AppKernel-owned services and confirms sibling-owned services.
+     * 2. A non-container `\RuntimeException` in target `boot()` never produces a `boot_order_failure`.
+     */
+    public function testAppKernelOriginVetoAndNonContainerRuntimeExceptionControls(): void
+    {
+        $probe = new ConstructionProbe();
+
+        // Non-NotFoundExceptionInterface \RuntimeException in target boot() must NOT produce boot_order_failure.
+        $this->writePanelPlugin(
+            'if (!$this->container->has(\\App\\Plugins\\Organizations\\Services\\DirectoryPort::class)) { throw new \\RuntimeException(\'order-sensitive non-container error\'); }',
+            routed: true,
+        );
+        self::assertSame(
+            ['routes' => ['GET /panel'], 'built' => true],
+            $probe->probe($this->root, 'App\\Plugins\\Panel\\Panel'),
+        );
+
+        // AppKernel house where earlier sibling StrictRoutes throws LogicException in routes() without AppKernel default
+        // (forcing original-order manual control into status='other' so $confirmAppKernelSiblingOrigin decides).
+        mkdir($this->root . '/vendor/milpa/app-runtime/src/Support', 0o775, true);
+        mkdir($this->root . '/src/Plugins/StrictRoutes', 0o775, true);
+        file_put_contents($this->root . '/vendor/autoload.php', "<?php\n\$loader = require "
+            . var_export(\dirname(__DIR__, 2) . '/vendor/autoload.php', true) . ";\n"
+            . "\$loader->addPsr4('App\\\\', __DIR__ . '/../src/', true);\n"
+            . "\$loader->addPsr4('Milpa\\\\AppRuntime\\\\', __DIR__ . '/milpa/app-runtime/src/', true);\n\nreturn \$loader;\n");
+        file_put_contents($this->root . '/vendor/milpa/app-runtime/src/Support/KernelOnlyPort.php', "<?php\ndeclare(strict_types=1);\nnamespace Milpa\\AppRuntime\\Support;\ninterface KernelOnlyPort {}\n");
+        file_put_contents($this->root . '/vendor/milpa/app-runtime/src/Support/AppKernel.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace Milpa\AppRuntime\Support;
+
+            final class AppKernel
+            {
+                public static function boot(string $root): \Milpa\Runtime\Kernel
+                {
+                    $boot = require $root . '/config/boot.php';
+                    $boot['container']->registerService(KernelOnlyPort::class, new class () implements KernelOnlyPort {});
+
+                    return \Milpa\Runtime\Kernel::boot([
+                        'root' => $root,
+                        'plugins' => $boot['plugins'],
+                        'config' => [],
+                        'container' => $boot['container'],
+                    ]);
+                }
+            }
+
+            PHP);
+        file_put_contents($this->root . '/src/Plugins/StrictRoutes/StrictRoutes.php', <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            namespace App\Plugins\StrictRoutes;
+
+            use Milpa\AppRuntime\Support\KernelOnlyPort;
+            use Milpa\Attributes\PluginMetadata;
+            use Milpa\Interfaces\Di\DIContainerInterface;
+            use Milpa\Interfaces\Plugin\PluginInterface;
+            use Milpa\Runtime\Http\RouteProviderInterface;
+
+            #[PluginMetadata(version: '0.1.0', author: 'Test', site: 'https://example.com', name: 'StrictRoutes', type: 'Web')]
+            final class StrictRoutes implements PluginInterface, RouteProviderInterface
+            {
+                public function __construct(private readonly DIContainerInterface $container) {}
+                public function boot(): void {}
+                public function install(): void {}
+                public function uninstall(): void {}
+                public function enable(): void {}
+                public function disable(): void {}
+
+                /** @return list<\Milpa\Http\Routing\Route> */
+                public function routes(): array
+                {
+                    if (!$this->container->has(KernelOnlyPort::class)) {
+                        throw new \LogicException('routes require AppKernel default');
+                    }
+
+                    return [];
+                }
+            }
+
+            PHP);
+        $this->writeBoot([
+            '\\App\\Plugins\\StrictRoutes\\StrictRoutes::class',
+            '\\App\\Plugins\\Organizations\\Organizations::class',
+            '\\App\\Plugins\\Panel\\Panel::class',
+        ]);
+
+        // 1. Veto side: Panel reads KernelOnlyPort (owned by AppKernel, not any sibling) -> control exits 'other', origin check VETOES.
+        $this->writePanelPlugin('$this->container->get(\\Milpa\\AppRuntime\\Support\\KernelOnlyPort::class);', routed: false);
+        self::assertSame(['routes' => []], $probe->probe($this->root, 'App\\Plugins\\Panel\\Panel'));
+
+        // 2. Confirm side: Panel reads OrganizationRepository (owned by Organizations) -> control exits 'other', origin check CONFIRMS.
+        $this->writePanelPlugin('$this->container->get(\\App\\Plugins\\Organizations\\Entities\\Organization::class . \'Repository\');', routed: false);
+        $confirmed = $probe->probe($this->root, 'App\\Plugins\\Panel\\Panel');
+        self::assertFalse($confirmed['built'] ?? null);
+        self::assertSame('App\\Plugins\\Organizations\\Entities\\OrganizationRepository', $confirmed['boot_order_failure']['service'] ?? null);
     }
 
     /** @param list<string> $plugins */

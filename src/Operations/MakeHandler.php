@@ -667,8 +667,14 @@ final class MakeHandler
             );
         }
         if (($kinds[$publicWhen] ?? null) !== 'bool') {
-            throw new \InvalidArgumentException("«{$publicWhen}» is not a bool field of {$entity}; its bool fields are: "
-                . (implode(', ', array_keys($kinds, 'bool', true)) ?: 'none'));
+            $boolFields = array_keys($kinds, 'bool', true);
+            $fallback = $boolFields === [] ? '. ' . PageController::withoutPublicWhenGuidance($plugin, $screen, $route) : '';
+
+            throw new \InvalidArgumentException(
+                "«{$publicWhen}» is not a bool field of {$entity}; its bool fields are: "
+                . ($boolFields !== [] ? implode(', ', $boolFields) : 'none')
+                . $fallback,
+            );
         }
         foreach ($columns as $column) {
             if (!isset($kinds[$column])) {

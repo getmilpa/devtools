@@ -132,7 +132,7 @@ final class ContainerRefusal
         $serviceExpr = $service !== '' ? var_export($service, true) : 'SiblingService::class';
 
         return "«{$pluginName}» depends on plugin boot order — when booted before earlier sibling plugins, {$plugin}::boot() failed to resolve {$missing}.\n"
-            . "Plugins must remain boot-order independent: resolve sibling plugin services lazily inside a container factory closure or route/operation handler instead of calling \$container->get() eagerly in boot().\n"
+            . "Plugins must remain boot-order independent: resolve sibling plugin services lazily inside a container factory closure or route/operation handler instead of calling \$container->get() eagerly in boot(), or declare the dependency explicitly via `provides`/`requires` in #[PluginMetadata].\n"
             . "Example inside {$plugin}::boot():\n"
             . "  \$this->container->registerService(MyService::class, fn (\\Milpa\\Interfaces\\Di\\DIContainerInterface \$c): MyService => new MyService(\$c->get({$serviceExpr})));";
     }

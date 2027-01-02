@@ -26,6 +26,169 @@ declare(strict_types=1);
  * process, never the operation that asked (greenhouse decisions/0541).
  */
 
+$requireIsolated = static fn (string $file): mixed => require $file;
+$loadAppConfig = static function (string $appRoot) use ($requireIsolated): array {
+    /** @var mixed $loaded */
+    $loaded = is_file($appRoot . '/config/app.php') ? $requireIsolated($appRoot . '/config/app.php') : [];
+    $loadedConfig = \is_array($loaded) ? $loaded : [];
+    if (class_exists(\Milpa\AppRuntime\Config\MachineOverlay::class)) {
+        $loadedConfig = \Milpa\AppRuntime\Config\MachineOverlay::sobre($loadedConfig, $appRoot);
+    }
+    if (class_exists(\Milpa\AppRuntime\Config\SecretOverlay::class)) {
+        $loadedConfig = \Milpa\AppRuntime\Config\SecretOverlay::sobre($loadedConfig, $appRoot);
+    }
+
+    return $loadedConfig;
+};
+
+// Isolated child worker mode for plugin boot-order independence checks: boots one plugin order in a
+// fresh process so helper-file `require`s, `exit()`, or blocking locks never corrupt the parent probe.
+if (($argv[1] ?? '') === '--boot-order-worker') {
+    ini_set('display_errors', 'stderr');
+    ob_start();
+    $workerFinished = false;
+    register_shutdown_function(static function () use (&$workerFinished): void {
+        if (!$workerFinished) {
+            while (ob_get_level() > 0) {
+                ob_end_clean();
+            }
+        }
+    });
+    $emitWorker = static function (array $payload) use (&$workerFinished): never {
+        $workerFinished = true;
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        fwrite(\STDOUT, (string) json_encode($payload, \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE));
+        exit(0);
+    };
+    $workerRoot = rtrim((string) ($argv[2] ?? ''), '/');
+    $request = json_decode((string) stream_get_contents(\STDIN), true);
+    if ($workerRoot === '' || !\is_array($request) || !\is_array($request['plugins'] ?? null) || !\is_string($request['target'] ?? null)) {
+        $emitWorker(['status' => 'other', 'service' => '']);
+    }
+    /** @var list<class-string> $workerPlugins */
+    $workerPlugins = array_values(array_filter($request['plugins'], 'is_string'));
+    $targetClass = ltrim($request['target'], '\\');
+    $targetFile = \is_string($request['target_file'] ?? null) ? $request['target_file'] : '';
+    try {
+        require $workerRoot . '/vendor/autoload.php';
+        $trustedContainerFiles = [];
+        foreach ([
+            \Milpa\Container\DIContainer::class,
+            \Symfony\Component\DependencyInjection\Container::class,
+            \Symfony\Component\DependencyInjection\ContainerBuilder::class,
+        ] as $trustedClass) {
+            if (class_exists($trustedClass) && \is_string($tf = (new \ReflectionClass($trustedClass))->getFileName())) {
+                $trustedContainerFiles[$tf] = true;
+            }
+        }
+        $serviceNotFoundFile = class_exists(\Milpa\Exceptions\ServiceNotFoundException::class)
+            && \is_string($snf = (new \ReflectionClass(\Milpa\Exceptions\ServiceNotFoundException::class))->getFileName())
+            ? $snf
+            : null;
+        $isTrustedContainerException = static function (\Throwable $e) use ($trustedContainerFiles, $serviceNotFoundFile): bool {
+            $file = $e->getFile();
+            if (isset($trustedContainerFiles[$file])) {
+                return true;
+            }
+            if ($serviceNotFoundFile !== null && $file === $serviceNotFoundFile) {
+                $first = $e->getTrace()[0] ?? null;
+
+                return \is_array($first) && \is_string($first['file'] ?? null) && isset($trustedContainerFiles[$first['file']]);
+            }
+
+            return false;
+        };
+        $extractServiceId = static function (\Throwable $e) use ($isTrustedContainerException): string {
+            $sanitize = static function (string $raw): string {
+                $candidate = ltrim(rtrim($raw, ':.,;'), '\\');
+
+                return $candidate !== '' && \strlen($candidate) <= 255 && preg_match('/^[A-Za-z0-9_\\\\.:-]+$/', $candidate) === 1 ? $candidate : '';
+            };
+            if ($isTrustedContainerException($e)) {
+                foreach ([
+                    '/^Service "([^"]+)" is not registered in the container\.$/',
+                    '/You have requested a non-existent service "([^"]+)"/',
+                    '/^Cannot auto-resolve abstract class or interface: (\S+)$/',
+                    '/^Class (\S+) does not exist$/',
+                    '/^Cannot resolve parameter \$[^ ]+ for class (\S+)/',
+                ] as $pattern) {
+                    if (preg_match($pattern, $e->getMessage(), $match) === 1 && ($id = $sanitize($match[1])) !== '') {
+                        return $id;
+                    }
+                }
+            }
+            foreach ($e->getTrace() as $frame) {
+                $frameClass = $frame['class'] ?? null;
+                if (($frame['function'] ?? null) === 'get'
+                    && \is_string($frameClass)
+                    && is_a($frameClass, \Psr\Container\ContainerInterface::class, true)
+                    && isset($frame['args'][0])
+                    && \is_string($frame['args'][0])
+                    && ($id = $sanitize($frame['args'][0])) !== '') {
+                    return $id;
+                }
+            }
+
+            return '';
+        };
+        $originatesInTargetBoot = static function (\Throwable $e) use ($targetClass, $targetFile): bool {
+            $sawTarget = $targetFile !== '' && $e->getFile() === $targetFile;
+            $sawTargetBoot = false;
+            foreach ($e->getTrace() as $frame) {
+                $frameClass = \is_string($frame['class'] ?? null) ? ltrim($frame['class'], '\\') : '';
+                $frameFn = \is_string($frame['function'] ?? null) ? $frame['function'] : '';
+                if ($frameClass === $targetClass) {
+                    $sawTarget = true;
+                    $sawTargetBoot = $sawTargetBoot || $frameFn === 'boot';
+                } elseif ($frameFn === 'boot' && $frameClass !== '' && is_subclass_of($frameClass, \Milpa\Interfaces\Plugin\PluginInterface::class)) {
+                    if (!is_subclass_of($targetClass, $frameClass)) {
+                        return false;
+                    }
+                    $sawTargetBoot = true;
+                }
+            }
+
+            return $sawTargetBoot || ($sawTarget && $e->getFile() === $targetFile);
+        };
+        $freshBoot = $requireIsolated($workerRoot . '/config/boot.php');
+        if (!\is_array($freshBoot) || !($freshBoot['container'] ?? null) instanceof \Milpa\Interfaces\Di\DIContainerInterface) {
+            $emitWorker(['status' => 'other', 'service' => '']);
+        }
+        $bootContainer = $freshBoot['container'];
+        if (class_exists(\Milpa\AppRuntime\Support\CapabilityDefaults::class)
+            && method_exists(\Milpa\AppRuntime\Support\CapabilityDefaults::class, 'beforePlugins')) {
+            \Milpa\AppRuntime\Support\CapabilityDefaults::beforePlugins($bootContainer);
+        }
+        if (class_exists(\Milpa\ToolRuntime\ToolRegistry::class)) {
+            $toolRegistry = new \Milpa\ToolRuntime\ToolRegistry(new \Psr\Log\NullLogger());
+            if (!$bootContainer->has(\Milpa\ToolRuntime\ToolRegistry::class)) {
+                $bootContainer->registerService(\Milpa\ToolRuntime\ToolRegistry::class, $toolRegistry);
+            }
+            if (interface_exists(\Milpa\Interfaces\Tooling\ToolRegistryInterface::class)
+                && !$bootContainer->has(\Milpa\Interfaces\Tooling\ToolRegistryInterface::class)) {
+                $bootContainer->registerService(\Milpa\Interfaces\Tooling\ToolRegistryInterface::class, $toolRegistry);
+            }
+        }
+        $workerConfig = \is_array($request['config'] ?? null) ? $request['config'] : $loadAppConfig($workerRoot);
+        \Milpa\Runtime\Kernel::boot([
+            'root' => $workerRoot,
+            'plugins' => $workerPlugins,
+            'config' => $workerConfig,
+            'container' => $bootContainer,
+        ]);
+        $emitWorker(['status' => 'ok', 'service' => '']);
+    } catch (\Throwable $e) {
+        if (($e instanceof \Psr\Container\NotFoundExceptionInterface || $e instanceof \Milpa\Exceptions\ContainerResolutionException)
+            && isset($originatesInTargetBoot, $extractServiceId)
+            && $originatesInTargetBoot($e)) {
+            $emitWorker(['status' => 'missing', 'service' => $extractServiceId($e)]);
+        }
+        $emitWorker(['status' => 'other', 'service' => '']);
+    }
+}
+
 $root = rtrim((string) ($argv[1] ?? ''), '/');
 $class = (string) ($argv[2] ?? '');
 
@@ -110,17 +273,10 @@ try {
     } else {
         // A house without that kernel: what the human wrote, then what the machine wrote, then the machine's secrets.
         // A boot() that reads config sees what the request sees.
-        /** @var array<string, mixed> $config */
-        $config = is_file($root . '/config/app.php') ? require $root . '/config/app.php' : [];
-        if (class_exists(\Milpa\AppRuntime\Config\MachineOverlay::class)) {
-            $config = \Milpa\AppRuntime\Config\MachineOverlay::sobre($config, $root);
-        }
-        if (class_exists(\Milpa\AppRuntime\Config\SecretOverlay::class)) {
-            $config = \Milpa\AppRuntime\Config\SecretOverlay::sobre($config, $root);
-        }
+        $config = $loadAppConfig($root);
 
         /** @var array{container: \Milpa\Interfaces\Di\DIContainerInterface, plugins: list<class-string>} $boot */
-        $boot = require $root . '/config/boot.php';
+        $boot = $requireIsolated($root . '/config/boot.php');
         $kernel = \Milpa\Runtime\Kernel::boot([
             'root' => $root,
             'plugins' => $boot['plugins'],
@@ -332,10 +488,11 @@ $buildFailurePayload = static function (array $allRoutes, array $failedRoutes, a
     if ($sharedRepositories !== []) {
         return $sharedRepositoryFailure($allRoutes, $failures, $failedUnresolvable, false, $serviceFailures, $bootOrderFailure);
     }
+    $reportedRoutes = ($failures === [] && $serviceFailures === [] && $bootOrderFailure !== null) ? $allRoutes : $failedRoutes;
 
     return [
         'booted' => true,
-        'routes' => $failedRoutes,
+        'routes' => $reportedRoutes,
         'built' => false,
         'error' => match (true) {
             $failures !== [] => 'controller construction failed',
@@ -662,77 +819,39 @@ $probeServices = static function (array $serviceDefs, array $allRoutes, array $f
     return $serviceFailures;
 };
 
-// Helpers for the plugin boot-order independence probe: sanitize any extracted service id for
-// public-reason hygiene, verify the throwable originated during the target plugin's own `boot()`,
-// and re-boot with the target moved ahead of earlier non-framework app sibling plugins.
-$extractBootOrderServiceId = static function (\Throwable $e): string {
-    $sanitize = static function (string $raw): string {
-        $candidate = ltrim(rtrim($raw, ':.,;'), '\\');
-
-        return $candidate !== '' && \strlen($candidate) <= 255 && preg_match('/^[A-Za-z0-9_\\\\.:\/-]+$/', $candidate) === 1 ? $candidate : '';
-    };
-    foreach ([
-        '/^Service "([^"]+)" is not registered in the container\.$/',
-        '/You have requested a non-existent service "([^"]+)"/',
-        '/^Cannot auto-resolve abstract class or interface: (\S+)$/',
-        '/^Class (\S+) does not exist$/',
-        '/^Cannot resolve parameter \$[^ ]+ for class (\S+)/',
-    ] as $pattern) {
-        if (preg_match($pattern, $e->getMessage(), $match) === 1 && ($id = $sanitize($match[1])) !== '') {
-            return $id;
-        }
+// Run a single boot-order trial in a short-bounded isolated child PHP worker so `require` of helper
+// files, `exit()`, or blocking file locks can never crash or corrupt the parent probe.
+$attemptBootWithOrder = static function (array $pluginOrder, ?array $freshConfig, string $targetClass, string $targetFile) use ($root): array {
+    $payload = json_encode(
+        ['plugins' => $pluginOrder, 'config' => $freshConfig, 'target' => $targetClass, 'target_file' => $targetFile],
+        \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE,
+    );
+    if (!\is_string($payload)) {
+        $payload = json_encode(
+            ['plugins' => $pluginOrder, 'config' => null, 'target' => $targetClass, 'target_file' => $targetFile],
+            \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE,
+        );
     }
-    foreach ($e->getTrace() as $frame) {
-        if (($frame['function'] ?? null) === 'get' && isset($frame['args'][0]) && \is_string($frame['args'][0])
-            && ($id = $sanitize($frame['args'][0])) !== '') {
-            return $id;
-        }
-    }
-
-    return '';
-};
-$originatesInTargetBoot = static function (\Throwable $e, string $targetClass, string $targetFile): bool {
-    $sawTarget = $targetFile !== '' && $e->getFile() === $targetFile;
-    $sawTargetBoot = false;
-    foreach ($e->getTrace() as $frame) {
-        $frameClass = \is_string($frame['class'] ?? null) ? ltrim($frame['class'], '\\') : '';
-        $frameFn = \is_string($frame['function'] ?? null) ? $frame['function'] : '';
-        if ($frameClass === $targetClass) {
-            $sawTarget = true;
-            $sawTargetBoot = $sawTargetBoot || $frameFn === 'boot';
-        } elseif ($frameFn === 'boot' && $frameClass !== '' && is_subclass_of($frameClass, \Milpa\Interfaces\Plugin\PluginInterface::class)) {
-            if (!is_subclass_of($targetClass, $frameClass)) {
-                return false;
-            }
-            $sawTargetBoot = true;
-        }
-    }
-
-    return $sawTargetBoot || ($sawTarget && $e->getFile() === $targetFile);
-};
-$attemptBootWithOrder = static function (array $pluginOrder, array $freshConfig, string $targetClass, string $targetFile) use ($root, $originatesInTargetBoot, $extractBootOrderServiceId): array {
-    try {
-        /** @var mixed $freshBoot */
-        $freshBoot = require $root . '/config/boot.php';
-        if (!\is_array($freshBoot) || !($freshBoot['container'] ?? null) instanceof \Milpa\Interfaces\Di\DIContainerInterface) {
-            return ['status' => 'other', 'service' => ''];
-        }
-        \Milpa\Runtime\Kernel::boot([
-            'root' => $root,
-            'plugins' => $pluginOrder,
-            'config' => $freshConfig,
-            'container' => $freshBoot['container'],
-        ]);
-
-        return ['status' => 'ok', 'service' => ''];
-    } catch (\Throwable $e) {
-        if (($e instanceof \Psr\Container\NotFoundExceptionInterface || $e instanceof \Milpa\Exceptions\ContainerResolutionException)
-            && $originatesInTargetBoot($e, $targetClass, $targetFile)) {
-            return ['status' => 'missing', 'service' => $extractBootOrderServiceId($e)];
-        }
-
+    if (!\is_string($payload)) {
         return ['status' => 'other', 'service' => ''];
     }
+    $cmd = 'timeout 10 ' . escapeshellarg(\PHP_BINARY) . ' ' . escapeshellarg(__FILE__)
+        . ' --boot-order-worker ' . escapeshellarg($root);
+    $proc = @proc_open($cmd, [['pipe', 'r'], ['pipe', 'w'], ['file', '/dev/null', 'w']], $pipes);
+    if (!\is_resource($proc)) {
+        return ['status' => 'other', 'service' => ''];
+    }
+    fwrite($pipes[0], $payload);
+    fclose($pipes[0]);
+    $out = (string) stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    $exit = proc_close($proc);
+    $decoded = $exit === 0 ? json_decode($out, true) : null;
+    if (!\is_array($decoded) || !\is_string($decoded['status'] ?? null) || !\in_array($decoded['status'], ['ok', 'missing', 'other'], true)) {
+        return ['status' => 'other', 'service' => ''];
+    }
+
+    return ['status' => $decoded['status'], 'service' => \is_string($decoded['service'] ?? null) ? $decoded['service'] : ''];
 };
 $confirmAppKernelSiblingOrigin = static function (string $service, array $movedAfter, array $bootedPluginInfo) use ($registrationOriginOf, $originMatchesPlugin): bool {
     if ($service === '') {
@@ -773,14 +892,14 @@ $probeBootOrder = static function (string $targetClass, array $bootedPluginInfo)
     if (!$hasBootedSibling) {
         return null;
     }
-    $freshConfig = [];
+    $freshConfig = null;
     try {
         if (class_exists(\Milpa\Runtime\Config::class) && $container->has(\Milpa\Runtime\Config::class)
             && ($cfg = $container->get(\Milpa\Runtime\Config::class)) instanceof \Milpa\Runtime\Config) {
             $freshConfig = $cfg->all();
         }
     } catch (\Throwable) {
-        $freshConfig = [];
+        $freshConfig = null;
     }
     $targetFile = $bootedPluginInfo[$targetClass]['file'] ?? '';
     $reordered = [...$leadingCore, $targetClass, ...$movedAfter, ...\array_slice($configured, $targetIndex + 1)];
@@ -790,8 +909,11 @@ $probeBootOrder = static function (string $targetClass, array $bootedPluginInfo)
     }
     if ($usedAppKernel) {
         $control = $attemptBootWithOrder($configured, $freshConfig, $targetClass, $targetFile);
-        if ($control['status'] === 'missing'
-            || ($control['status'] !== 'ok' && !$confirmAppKernelSiblingOrigin($attempt['service'], $movedAfter, $bootedPluginInfo))) {
+        if ($control['status'] === 'missing' && $control['service'] === $attempt['service']) {
+            return null;
+        }
+        if ($control['status'] !== 'ok' && $control['status'] !== 'missing'
+            && !$confirmAppKernelSiblingOrigin($attempt['service'], $movedAfter, $bootedPluginInfo)) {
             return null;
         }
     }
@@ -882,7 +1004,13 @@ if ($routes === []) {
             }
         }
         $serviceFailures = $probeServices($pluginServices, $allRoutes, $failedRoutes, $failures, $failedUnresolvable, $seenUnresolvable);
+        $fallback = static fn (): array => ($sharedRepositories !== [] || $failures !== [] || $serviceFailures !== [])
+            ? $buildFailurePayload($allRoutes, $failedRoutes, $failures, $serviceFailures, $failedUnresolvable)
+            : ($byController === [] && $pluginServices === []
+                ? ['booted' => true, 'routes' => []] + $asked
+                : ['booted' => true, 'routes' => $allRoutes, 'built' => true] + $asked);
         $bootOrderFailure = $probeBootOrder($normalizedClass, $bootedPluginInfo);
+        $fallback = null;
         if ($sharedRepositories !== [] || $failures !== [] || $serviceFailures !== [] || $bootOrderFailure !== null) {
             $say($buildFailurePayload($allRoutes, $failedRoutes, $failures, $serviceFailures, $failedUnresolvable, $bootOrderFailure));
         }

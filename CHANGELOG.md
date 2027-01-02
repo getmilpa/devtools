@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.63.2](https://github.com/getmilpa/devtools/compare/v0.63.1...v0.63.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* **devtools:** add page controller fallback and plugin boot-order probe ([#294](https://github.com/getmilpa/devtools/issues/294)) ([b7dc96a](https://github.com/getmilpa/devtools/commit/b7dc96aade08bd552a12817a3afcc1a75b1c1280))
+
 ## [0.63.1](https://github.com/getmilpa/devtools/compare/v0.63.0...v0.63.1) (2027-01-02)
 
 

@@ -243,6 +243,10 @@ final class ImplementHandlerTest extends TestCase
         self::assertFalse($r['ok']);
         self::assertStringContainsString('behavior', $r['error']);
         self::assertStringContainsString('GreeterServiceTest', $r['error']);
+        self::assertStringContainsString(
+            "\nIf the contract or a collaborator also changed, update the collaborator or GreeterServiceTest in the same trial workspace first, then re-apply this edit.",
+            $r['error'],
+        );
         self::assertSame($antes, (string) file_get_contents($this->raiz . '/src/Plugins/Demo/Services/GreeterService.php'));
     }
 

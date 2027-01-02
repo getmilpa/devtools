@@ -82,9 +82,21 @@ final class ConstructionProbe
         exec('timeout 60 ' . escapeshellarg($php) . ' ' . escapeshellarg(self::SCRIPT) . ' '
             . escapeshellarg($root) . ' ' . escapeshellarg($class) . ' 2>/dev/null', $lines, $exit);
         $answer = json_decode(implode("\n", $lines), true);
-        if (!\is_array($answer)) {
-            return ['unjudged' => 'the house gave no answer when booted (exit ' . $exit . ')'];
-        }
+
+        return \is_array($answer)
+            ? self::interpretAnswer($answer)
+            : ['unjudged' => 'the house gave no answer when booted (exit ' . $exit . ')'];
+    }
+
+    /**
+     * Interpret the decoded JSON payload returned by the child probe script.
+     *
+     * @param array<mixed> $answer
+     *
+     * @return array{unjudged?: string, declaration?: string, routes?: list<string>, built?: bool, controller?: string, error?: string, unresolvable?: list<array{parameter: string, type: string}>, failures?: list<array{controller: string, routes: list<string>, error: string, unresolvable: list<array{parameter: string, type: string}>}>, shared_repositories?: list<string>, shared_repository_origins?: array<string, string>, controller_takes_repository?: bool, operation?: array{name: string, handed: bool, unhanded: list<array{type: string, error: string, parameter?: string}>}}
+     */
+    private static function interpretAnswer(array $answer): array
+    {
         if (($answer['declaration_error'] ?? false) === true && ($answer['elsewhere'] ?? null) === false && \is_string($answer['reason'] ?? null)) {
             return ['declaration' => $answer['reason']];
         }

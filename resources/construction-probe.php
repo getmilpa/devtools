@@ -149,22 +149,22 @@ try {
 if ($class === '') {
     $phase = 'surface';
     try {
-        $served = [];
-        foreach ($kernel->router()->routes() as $route) {
-            $served[] = [
+        $served = array_map(
+            static fn (\Milpa\Http\Routing\Route $route): array => [
                 'method' => implode('|', array_map(static fn (\Milpa\Http\HttpMethod $m): string => $m->value, $route->methods)),
                 'path' => $route->path,
                 'name' => (string) ($route->name ?? ''),
-            ];
-        }
-        $commands = [];
-        foreach ($kernel->commands() as $command) {
-            $commands[] = (string) $command->name;
-        }
+            ],
+            $kernel->router()->routes(),
+        );
+        $commands = array_values(array_unique(array_map(
+            static fn (object $command): string => (string) $command->name,
+            $kernel->commands(),
+        )));
         $say([
             'booted' => true,
             'served' => $served,
-            'commands' => array_values(array_unique($commands)),
+            'commands' => $commands,
             'live_plugin_available' => class_exists('Milpa\\AppRuntime\\Web\\LivePlugin'),
         ]);
     } catch (\Throwable) {
@@ -192,6 +192,7 @@ if ($isOperation()) {
 // hand landed green and failed at its first call. So the same act is done here, without running `run()`: the
 // resolver is asked for each type it would be asked for, and as it would be. It is closed over by the handler of the operation, and
 // that is where it is read.
+$repositories = ['Milpa\\Data\\RepositoryInterface', 'Milpa\\Data\\AtomicRepository'];
 $phase = 'collaborators';
 $operation = null;
 foreach ($kernel->commands() as $command) {
@@ -207,7 +208,6 @@ foreach ($kernel->commands() as $command) {
     // A resolver that takes it is told the name of each parameter too (milpa/command 0.32.3): the handler closes over
     // the names it tells, and over none when the type is all it says. It is asked here with what it is asked there.
     $names = \is_array($closed['names'] ?? null) ? $closed['names'] : [];
-    $repositories = ['Milpa\\Data\\RepositoryInterface', 'Milpa\\Data\\AtomicRepository'];
     $seenRepos = 0;
     $runParams = class_exists($class) && method_exists($class, 'run') ? (new \ReflectionMethod($class, 'run'))->getParameters() : [];
     $unhanded = [];
@@ -263,7 +263,7 @@ $container = $kernel->container();
 // Record matched keys here and probe registration origins only right before exit so container inspection
 // never mutates state observed by controller construction.
 $sharedRepositoryKeys = [];
-foreach (['Milpa\\Data\\RepositoryInterface', 'Milpa\\Data\\AtomicRepository'] as $repoInterface) {
+foreach ($repositories as $repoInterface) {
     foreach ([$repoInterface, '\\' . $repoInterface] as $candidateKey) {
         try {
             if ($container->has($candidateKey)) {
@@ -320,7 +320,7 @@ $sharedRepositoryFailure = static function (array $targetRoutes, array $extraFai
         + ($extraFailures !== [] ? ['controller' => $extraFailures[0]['controller'], 'failures' => $extraFailures] : [])
         + $asked;
 };
-$controllerTakesRepository = static function (string $target): bool {
+$controllerTakesRepository = static function (string $target) use ($repositories): bool {
     try {
         $constructor = class_exists($target) ? (new \ReflectionClass($target))->getConstructor() : null;
     } catch (\Throwable) {
@@ -329,7 +329,7 @@ $controllerTakesRepository = static function (string $target): bool {
     foreach ($constructor?->getParameters() ?? [] as $parameter) {
         $type = $parameter->getType();
         if ($type instanceof \ReflectionNamedType
-            && \in_array(ltrim($type->getName(), '\\'), ['Milpa\\Data\\RepositoryInterface', 'Milpa\\Data\\AtomicRepository'], true)) {
+            && \in_array(ltrim($type->getName(), '\\'), $repositories, true)) {
             return true;
         }
     }
@@ -378,8 +378,24 @@ $tryBuild = static function (string $target) use ($container, $unresolvableFor):
 
     return ['ok' => false, 'unresolvable' => $unresolvableFor($target)];
 };
-/** @return array<string, true>|null null when $target is not an actually-booted plugin */
-$bootedPluginControllers = static function (string $target) use ($kernel): ?array {
+$isPluginClass = static function (string $target): bool {
+    try {
+        return $target !== ''
+            && class_exists($target)
+            && !(new \ReflectionClass($target))->isAbstract()
+            && ((interface_exists(\Milpa\Interfaces\Plugin\PluginInterface::class)
+                    && is_subclass_of($target, \Milpa\Interfaces\Plugin\PluginInterface::class))
+                || (interface_exists(\Milpa\Runtime\Http\RouteProviderInterface::class)
+                    && is_subclass_of($target, \Milpa\Runtime\Http\RouteProviderInterface::class)));
+    } catch (\Throwable) {
+        return false;
+    }
+};
+/** @return array<string, list<string>>|null null when $target is not an actually-booted plugin */
+$pluginRoutesByController = static function (string $target) use ($kernel, $formatRoute, $isPluginClass): ?array {
+    if (!$isPluginClass($target)) {
+        return null;
+    }
     $bootedNames = array_flip($kernel->bootedPluginNames());
     $booted = false;
     $registered = [];
@@ -407,27 +423,7 @@ $bootedPluginControllers = static function (string $target) use ($kernel): ?arra
             }
         }
     }
-
-    return $booted ? $registered : null;
-};
-/** @return array<string, list<string>>|null null when $target is not an actually-booted plugin */
-$pluginRoutesByController = static function (string $target) use ($kernel, $formatRoute, $bootedPluginControllers): ?array {
-    try {
-        $isPlugin = $target !== ''
-            && class_exists($target)
-            && !(new \ReflectionClass($target))->isAbstract()
-            && ((interface_exists(\Milpa\Interfaces\Plugin\PluginInterface::class)
-                    && is_subclass_of($target, \Milpa\Interfaces\Plugin\PluginInterface::class))
-                || (interface_exists(\Milpa\Runtime\Http\RouteProviderInterface::class)
-                    && is_subclass_of($target, \Milpa\Runtime\Http\RouteProviderInterface::class)));
-    } catch (\Throwable) {
-        $isPlugin = false;
-    }
-    if (!$isPlugin) {
-        return null;
-    }
-    $registered = $bootedPluginControllers($target);
-    if ($registered === null) {
+    if (!$booted) {
         return null;
     }
     $slash = strrpos($target, '\\');
@@ -445,20 +441,29 @@ $pluginRoutesByController = static function (string $target) use ($kernel, $form
 
     return $byController;
 };
+/**
+ * @param list<array{parameter: string, type: string}> $targetList
+ * @param array<string, true>                          $seen
+ * @param list<array{parameter: string, type: string}> $incoming
+ */
+$mergeUnresolvable = static function (array &$targetList, array &$seen, array $incoming): void {
+    foreach ($incoming as $entry) {
+        $key = $entry['parameter'] . "\0" . $entry['type'];
+        if (!isset($seen[$key])) {
+            $seen[$key] = true;
+            $targetList[] = $entry;
+        }
+    }
+};
 /** @return array<string, mixed> */
-$probePlugin = static function (string $target) use ($asked, $operation, $sharedRepositories, $sharedRepositoryFailure, $tryBuild, $pluginRoutesByController, &$fallback): array {
+$probePlugin = static function (string $target) use ($asked, $operation, $sharedRepositories, $sharedRepositoryFailure, $tryBuild, $pluginRoutesByController, $mergeUnresolvable, &$fallback): array {
     $byController = $pluginRoutesByController($target);
-    if ($byController === null) {
-        return $operation !== null && $sharedRepositories !== []
+    if ($byController === null || $byController === []) {
+        return $sharedRepositories !== [] && ($byController !== null || $operation !== null)
             ? $sharedRepositoryFailure([])
             : ['booted' => true, 'routes' => []] + $asked;
     }
-    $allRoutes = $byController === [] ? [] : array_merge(...array_values($byController));
-    if ($byController === []) {
-        return $sharedRepositories !== []
-            ? $sharedRepositoryFailure([])
-            : ['booted' => true, 'routes' => []] + $asked;
-    }
+    $allRoutes = array_merge(...array_values($byController));
 
     if ($sharedRepositories !== []) {
         // Arm shutdown fallback so a fatal link/exit/OOM error in any controller cannot open the shared-repository guard.
@@ -474,13 +479,7 @@ $probePlugin = static function (string $target) use ($asked, $operation, $shared
             continue;
         }
         array_push($failedRoutes, ...$controllerRoutes);
-        foreach ($attempt['unresolvable'] as $entry) {
-            $key = $entry['parameter'] . "\0" . $entry['type'];
-            if (!isset($seenUnresolvable[$key])) {
-                $seenUnresolvable[$key] = true;
-                $failedUnresolvable[] = $entry;
-            }
-        }
+        $mergeUnresolvable($failedUnresolvable, $seenUnresolvable, $attempt['unresolvable']);
         $failures[] = [
             'controller' => $controller,
             'routes' => $controllerRoutes,

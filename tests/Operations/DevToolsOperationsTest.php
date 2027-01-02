@@ -151,7 +151,10 @@ final class DevToolsOperationsTest extends TestCase
         $schema = $porNombre['implement']->inputSchema;
 
         self::assertSame(['plugin', 'class'], $schema['required'], 'content is per-mode — the handler teaches; finish needs none');
-        self::assertSame(['start', 'append', 'amend', 'reset', 'finish'], $schema['properties']['mode']['enum']);
+        self::assertSame(['start', 'append', 'amend', 'reset', 'discard', 'finish'], $schema['properties']['mode']['enum']);
+        self::assertStringContainsString('mode=discard removes the unfinished .milpa-part draft without modifying live PHP', $porNombre['implement']->description);
+        self::assertStringContainsString('discard: removes the unfinished .milpa-part draft without modifying live PHP', $schema['properties']['mode']['description']);
+        self::assertStringContainsString('discard', $schema['properties']['content']['description']);
         self::assertSame('^[a-f0-9]{64}$', $schema['properties']['expected_sha256']['pattern']);
         self::assertSame([
             [

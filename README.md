@@ -226,12 +226,17 @@ binding the mutation to its staging hash, two unambiguous boundaries and the sam
 the old block or its boundaries while the staging hash still binds the complete
 input. Exact, anchored and line-range edits may be ordered together.
 
-To discard a damaged assembly without retransmitting a large working class, call
-`implement` with `mode=reset`, the same `plugin` and `class`, and no content. It
-atomically replaces the staging sibling with an exact byte copy of the current live
-PHP while leaving that live file untouched. Reset returns the new staging SHA-256 and
+To restore a damaged assembly from the current live file without retransmitting a large
+working class, call `implement` with `mode=reset`, the same `plugin` and `class`, and no
+content. It atomically replaces the staging sibling with an exact byte copy of the current
+live PHP while leaving that live file untouched. Reset returns the new staging SHA-256 and
 makes no verification claim. Through a governed trial, promote the reset before using
 bounded `mode=amend` edits, then use `mode=finish` for the normal judges and publication.
+
+To abandon an unfinished draft altogether, call `implement` with `mode=discard`, the same
+`plugin` and `class`, and no `content`, `edits`, `expected_sha256`, or `replace_staging_sha256`. It removes the
+`.milpa-part` staging sibling without modifying live PHP or claiming verification, and fails
+closed if no staged draft exists or if the target or staging path is unsafe.
 
 `implement` takes the complete file; `edit` takes find→replace pairs that must match **exactly
 once** — measured on real sessions: re-generating a whole file is where a model's priors sneak back

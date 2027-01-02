@@ -20,7 +20,7 @@ final class VerifiedStagingLandingTest extends TestCase
     private const LIVE = "<?php\ndeclare(strict_types=1);\nnamespace App\\Plugins\\Demo\\Services;\nfinal class Sample { /* old */ }\n";
     private const BODY = "<?php\ndeclare(strict_types=1);\nnamespace Wrong;\nfinal class Sample {}";
     private const FINAL = "<?php\ndeclare(strict_types=1);\nnamespace App\\Plugins\\Demo\\Services;\nfinal class Sample {}\n";
-    private const WRITERS = ['inline', 'finish', 'start', 'append', 'amend', 'direct', 'reset', 'edit'];
+    private const WRITERS = ['inline', 'finish', 'start', 'append', 'amend', 'direct', 'reset', 'discard', 'edit'];
     private string $root;
     private string $file;
     private string $part;

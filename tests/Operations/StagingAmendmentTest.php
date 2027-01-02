@@ -175,10 +175,13 @@ final class StagingAmendmentTest extends TestCase
     /** No amendment payload can be silently ignored by another mode. */
     public function testAmendmentArgumentsRequireAmendMode(): void
     {
-        foreach ([null, 'start', 'append', 'finish'] as $mode) {
+        foreach ([null, 'start', 'append', 'reset', 'discard', 'finish'] as $mode) {
             foreach (['edits' => [], 'expected_sha256' => ''] as $name => $value) {
-                $result = $this->handler->handle(['plugin' => 'Demo', 'class' => 'Demo', 'mode' => $mode,
-                    'content' => '<?php', $name => $value]);
+                $args = ['plugin' => 'Demo', 'class' => 'Demo', 'mode' => $mode, $name => $value];
+                if (!in_array($mode, ['reset', 'discard', 'finish'], true)) {
+                    $args['content'] = '<?php';
+                }
+                $result = $this->handler->handle($args);
                 self::assertFalse($result['ok']);
                 self::assertStringContainsString('require mode=amend', $result['error']);
             }

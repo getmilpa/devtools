@@ -766,6 +766,190 @@ final class ImplementHandlerTest extends TestCase
         }
     }
 
+    /** start -> append -> discard removes the staged draft cleanly while keeping live PHP byte-identical. */
+    public function testDiscardAfterStartAndAppendRemovesStagingAndLeavesLivePhpUntouched(): void
+    {
+        $live = (string) file_get_contents($this->archivo());
+        $liveHash = hash('sha256', $live);
+        $liveInode = fileinode($this->archivo());
+        chmod($this->archivo(), 0o640);
+        $h = $this->handler();
+
+        self::assertTrue($h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'start', 'content' => '<?php // part 1'])['ok']);
+        self::assertTrue($h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'append', 'content' => "\n// part 2"])['ok']);
+        self::assertFileExists($this->staging());
+
+        $discard = $h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'discard']);
+
+        self::assertSame([
+            'ok' => true,
+            'file' => 'src/Plugins/Demo/Services/GreeterService.php',
+            'staging' => 'src/Plugins/Demo/Services/GreeterService.php.milpa-part',
+            'staged' => false,
+            'discarded' => true,
+            'verified' => false,
+            'phase' => 'discard',
+        ], $discard);
+        self::assertFileDoesNotExist($this->staging());
+        self::assertSame($live, file_get_contents($this->archivo()));
+        self::assertSame($liveHash, hash_file('sha256', $this->archivo()));
+        self::assertSame($liveInode, fileinode($this->archivo()));
+        self::assertSame(0o640, fileperms($this->archivo()) & 0o777);
+
+        // A second discard fails closed because no staged draft remains.
+        $second = $h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'discard']);
+        self::assertFalse($second['ok']);
+        self::assertSame('nothing to discard: no staged draft exists beside src/Plugins/Demo/Services/GreeterService.php', $second['error']);
+    }
+
+    /** start -> reset -> discard removes the reset staging draft without touching live PHP. */
+    public function testDiscardAfterStartAndResetRemovesStagingCleanly(): void
+    {
+        $live = $this->contenidoValido();
+        file_put_contents($this->archivo(), $live);
+        $h = $this->handler();
+
+        self::assertTrue($h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'start', 'content' => '<?php broken'])['ok']);
+        self::assertTrue($h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'reset'])['ok']);
+        self::assertSame($live, file_get_contents($this->staging()));
+
+        $discard = $h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'discard']);
+
+        self::assertTrue($discard['ok'], $discard['error'] ?? '');
+        self::assertTrue($discard['discarded']);
+        self::assertFalse($discard['staged']);
+        self::assertFalse($discard['verified']);
+        self::assertSame('discard', $discard['phase']);
+        self::assertFileDoesNotExist($this->staging());
+        self::assertSame($live, file_get_contents($this->archivo()));
+    }
+
+    /** discard fails closed when no staged draft exists or no scaffold declares the class. */
+    public function testDiscardWithoutStagingOrScaffoldFailsClosedLeavingLivePhpUntouched(): void
+    {
+        $live = (string) file_get_contents($this->archivo());
+        self::assertFileDoesNotExist($this->staging());
+
+        $missingDraft = $this->handler()->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'discard']);
+        self::assertSame([
+            'ok' => false,
+            'error' => 'nothing to discard: no staged draft exists beside src/Plugins/Demo/Services/GreeterService.php',
+        ], $missingDraft);
+        self::assertFileDoesNotExist($this->staging());
+        self::assertSame($live, file_get_contents($this->archivo()));
+
+        $missingScaffold = $this->handler()->handle(['plugin' => 'Demo', 'class' => 'GhostService', 'mode' => 'discard']);
+        self::assertFalse($missingScaffold['ok']);
+        self::assertStringContainsString('nothing to discard', $missingScaffold['error']);
+        self::assertStringContainsString('GhostService', $missingScaffold['error']);
+    }
+
+    /** discard refuses content, edits, and expected_sha256 without removing the staged draft. */
+    public function testDiscardRefusesContentEditsAndExpectedSha256WithoutRemovingStaging(): void
+    {
+        $live = (string) file_get_contents($this->archivo());
+        file_put_contents($this->staging(), '<?php // keep staged draft');
+        foreach ([
+            ['content' => ''],
+            ['content' => null],
+            ['content' => '<?php unexpected'],
+            ['edits' => []],
+            ['edits' => null],
+            ['edits' => [['find' => 'keep', 'replace' => 'drop']]],
+            ['expected_sha256' => ''],
+            ['expected_sha256' => null],
+            ['expected_sha256' => hash('sha256', '<?php // keep staged draft')],
+        ] as $extra) {
+            $result = $this->handler()->handle([
+                'plugin' => 'Demo',
+                'class' => 'GreeterService',
+                'mode' => 'discard',
+                ...$extra,
+            ]);
+            self::assertFalse($result['ok']);
+            self::assertFileExists($this->staging());
+            self::assertSame('<?php // keep staged draft', file_get_contents($this->staging()));
+            self::assertSame($live, file_get_contents($this->archivo()));
+        }
+    }
+
+    /** discard refuses symlink, dangling symlink, and directory staging paths without unlinking targets. */
+    public function testDiscardRefusesSymlinkAndDirectoryStagingWithoutModifyingTargetOrLivePhp(): void
+    {
+        $live = (string) file_get_contents($this->archivo());
+        $outside = $this->raiz . '/outside-secret.txt';
+        file_put_contents($outside, 'do not delete');
+
+        // Live symlink to an outside file
+        symlink($outside, $this->staging());
+        $symResult = $this->handler()->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'discard']);
+        self::assertFalse($symResult['ok']);
+        self::assertTrue(is_link($this->staging()));
+        self::assertSame('do not delete', file_get_contents($outside));
+        self::assertSame($live, file_get_contents($this->archivo()));
+        unlink($this->staging());
+
+        // Dangling symlink
+        symlink($this->raiz . '/does-not-exist', $this->staging());
+        $danglingResult = $this->handler()->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'discard']);
+        self::assertFalse($danglingResult['ok']);
+        self::assertTrue(is_link($this->staging()));
+        self::assertSame($live, file_get_contents($this->archivo()));
+        unlink($this->staging());
+
+        // Directory at staging path
+        mkdir($this->staging(), 0o700);
+        $dirResult = $this->handler()->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'discard']);
+        self::assertFalse($dirResult['ok']);
+        self::assertDirectoryExists($this->staging());
+        self::assertSame($live, file_get_contents($this->archivo()));
+        rmdir($this->staging());
+    }
+
+    /** After discard, single-shot implement, edit, and a fresh start->append->finish all succeed cleanly. */
+    public function testAfterDiscardSingleShotImplementEditAndFreshMultipartAllSucceed(): void
+    {
+        $trial = getenv('MILPA_TRIAL');
+        putenv('MILPA_TRIAL');
+        try {
+            $h = $this->handler();
+            $valid = $this->contenidoValido();
+
+            // 1. Discard then single-shot implement (no replace_staging_sha256 required!)
+            self::assertTrue($h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'start', 'content' => '<?php broken'])['ok']);
+            self::assertTrue($h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'discard'])['ok']);
+            $single = $h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'content' => $valid]);
+            self::assertTrue($single['ok'], $single['error'] ?? '');
+            self::assertSame(['ok', 'file', 'class', 'verified'], array_keys($single));
+            self::assertFileDoesNotExist($this->staging());
+
+            // 2. Discard then edit
+            self::assertTrue($h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'start', 'content' => '<?php abandoned'])['ok']);
+            self::assertTrue($h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'discard'])['ok']);
+            $edited = $h->edit([
+                'plugin' => 'Demo',
+                'class' => 'GreeterService',
+                'edits' => [['find' => "'hola ' . \$name", 'replace' => "'hello ' . \$name"]],
+            ]);
+            self::assertTrue($edited['ok'], $edited['error'] ?? '');
+            self::assertStringContainsString("'hello ' . \$name", (string) file_get_contents($this->archivo()));
+            self::assertFileDoesNotExist($this->staging());
+
+            // 3. Discard then fresh start -> append -> finish
+            self::assertTrue($h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'start', 'content' => '<?php stale'])['ok']);
+            self::assertTrue($h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'discard'])['ok']);
+            $half = intdiv(\strlen($valid), 2);
+            self::assertTrue($h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'start', 'content' => substr($valid, 0, $half)])['ok']);
+            self::assertTrue($h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'append', 'content' => substr($valid, $half)])['ok']);
+            $finished = $h->handle(['plugin' => 'Demo', 'class' => 'GreeterService', 'mode' => 'finish']);
+            self::assertTrue($finished['ok'], $finished['error'] ?? '');
+            self::assertFileDoesNotExist($this->staging());
+            self::assertStringContainsString("'hola ' . \$name", (string) file_get_contents($this->archivo()));
+        } finally {
+            putenv($trial === false ? 'MILPA_TRIAL' : 'MILPA_TRIAL=' . $trial);
+        }
+    }
+
     /**
      * FINISH PUBLISHES ATOMICALLY ON GREEN: a valid assembly becomes the live file byte-identical to
      * single-shot with the same content, the staging sibling is deleted, and the result says
@@ -937,6 +1121,7 @@ final class ImplementHandlerTest extends TestCase
         self::assertStringContainsString('start', $r['error']);
         self::assertStringContainsString('append', $r['error']);
         self::assertStringContainsString('reset', $r['error']);
+        self::assertStringContainsString('discard', $r['error']);
         self::assertStringContainsString('finish', $r['error']);
     }
 

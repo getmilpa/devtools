@@ -105,10 +105,13 @@ final class ImplementHandler
     public const STAGING_SUFFIX = '.milpa-part';
 
     /** The modes of the parts door; absent means single-shot, today's behavior byte for byte. */
-    private const MODES = ['start', 'append', 'amend', 'reset', 'finish'];
+    private const MODES = ['start', 'append', 'amend', 'reset', 'discard', 'finish'];
 
     /** Bare PHP identifier or namespace-qualified class name (no slash or traversal). */
     private const CLASS_NAME_PATTERN = '/^(?:\\\\?[A-Za-z_][A-Za-z0-9_]*)(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*$/';
+
+    /** Bare plugin directory identifier (no slashes or traversal). */
+    private const PLUGIN_NAME_PATTERN = '/^[A-Za-z_][A-Za-z0-9_]*$/D';
 
     /**
      * @param string|null       $analyzer       the static-analysis command, or `null` to derive it from
@@ -143,23 +146,7 @@ final class ImplementHandler
         $content = \is_string($input['content'] ?? null) ? $input['content'] : '';
         $mode = $input['mode'] ?? null;
 
-        // A bare PHP identifier or namespace-qualified class (e.g. <Subdir>\<Class>): anything path-shaped is refused before touching disk.
-        if (preg_match(self::CLASS_NAME_PATTERN, $class) !== 1) {
-            return ['ok' => false, 'error' => "«{$class}» is not a class name — use a bare identifier or namespace-qualified class (e.g. <Subdir>\\<Class>), no paths"];
-        }
-        if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) !== 1) {
-            return ['ok' => false, 'error' => "«{$plugin}» is not a plugin directory name"];
-        }
-        if ($mode !== null && !\in_array($mode, self::MODES, true)) {
-            return [
-                'ok' => false,
-                'error' => 'unknown mode — omit it to land the complete file in one call, or land in parts: '
-                    . 'mode=start, then mode=append per section, optionally mode=amend to repair staging, '
-                    . 'mode=reset to restore staging from live PHP, then mode=finish',
-            ];
-        }
-
-        $error = self::contentError($mode, $content, $input);
+        $error = self::handleInputError($plugin, $class, $mode, $content, $input);
         if ($error !== null) {
             return ['ok' => false, 'error' => $error];
         }
@@ -171,16 +158,29 @@ final class ImplementHandler
         if (is_array($target)) {
             return $target;
         }
-        if ($mode === 'amend') {
-            return StagingAmendment::apply($target->root, $target->file, $input);
-        }
-        return VerifiedStagingLanding::run($target, $mode, $input, function (VerifiedStagingLanding $step) use ($target, $mode, $content): array {
-            return match ($mode) {
+        return $mode === 'amend'
+            ? StagingAmendment::apply($target->root, $target->file, $input)
+            : VerifiedStagingLanding::run($target, $mode, $input, fn (VerifiedStagingLanding $step): array => match ($mode) {
                 null => $this->gate($target)->land($content, $step),
                 'finish' => $this->gate($target)->land($step->stagedBytes(), $step),
+                'discard' => $target->discard($step, $mode),
                 default => $target->write($step, $mode, $content),
-            };
-        });
+            });
+    }
+
+    /** Validate identifier syntax, mode, and per-mode payload before touching disk.
+     * @param array<string, mixed> $input
+     */
+    private static function handleInputError(string $plugin, string $class, mixed $mode, string $content, array $input): ?string
+    {
+        return match (true) {
+            preg_match(self::CLASS_NAME_PATTERN, $class) !== 1 => "«{$class}» is not a class name — use a bare identifier or namespace-qualified class (e.g. <Subdir>\\<Class>), no paths",
+            preg_match(self::PLUGIN_NAME_PATTERN, $plugin) !== 1 => "«{$plugin}» is not a plugin directory name",
+            $mode !== null && !\in_array($mode, self::MODES, true) => 'unknown mode — omit it to land the complete file in one call, or land in parts: '
+                . 'mode=start, then mode=append per section, optionally mode=amend to repair staging, '
+                . 'mode=reset to restore staging from live PHP, mode=discard to remove staging, then mode=finish',
+            default => self::contentError($mode, $content, $input),
+        };
     }
 
     /** Each mode defines which bytes are obligatory and which ones would be silently ignored.
@@ -194,13 +194,12 @@ final class ImplementHandler
         if (array_key_exists('edits', $input) || array_key_exists('expected_sha256', $input)) {
             return '`edits` and `expected_sha256` require mode=amend; no arguments were applied';
         }
-        if ($mode === 'finish') {
-            return $content === '' ? null : 'mode=finish takes no `content` — sections travel with mode=append; finish verifies and judges what the parts assembled';
-        }
-        if ($mode === 'reset') {
-            return array_key_exists('content', $input) ? 'mode=reset takes no `content` — reset copies the current live PHP into staging' : null;
-        }
-        return self::sectionError($content, $mode);
+        return match ($mode) {
+            'finish' => $content === '' ? null : 'mode=finish takes no `content` — sections travel with mode=append; finish verifies and judges what the parts assembled',
+            'reset' => array_key_exists('content', $input) ? 'mode=reset takes no `content` — reset copies the current live PHP into staging' : null,
+            'discard' => array_key_exists('content', $input) ? 'mode=discard takes no `content` — discard removes the staged draft without modifying live PHP' : null,
+            default => self::sectionError($content, $mode),
+        };
     }
 
     /** Bound decoded input before opening any file. */
@@ -238,46 +237,53 @@ final class ImplementHandler
      */
     public function edit(array $input): array
     {
-        if (array_key_exists('source', $input)) {
-            return ['ok' => false, 'error' => 'Recorded sources require a compatible host runtime; this handler only edits the current file.'];
-        }
         $plugin = \is_string($input['plugin'] ?? null) ? trim($input['plugin']) : '';
         $class = \is_string($input['class'] ?? null) ? trim($input['class']) : '';
-        $edits = $input['edits'] ?? null;
-        if (!\is_array($edits) || !array_is_list($edits) || $edits === []) {
-            return ['ok' => false, 'error' => 'nothing to edit: `edits` is a nonempty list of {find, replace} pairs'];
+        $validated = self::validatedEdits($plugin, $class, $input);
+        if (\is_string($validated)) {
+            return ['ok' => false, 'error' => $validated];
         }
-        $bytes = 0;
-        foreach ($edits as $edit) {
-            if (!\is_array($edit) || !\is_string($edit['find'] ?? null) || $edit['find'] === ''
-                || !\is_string($edit['replace'] ?? null)) {
-                return ['ok' => false, 'error' => 'each edit requires a nonempty string `find` and a string `replace` (empty means deletion)'];
-            }
-            $bytes += \strlen($edit['find']) + \strlen($edit['replace']);
-            if ($bytes > self::MAX_INLINE_BYTES) {
-                return ['ok' => false, 'error' => 'refused: total find + replace bytes exceed MAX_INLINE_BYTES ('
-                    . self::MAX_INLINE_BYTES . '); split the edits into smaller calls'];
-            }
-        }
-        if (preg_match(self::CLASS_NAME_PATTERN, $class) !== 1 || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) !== 1) {
-            return ['ok' => false, 'error' => 'plugin must be a bare identifier and class a bare or namespace-qualified identifier (e.g. <Subdir>\\<Class>), no paths'];
-        }
-        $root = rtrim($this->roots->resolve(), '/');
         // The same file `implement` would land on: a plugin's class, or its test. A judge is edited like
         // any class — an edit that could not see it sent the caller to `make`, which refuses a file that
         // exists (greenhouse evidence/1081 D2, decisions/0571).
-        $target = ImplementStaging::resolve($root, $plugin, $class, 'edit');
-        if (is_array($target)) {
-            return $target;
-        }
-        return VerifiedStagingLanding::run($target, 'edit', $input, function (VerifiedStagingLanding $step) use ($edits, $target): array {
-            $edited = EditPairs::apply($step->live->bytes, $edits);
+        $target = ImplementStaging::resolve(rtrim($this->roots->resolve(), '/'), $plugin, $class, 'edit');
+        return is_array($target) ? $target : VerifiedStagingLanding::run($target, 'edit', $input, function (VerifiedStagingLanding $step) use ($validated, $target): array {
+            $edited = EditPairs::apply($step->live->bytes, $validated);
             if (!$edited['ok']) {
                 return $edited;
             }
             $landed = $this->gate($target)->land($edited['content'], $step);
             return $landed['ok'] ? [...$landed, 'edits_applied' => $edited['edits_applied']] : $landed;
         });
+    }
+
+    /** @param array<string, mixed> $input
+     * @return string|list<array{find: string, replace: string}>
+     */
+    private static function validatedEdits(string $plugin, string $class, array $input): string|array
+    {
+        if (array_key_exists('source', $input)) {
+            return 'Recorded sources require a compatible host runtime; this handler only edits the current file.';
+        }
+        $edits = $input['edits'] ?? null;
+        if (!\is_array($edits) || !array_is_list($edits) || $edits === []) {
+            return 'nothing to edit: `edits` is a nonempty list of {find, replace} pairs';
+        }
+        $bytes = 0;
+        $pairs = [];
+        foreach ($edits as $edit) {
+            if (!\is_array($edit) || !\is_string($edit['find'] ?? null) || $edit['find'] === '' || !\is_string($edit['replace'] ?? null)) {
+                return 'each edit requires a nonempty string `find` and a string `replace` (empty means deletion)';
+            }
+            $bytes += \strlen($edit['find']) + \strlen($edit['replace']);
+            if ($bytes > self::MAX_INLINE_BYTES) {
+                return 'refused: total find + replace bytes exceed MAX_INLINE_BYTES (' . self::MAX_INLINE_BYTES . '); split the edits into smaller calls';
+            }
+            $pairs[] = ['find' => $edit['find'], 'replace' => $edit['replace']];
+        }
+        return preg_match(self::CLASS_NAME_PATTERN, $class) !== 1 || preg_match(self::PLUGIN_NAME_PATTERN, $plugin) !== 1
+            ? 'plugin must be a bare identifier and class a bare or namespace-qualified identifier (e.g. <Subdir>\\<Class>), no paths'
+            : $pairs;
     }
 
     /**
@@ -305,7 +311,7 @@ final class ImplementHandler
      */
     public static function resolveScaffold(string $root, string $plugin, string $class): array
     {
-        if (preg_match(self::CLASS_NAME_PATTERN, $class) !== 1 || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $plugin) !== 1) {
+        if (preg_match(self::CLASS_NAME_PATTERN, $class) !== 1 || preg_match(self::PLUGIN_NAME_PATTERN, $plugin) !== 1) {
             return ['file' => null, 'ambiguous' => []];
         }
 
